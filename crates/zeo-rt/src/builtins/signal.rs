@@ -154,9 +154,12 @@ static COUNTS: [AtomicU32; NSIG] = [const { AtomicU32::new(0) }; NSIG];
 /// process-wide pending word while set, however many signals are behind it.
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
-/// The waker's `pthread_t` (0 = not started), and the main Ruby thread's.
+/// The waker's `pthread_t` (0 = not started), and the main Ruby thread's
+/// (0 = between its end and [`main_moved_here`]).
 static WAKER: AtomicUsize = AtomicUsize::new(0);
 static MAIN: AtomicUsize = AtomicUsize::new(0);
+/// The waker is about to read `MAIN` and signal what it finds.
+static POKING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// Set while a trap block runs, which no second signal interrupts --
@@ -323,6 +326,19 @@ pub(crate) fn main_moved_here() {
     MAIN.store(unsafe { libc::pthread_self() } as usize, Ordering::Release);
 }
 
+/// The main Ruby thread is about to end. The waker must not poke it after
+/// that: `pthread_kill` reads the thread's own memory, which goes with it.
+/// `MAIN` stays 0 until [`main_moved_here`].
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn main_ends_here() {
+    MAIN.store(0, Ordering::SeqCst);
+    // A poke is two system calls at most, and it either saw the 0 or is under
+    // way now.
+    while POKING.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+}
+
 /// Start the waker, if the calling thread is the main one and is about to
 /// block. One relaxed load once it is running.
 #[inline]
@@ -364,10 +380,12 @@ fn waker() {
                 // Repeated because the first poke can land just before the
                 // main thread enters its system call, where it does nothing.
                 if crate::thread::wake_main_if_blocked() {
-                    libc::pthread_kill(
-                        MAIN.load(Ordering::Acquire) as libc::pthread_t,
-                        libc::SIGVTALRM,
-                    );
+                    POKING.store(true, Ordering::SeqCst);
+                    let main = MAIN.load(Ordering::SeqCst);
+                    if main != 0 {
+                        libc::pthread_kill(main as libc::pthread_t, libc::SIGVTALRM);
+                    }
+                    POKING.store(false, Ordering::SeqCst);
                 }
                 std::thread::sleep(pause);
                 pause = (pause * 2).min(std::time::Duration::from_millis(10));
@@ -383,6 +401,7 @@ pub(crate) fn after_fork_in_child() {
     // SAFETY: a plain query.
     MAIN.store(unsafe { libc::pthread_self() } as usize, Ordering::Release);
     WAKER.store(0, Ordering::Release);
+    POKING.store(false, Ordering::SeqCst);
     for c in &COUNTS {
         c.store(0, Ordering::Relaxed);
     }
