@@ -228,10 +228,11 @@ fn push_alias(
     old_name: String,
     via_call: bool,
 ) {
-    if let Some(&old_id) = out
-        .iter()
-        .rev()
-        .find(|&&id| matches!(&hir[id], HirNode::DefMethod { name, .. } if *name == old_name))
+    // The INSTANCE method: `module_function :m` leaves a class-method copy of
+    // `m` behind it, which `alias` does not see.
+    if let Some(&old_id) = out.iter().rev().find(|&&id| {
+        matches!(&hir[id], HirNode::DefMethod { name, is_class_method: false, .. } if *name == old_name)
+    })
     {
         let HirNode::DefMethod {
             params,
