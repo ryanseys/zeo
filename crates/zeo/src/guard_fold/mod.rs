@@ -715,6 +715,11 @@ fn const_name_fold(
     joined: &str,
     at: NodeId,
 ) -> Option<bool> {
+    // A run-time snippet's source does not list what the program around it
+    // defines, so the question is asked when the snippet runs.
+    if compiler.hir.mode.is_eval() {
+        return None;
+    }
     if let Some(cid) = compiler.resolve_class(joined, cref, box_id) {
         // Registered but not PROMISED: whether a runtime-conditional class's
         // constant exists is settled by its guarded body having run.

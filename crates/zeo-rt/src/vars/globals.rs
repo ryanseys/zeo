@@ -532,6 +532,17 @@ pub fn append_loaded_feature_in(box_id: u32, name: &str) {
     }
 }
 
+/// Whether box `box_id`'s `$LOADED_FEATURES` has `path`, spelled in full.
+pub(crate) fn loaded_feature_listed(box_id: u32, path: &str) -> bool {
+    match global_get(box_id, "$LOADED_FEATURES") {
+        RubyValue::Array(a) => a
+            .lock()
+            .iter()
+            .any(|f| matches!(f, RubyValue::Str(s) if s.lock().to_utf8_lossy() == path)),
+        _ => false,
+    }
+}
+
 /// Whether `name` has ever been assigned in this box -- backs
 /// `defined?($g)`, which answers `"global-variable"` only for an assigned
 /// user global and `nil` for one that was never written (unlike `global_get`,

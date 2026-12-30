@@ -584,6 +584,9 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                 .as_ref()
                 .and_then(|c| c.chain.first().copied())
                 .filter(|_| scope.is_none());
+            if scope.is_none() && eval_owner.is_none() {
+                return super::consts::const_read_or_nil(fx, &name);
+            }
             let owner_class = match scope.as_deref() {
                 Some(s) => match super::boxes::resolve_class_here(fx, s) {
                     Some(cid) => cid,
@@ -1055,7 +1058,7 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                 // `autoload` would never run: `Foo.new` READS `Foo`, and a
                 // read is what runs the target. The touch `class_value_of`
                 // would have emitted goes here instead.
-                super::consts::autoload_touch(fx, cid);
+                super::consts::class_read_for_effect(fx, &class_name, cid)?;
                 let elems: Vec<ArrayElem> = args.iter().map(|&a| ArrayElem::Single(a)).collect();
                 let blk = match block {
                     Some(b) => super::blocks::BlockChannel::Literal(b),
@@ -1406,18 +1409,9 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                 // otherwise.
                 None => fx.method_class.unwrap_or_else(|| super::boxes::box_top(fx)),
             };
-            let owner = match eval_owner {
-                Some(cid) => cid,
-                None => {
-                    fx.an
-                        .compiler
-                        .class_opt(owner_class)
-                        .and_then(|c| c.const_owners.get(&name))
-                        .copied()
-                        .unwrap_or(owner_class)
-                        .0
-                }
-            };
+            // A write never searches: `X = 2` in a module with an `X` around it
+            // gives the module its own.
+            let owner = eval_owner.unwrap_or(owner_class.0);
             let Some((file, line)) = crate::analyze::source::source_location(&fx.an.compiler, id)
             else {
                 return fx.unsupported(id, "a span-less constant write");

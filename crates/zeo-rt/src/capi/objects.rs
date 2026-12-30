@@ -583,6 +583,8 @@ pub const CONST_CREF_HOOK: u8 = 1;
 /// `zeo_rt_const_get_cref`'s `flags`: the read runs inside a BOX, so the
 /// tail past the box's surrogate reaches the MASTER constants.
 pub const CONST_CREF_MASTER: u8 = 2;
+/// `zeo_rt_const_get_cref`'s `flags`: a miss answers nil, for `NAME ||= v`.
+pub const CONST_CREF_NIL: u8 = 4;
 
 /// Runs the `autoload` any of `owners` declared for `name`, and answers
 /// whether one did. The retry a MISSING constant owes: a target whose body
@@ -731,6 +733,11 @@ pub unsafe extern "C" fn zeo_rt_const_get_cref(
             crate::signal::set_pending(sig);
             return STATUS_SIGNAL;
         }
+    }
+    if flags & CONST_CREF_NIL != 0 {
+        // SAFETY: `out` is the caller's fresh slot.
+        unsafe { out.write(RubyValue::Nil) };
+        return STATUS_OK;
     }
     if flags & CONST_CREF_HOOK != 0 && crate::dispatch::user_const_missing(ClassId(ids[0])) {
         return status_out(|| crate::dispatch::const_miss(ClassId(ids[0]), name), out);

@@ -1124,7 +1124,7 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
             // module's own body stayed unrun, and its `included` hook fired
             // on a module that had not defined it yet.
             if let Some(mid) = super::boxes::resolve_class_here(fx, &module) {
-                super::consts::autoload_touch(fx, mid);
+                super::consts::class_read_for_effect(fx, &module, mid)?;
             }
             // The PRIMITIVE first when the module overrides it -- it is what
             // performs the mixin, and analyze suppressed the static edit on
@@ -2051,7 +2051,9 @@ fn class_body_site_run(
     // `class Sub < Super` READS `Super` before anything else here, and a read
     // is what runs an `autoload` target -- see `ClassBodyCall::superclass_touch`.
     if let Some(parent) = call.superclass_touch {
-        super::consts::autoload_touch(fx, crate::compiler::ClassId(parent));
+        let parent = crate::compiler::ClassId(parent);
+        let path = format!("::{}", fx.an.compiler.fq_name(parent));
+        super::consts::class_read_for_effect(fx, &path, parent)?;
     }
     // The frozen-reopen guard runs FIRST: a frozen class raises before the
     // body's declaration bookkeeping, let alone its statements.

@@ -72,7 +72,7 @@ pub use resolver::{
     overlay_ancestors, overlay_class_method, overlay_class_method_below_prepends,
     overlay_class_name, overlay_class_removed, overlay_constructor, overlay_has_instance_method,
     overlay_is_module, overlay_is_removed, overlay_is_undefined, overlay_own_method,
-    per_object_method_home, resolve_dynamic, runtime_allocate, runtime_class_id_by_name,
+    per_object_method_home, resolve_dynamic, runtime_allocate, runtime_class_id_by_name, set_name_bound,
     singleton_prepends_of,
 };
 pub use watermark::{
