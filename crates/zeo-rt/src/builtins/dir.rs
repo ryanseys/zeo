@@ -202,7 +202,10 @@ fn glob_walk(
             if !prefix.is_empty() {
                 out.push(finish(prefix, dirs_only));
             }
-        } else {
+        } else if rest[0].pat != ".." {
+            // Ruby's `**` never pairs with a parent segment: `**/../*` is
+            // empty even where the parent has entries.
+            //
             // Zero segments still spends the `**`'s own display noise:
             // `Dir["./**/*.rb"]` answers `["./x.rb"]`, not `["x.rb"]`. Hand
             // it to whichever segment ends up first.
@@ -249,6 +252,25 @@ fn glob_walk(
                 deeper[0].noise = String::new();
                 glob_walk(base, &next, &deeper, out, dotmatch, dirs_only);
             }
+        }
+        return;
+    }
+
+    // `..` names the parent, which no directory listing shows. mkmf globs
+    // `$srcdir/../src/*.c`, so an extension built without some of its sources.
+    if *seg == ".." {
+        let next = if prefix.is_empty() {
+            format!("{noise}..")
+        } else {
+            format!("{prefix}/{noise}..")
+        };
+        if !std::path::Path::new(&format!("{dir_path}/..")).is_dir() {
+            return;
+        }
+        if rest.is_empty() {
+            out.push(finish(&next, dirs_only));
+        } else {
+            glob_walk(base, &next, rest, out, dotmatch, dirs_only);
         }
         return;
     }
