@@ -357,6 +357,11 @@ fn lower_defined_forms(fx: &mut Fx, site: NodeId, inner: NodeId) -> CResult<Oper
             .compiler
             .hir
             .has_flag(inner, crate::hir::NodeFlag::VCALL)
+        && !fx
+            .an
+            .compiler
+            .hir
+            .has_flag(inner, crate::hir::NodeFlag::SEES_NO_OUTER_LOCAL)
         && let HirNode::Call {
             receiver: None,
             name,

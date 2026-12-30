@@ -222,7 +222,9 @@ pub(crate) fn implicit_send(
         // arrive as a vcall. Restricted to a snippet: elsewhere a name
         // prism called a vcall genuinely is not a local -- it would have
         // parsed as a read.
+        let no_outer = crate::hir::NodeFlag::SEES_NO_OUTER_LOCAL;
         if fx.eval_mode.is_some()
+            && !fx.an.compiler.hir.has_flag(site, no_outer)
             && let Some(op) = ownership::read_local(fx, name)
         {
             return Ok(op);

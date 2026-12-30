@@ -1638,6 +1638,9 @@ fn lower_generic_call(
     let node = hir.push(built);
     if is_vcall {
         hir.set_flag(node, crate::hir::NodeFlag::VCALL);
+        if hir.is_in_def_body() || hir.is_in_runtime_class_body() {
+            hir.set_flag(node, crate::hir::NodeFlag::SEES_NO_OUTER_LOCAL);
+        }
     }
     // A literal block on a re-homing call runs under the RECEIVER's
     // `self` -- see `NodeFlag::REHOMED_BLOCK`.

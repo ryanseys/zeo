@@ -20,6 +20,9 @@ impl NodeFlag {
     /// local). A miss on one raises `NameError`, not `NoMethodError`; codegen
     /// routes these through `send_value_vcall_in`.
     pub const VCALL: NodeFlag = NodeFlag(1 << 0);
+    /// A VCALL in a `def` or a class body, which see no local of the code
+    /// around them: `eval` must not take it for one of its caller's.
+    pub const SEES_NO_OUTER_LOCAL: NodeFlag = NodeFlag(1 << 14);
     /// A literal block handed to a RE-HOMING call (`recv.instance_eval { }` and
     /// the exec/class_eval family): its `self` becomes the receiver at run
     /// time, so codegen forces the self capture (`procs`) and its call sites
