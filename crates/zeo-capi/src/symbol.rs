@@ -53,7 +53,12 @@ pub(super) fn id_of(sym: Symbol) -> Id {
     use std::sync::OnceLock;
     static OPERATORS: OnceLock<Vec<(Symbol, Id)>> = OnceLock::new();
     let operators = OPERATORS.get_or_init(|| {
-        let row = |&c: &u8| (Symbol::intern(char::from(c).encode_utf8(&mut [0; 4])), Id::from(c));
+        let row = |&c: &u8| {
+            (
+                Symbol::intern(char::from(c).encode_utf8(&mut [0; 4])),
+                Id::from(c),
+            )
+        };
         CHARACTER_OPERATORS.iter().map(row).collect()
     });
     operators

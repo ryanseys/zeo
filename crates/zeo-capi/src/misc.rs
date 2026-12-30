@@ -1,20 +1,9 @@
 //! The rest of the C0 surface: TypedData constructors, encodings, coercions,
 //! and the `st_*` string helpers.
-//!
-//! # `rb_encoding *` is an opaque token
-//!
-//! MRI's `rb_encoding` is an `OnigEncodingType`, a struct with function
-//! pointers an extension could in principle read. In practice it does not:
-//! it calls `rb_enc_get(str)`, hands the result to `rb_enc_str_new`, and
-//! compares it against `rb_utf8_encoding()`. All three work on a token.
-//!
-//! So a `rb_encoding *` is `EncodingId + 1` cast to a pointer -- `+ 1` so
-//! that `ASCII-8BIT`, which is id 0, is not NULL. An extension that
-//! DEREFERENCES one gets a fault at the read rather than a wrong byte, which
-//! is the loud direction.
 
 use super::convert::{to_value, value_of};
 use super::data::{CData, DataFunc, DataType};
+use super::encoding_struct::{encoding_of, token};
 use super::value::Value;
 use std::ffi::{c_char, c_int, c_long, c_void};
 use zeo_rt::encoding::EncodingId;
@@ -22,22 +11,6 @@ use zeo_rt::{RubyValue, Signal};
 
 /// `rb_encoding *` as zeo spells it. See the module docs.
 pub type Encoding = *const c_void;
-
-fn enc_token(id: EncodingId) -> Encoding {
-    (id.0 as usize + 1) as Encoding
-}
-
-pub(super) fn encoding_of(e: Encoding) -> EncodingId {
-    enc_of(e)
-}
-
-fn enc_of(e: Encoding) -> EncodingId {
-    match (e as usize).checked_sub(1) {
-        Some(n) => EncodingId(n as u8),
-        // NULL is not an encoding; binary is the answer that loses nothing.
-        None => zeo_rt::encoding::ASCII_8BIT,
-    }
-}
 
 fn out_of_range(what: &str) -> Signal {
     zeo_rt::builtins::range_error!("{what} out of range")
@@ -113,15 +86,15 @@ crate::cext_fn! {
     }
 
     fn rb_utf8_encoding() -> Encoding {
-        Ok(enc_token(zeo_rt::encoding::UTF_8))
+        Ok(token(zeo_rt::encoding::UTF_8))
     }
 
     fn rb_usascii_encoding() -> Encoding {
-        Ok(enc_token(zeo_rt::encoding::US_ASCII))
+        Ok(token(zeo_rt::encoding::US_ASCII))
     }
 
     fn rb_ascii8bit_encoding() -> Encoding {
-        Ok(enc_token(zeo_rt::encoding::ASCII_8BIT))
+        Ok(token(zeo_rt::encoding::ASCII_8BIT))
     }
 
     fn rb_utf8_encindex() -> c_int {
@@ -137,19 +110,19 @@ crate::cext_fn! {
     }
 
     fn rb_enc_from_index(idx: c_int) -> Encoding {
-        Ok(enc_token(EncodingId(idx.max(0) as u8)))
+        Ok(token(EncodingId(idx.max(0) as u8)))
     }
 
     fn rb_enc_to_index(e: Encoding) -> c_int {
-        Ok(enc_of(e).0 as c_int)
+        Ok(encoding_of(e).0 as c_int)
     }
 
     /// `rb_enc_get(obj)`. A String answers its own encoding; anything else
     /// answers binary, as MRI does for an object with no encoding.
     fn rb_enc_get(obj: Value) -> Encoding {
         Ok(match unsafe { value_of(obj) } {
-            RubyValue::Str(s) => enc_token(s.lock().encoding()),
-            _ => enc_token(zeo_rt::encoding::ASCII_8BIT),
+            RubyValue::Str(s) => token(s.lock().encoding()),
+            _ => token(zeo_rt::encoding::ASCII_8BIT),
         })
     }
 
@@ -162,12 +135,12 @@ crate::cext_fn! {
 
     fn rb_enc_str_new(p: *const c_char, len: c_long, e: Encoding) -> Value {
         let bytes = unsafe { super::string::borrow_bytes(p, len) };
-        to_value(&RubyValue::Str(zeo_rt::string_from_bytes(bytes, enc_of(e))))
+        to_value(&RubyValue::Str(zeo_rt::string_from_bytes(bytes, encoding_of(e))))
     }
 
     fn rb_enc_str_new_cstr(p: *const c_char, e: Encoding) -> Value {
         let bytes = unsafe { super::string::borrow_bytes(p, -1) };
-        to_value(&RubyValue::Str(zeo_rt::string_from_bytes(bytes, enc_of(e))))
+        to_value(&RubyValue::Str(zeo_rt::string_from_bytes(bytes, encoding_of(e))))
     }
 
     /// `rb_enc_interned_str`. zeo does not intern strings, so this builds an
@@ -175,7 +148,7 @@ crate::cext_fn! {
     /// caller's side, minus the sharing.
     fn rb_enc_interned_str(p: *const c_char, len: c_long, e: Encoding) -> Value {
         let bytes = unsafe { super::string::borrow_bytes(p, len) };
-        let s = RubyValue::Str(zeo_rt::string_from_bytes(bytes, enc_of(e)));
+        let s = RubyValue::Str(zeo_rt::string_from_bytes(bytes, encoding_of(e)));
         s.freeze_value()?;
         to_value(&s)
     }
@@ -190,7 +163,7 @@ crate::cext_fn! {
     }
 
     fn rb_enc_associate(obj: Value, e: Encoding) -> Value {
-        unsafe { Ok(rb_enc_associate_index(obj, enc_of(e).0 as c_int)) }
+        unsafe { Ok(rb_enc_associate_index(obj, encoding_of(e).0 as c_int)) }
     }
 
     /// `rb_String(v)` -- `Kernel#String`, which is `to_str` then `to_s`.
@@ -566,13 +539,13 @@ mod tests {
             zeo_rt::encoding::UTF_8,
             zeo_rt::encoding::US_ASCII,
         ] {
-            let tok = enc_token(id);
+            let tok = token(id);
             assert!(!tok.is_null(), "encoding {id:?} became NULL");
-            assert_eq!(enc_of(tok), id);
+            assert_eq!(encoding_of(tok), id);
         }
         // A NULL token is binary rather than a panic: MRI hands NULL around
         // for "no encoding" and an extension may pass it straight back.
-        assert_eq!(enc_of(std::ptr::null()), zeo_rt::encoding::ASCII_8BIT);
+        assert_eq!(encoding_of(std::ptr::null()), zeo_rt::encoding::ASCII_8BIT);
     }
 
     #[test]

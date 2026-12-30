@@ -31,6 +31,7 @@ pub mod collection;
 pub mod convert;
 pub mod data;
 pub mod encoding;
+mod encoding_struct;
 pub mod error;
 pub mod eval;
 pub mod r#final;

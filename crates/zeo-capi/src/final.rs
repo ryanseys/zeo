@@ -133,7 +133,7 @@ crate::cext_fn! {
     /// does.
     fn rb_external_str_new_with_enc(p: *const c_char, len: c_long, e: *const c_void) -> Value {
         let bytes = unsafe { super::string::borrow_bytes(p, len) };
-        let id = super::misc::encoding_of(e);
+        let id = super::encoding_struct::encoding_of(e);
         to_value(&RubyValue::Str(zeo_rt::string_from_bytes(bytes, id)))
     }
 

@@ -10,22 +10,18 @@
 //! `cext/stubs.rs`. `cext/load.rs` opens with `RTLD_NOW`, so a symbol that
 //! is missing all the same is a `LoadError` naming it.
 //!
-//! # `rb_encoding *` is a token, not a struct
+//! # `rb_encoding *` is a struct an extension reads
 //!
-//! MRI's is an `OnigEncodingType` an extension may dereference for the
-//! `min_enc_len`/`max_enc_len` pair and the function table. zeo's is an
-//! `EncodingId` plus one, so it is never null for a real encoding and never a
-//! valid pointer -- an extension that dereferences it faults immediately
-//! rather than reading a plausible wrong number. That is deliberate: the
-//! alternative is a `precise_mbclen` that silently disagrees with zeo's own
-//! decoder.
+//! MRI's headers read an `OnigEncodingType` inline, so zeo hands out a real
+//! one per encoding; see [`super::encoding_struct`].
 //!
-//! Everything an extension actually needs from that struct is here as a
+//! Everything an extension actually calls by name is here as a
 //! function: the byte length of one character, the codepoint at a position,
 //! the character count of a range.
 
 use super::convert::{to_value, value_of};
-use super::misc::{Encoding, encoding_of};
+use super::encoding_struct::{encoding_of, token};
+use super::misc::Encoding;
 use super::object::{cstr, send};
 use super::value::Value;
 use std::ffi::{c_char, c_int, c_long, c_uint};
@@ -42,15 +38,10 @@ const ENC_CODERANGE_7BIT: c_int = 1 << 20;
 const ENC_CODERANGE_VALID: c_int = 1 << 21;
 const ENC_CODERANGE_BROKEN: c_int = (1 << 20) | (1 << 21);
 
-/// `rb_encoding *` for an id. Never null, and never dereferenceable.
-fn token(id: EncodingId) -> Encoding {
-    (id.0 as usize + 1) as Encoding
-}
-
 /// # Safety
 ///
 /// `p` and `e` must bracket a readable run of bytes.
-unsafe fn span<'a>(p: *const c_char, e: *const c_char) -> &'a [u8] {
+pub(super) unsafe fn span<'a>(p: *const c_char, e: *const c_char) -> &'a [u8] {
     if p.is_null() || e.is_null() || e <= p {
         return &[];
     }
@@ -59,21 +50,26 @@ unsafe fn span<'a>(p: *const c_char, e: *const c_char) -> &'a [u8] {
     unsafe { std::slice::from_raw_parts(p.cast::<u8>(), len) }
 }
 
+const LONGEST_CHARACTER: usize = 4;
+
 /// The byte length of the FIRST character in `bytes`, under `enc`.
 ///
 /// Answers `None` for an empty run. A truncated final character answers its
 /// available length rather than the length the lead byte promised -- which is
 /// what makes a caller's `s += n` terminate instead of walking past `e`.
-fn first_char_len(bytes: &[u8], enc: EncodingId) -> Option<usize> {
+pub(super) fn first_char_len(bytes: &[u8], enc: EncodingId) -> Option<usize> {
     if bytes.is_empty() {
         return None;
     }
-    let buf = zeo_rt::encoding::StrBuf::from_bytes(bytes.to_vec(), enc);
+    // No encoding spends more than four bytes on one character, and the caller
+    // walks a whole string through here one character at a time.
+    let head = &bytes[..bytes.len().min(LONGEST_CHARACTER)];
+    let buf = zeo_rt::encoding::StrBuf::from_bytes(head.to_vec(), enc);
     Some(buf.char_ranges().first().map_or(1, |r| r.len()))
 }
 
 /// The codepoint of the first character, and its byte length.
-fn first_codepoint(bytes: &[u8], enc: EncodingId) -> Option<(u32, usize)> {
+pub(super) fn first_codepoint(bytes: &[u8], enc: EncodingId) -> Option<(u32, usize)> {
     let n = first_char_len(bytes, enc)?;
     let buf = zeo_rt::encoding::StrBuf::from_bytes(bytes[..n].to_vec(), enc);
     // `char_vec` maps a byte no encoding can decode onto a replacement, so
@@ -279,23 +275,7 @@ crate::cext_fn! {
     /// from "not a character at all", and collapsing them would make a
     /// streaming decoder loop.
     fn rb_enc_precise_mbclen(p: *const c_char, e: *const c_char, enc: Encoding) -> c_int {
-        let bytes = unsafe { span(p, e) };
-        if bytes.is_empty() {
-            return Ok(-1);
-        }
-        let id = encoding_of(enc);
-        let n = first_char_len(bytes, id).unwrap_or(1);
-        let buf = zeo_rt::encoding::StrBuf::from_bytes(bytes[..n].to_vec(), id);
-        if buf.valid_encoding() {
-            return Ok(n as c_int);
-        }
-        // A lead byte that promised more than the run holds is NEEDMORE; one
-        // that is not a lead byte at all is INVALID.
-        let want = wanted_len(bytes[0], id);
-        if want > bytes.len() {
-            return Ok(-1 - (want - bytes.len()) as c_int);
-        }
-        Ok(-1)
+        Ok(precise_len(unsafe { span(p, e) }, encoding_of(enc)))
     }
 
     /// `rb_enc_codepoint_len(p, e, &len, enc)`: the codepoint AND how many
@@ -704,6 +684,25 @@ fn incompatible(a: Value, b: Value) -> Signal {
     )
 }
 
+/// [`rb_enc_precise_mbclen`]'s answer for a run of bytes.
+pub(super) fn precise_len(bytes: &[u8], id: EncodingId) -> c_int {
+    if bytes.is_empty() {
+        return -1;
+    }
+    let n = first_char_len(bytes, id).unwrap_or(1);
+    let buf = zeo_rt::encoding::StrBuf::from_bytes(bytes[..n].to_vec(), id);
+    if buf.valid_encoding() {
+        return n as c_int;
+    }
+    // A lead byte that promised more than the run holds is NEEDMORE; one that
+    // is not a lead byte at all is INVALID.
+    let want = wanted_len(bytes[0], id);
+    if want > bytes.len() {
+        return -1 - (want - bytes.len()) as c_int;
+    }
+    -1
+}
+
 /// How many bytes a lead byte promises, for the NEEDMORE arithmetic.
 fn wanted_len(lead: u8, enc: EncodingId) -> usize {
     if !matches!(enc.kind(), zeo_rt::encoding::EncKind::Utf8) {
@@ -721,7 +720,7 @@ fn wanted_len(lead: u8, enc: EncodingId) -> usize {
 
 /// One codepoint's bytes in `enc`, or `None` when the encoding cannot hold
 /// it.
-fn codepoint_bytes(code: c_int, enc: EncodingId) -> Option<Vec<u8>> {
+pub(super) fn codepoint_bytes(code: c_int, enc: EncodingId) -> Option<Vec<u8>> {
     let cp = u32::try_from(code).ok()?;
     if enc == zeo_rt::encoding::ASCII_8BIT {
         return (cp <= 0xff).then(|| vec![cp as u8]);
@@ -802,24 +801,6 @@ mod tests {
         assert_eq!(wanted_len(0x82, utf8), 1);
         // A single-byte encoding always wants one.
         assert_eq!(wanted_len(0xe2, zeo_rt::encoding::ASCII_8BIT), 1);
-    }
-
-    /// The token is never null for a real encoding, so a caller testing
-    /// `enc == NULL` never mistakes binary for absent -- and it is never a
-    /// valid pointer, so a dereference faults rather than reading a
-    /// plausible wrong number.
-    #[test]
-    fn an_encoding_token_is_neither_null_nor_dereferenceable() {
-        for id in [
-            zeo_rt::encoding::ASCII_8BIT,
-            zeo_rt::encoding::UTF_8,
-            zeo_rt::encoding::US_ASCII,
-        ] {
-            let t = token(id);
-            assert!(!t.is_null());
-            assert!((t as usize) < 4096, "{t:?} looks like a real address");
-            assert_eq!(encoding_of(t), id);
-        }
     }
 
     #[test]
