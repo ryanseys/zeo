@@ -720,6 +720,10 @@ pub fn load_builtin_feature(feature: &str, box_id: u32) -> Option<bool> {
         return None;
     }
     let canonical = zeo_abi::canonical_ext_feature(feature);
+    // Every algorithm's own file requires `digest` first.
+    if canonical.starts_with("digest/") {
+        load_builtin_feature("digest", box_id);
+    }
     let entry = format!("<zeo-builtin>/{canonical}.rb");
     let first = !crate::globals::loaded_feature_recorded(box_id, &entry);
     feature_loaded(box_id, &entry, canonical);
