@@ -1,0 +1,64 @@
+# The examples of ruby/spec's core/math that zeo does not pass.
+# `cargo xtask spec --write core/math` writes this file.
+acos_spec.rb
+  Math.acos accepts any argument that can be coerced with Float()
+  Math.acos returns NaN given NaN
+acosh_spec.rb
+  Math.acosh accepts any argument that can be coerced with Float()
+  Math.acosh returns NaN given NaN
+asin_spec.rb
+  Math.asin accepts any argument that can be coerced with Float()
+  Math.asin returns NaN given NaN
+asinh_spec.rb
+  Math.asinh accepts any argument that can be coerced with Float()
+atan2_spec.rb
+  Math.atan2 accepts any argument that can be coerced with Float()
+atan_spec.rb
+  Math.atan accepts any argument that can be coerced with Float()
+cbrt_spec.rb
+  Math.cbrt accepts any argument that can be coerced with Float()
+cos_spec.rb
+  Math.cos coerces its argument with #to_f coerces its argument with #to_f
+  Math.cos coerces its argument with #to_f raises a NoMethodError if the given argument raises a NoMethodError during type coercion to a Float
+cosh_spec.rb
+  Math.cosh accepts any argument that can be coerced with Float()
+erf_spec.rb
+  Math.erf accepts any argument that can be coerced with Float()
+erfc_spec.rb
+  Math.erfc accepts any argument that can be coerced with Float()
+exp_spec.rb
+  Math.exp accepts any argument that can be coerced with Float()
+expm1_spec.rb
+  Math.expm1 accepts any argument that can be coerced with Float()
+frexp_spec.rb
+  Math.frexp accepts any argument that can be coerced with Float()
+hypot_spec.rb
+  Math.hypot accepts any argument that can be coerced with Float()
+ldexp_spec.rb
+  Math.ldexp accepts any first argument that can be coerced with Float()
+  Math.ldexp accepts any second argument that can be coerced with Integer()
+  Math.ldexp raises RangeError if NaN is given as the second arg
+log10_spec.rb
+  Math.log10 accepts any argument that can be coerced with Float()
+  Math.log10 returns NaN given NaN
+log1p_spec.rb
+  Math.log1p accepts any argument that can be coerced with Float()
+  Math.log1p returns NaN given NaN
+log2_spec.rb
+  Math.log2 accepts any argument that can be coerced with Float()
+  Math.log2 returns NaN given NaN
+  Math.log2 returns the natural logarithm of the argument
+log_spec.rb
+  Math.log accepts any argument that can be coerced with Float()
+  Math.log returns NaN given NaN
+sin_spec.rb
+  Math.sin accepts any argument that can be coerced with Float()
+sinh_spec.rb
+  Math.sinh accepts any argument that can be coerced with Float()
+sqrt_spec.rb
+  Math.sqrt accepts any argument that can be coerced with Float()
+  Math.sqrt returns NaN given NaN
+tan_spec.rb
+  Math.tan accepts any argument that can be coerced with Float()
+tanh_spec.rb
+  Math.tanh accepts any argument that can be coerced with Float()

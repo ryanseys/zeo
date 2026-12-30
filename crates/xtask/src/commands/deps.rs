@@ -63,24 +63,31 @@ pub fn run(args: &[String]) -> Result<(), Error> {
         }
     }
 
-    let lock = read_lock()?;
+    let lock = read_lock(&root_join("Gemfile.lock"))?;
     let pin = RubygemsPin::read()?;
     pin.check_against(&lock)?;
 
     bootstrap(&pin, refresh)?;
     let cached = fetch_gems(&lock)?;
-    unpack_gems(&cached, refresh)?;
+    unpack_gems(&cached, &root_join(GEM_STORE), refresh)?;
     write_stamp(&pin)?;
     if oracle {
-        install_for_oracle(&cached)?;
+        install_for_oracle(&cached, &root_join(ORACLE_STORE))?;
     }
     Ok(())
 }
 
-/// The repo's own lock, refusing one that cannot be verified.
-fn read_lock() -> Result<Lockfile, Error> {
-    let path = root_join("Gemfile.lock");
-    let lock = Lockfile::parse_file(&path).map_err(|e| Error::new(e.message()))?;
+/// The gems a second lockfile names, fetched and unpacked into a store of
+/// their own. `gems` runs its programs against one that is not what zeo ships.
+pub(crate) fn fetch_store(lockfile: &Path, store: &Path) -> Result<Vec<Cached>, Error> {
+    let cached = fetch_gems(&read_lock(lockfile)?)?;
+    unpack_gems(&cached, store, false)?;
+    Ok(cached)
+}
+
+/// A lock, refusing one that cannot be verified.
+fn read_lock(path: &Path) -> Result<Lockfile, Error> {
+    let lock = Lockfile::parse_file(path).map_err(|e| Error::new(e.message()))?;
     let unverifiable: Vec<String> = source_rows(&lock)
         .iter()
         .filter(|spec| {
@@ -260,7 +267,7 @@ fn check_bootstrap_versions(dest: &Path, want: &str) -> Result<(), Error> {
 }
 
 /// One cached `.gem`, already verified against the lock.
-struct Cached {
+pub(crate) struct Cached {
     full_name: String,
     path: PathBuf,
 }
@@ -349,8 +356,8 @@ fn download(url: &str, to: &Path) -> Result<(), Error> {
 
 /// Unpack each verified `.gem` into `vendor/gems/`, the store zeo's loader
 /// reads. What is already installed is skipped unless `--refresh`.
-fn unpack_gems(cached: &[Cached], refresh: bool) -> Result<(), Error> {
-    let store = Store::new(root_join(GEM_STORE));
+fn unpack_gems(cached: &[Cached], store: &Path, refresh: bool) -> Result<(), Error> {
+    let store = Store::new(store);
     let mut installed = 0usize;
     for gem in cached {
         if !refresh && store.holds(&gem.full_name) {
@@ -376,7 +383,7 @@ fn unpack_gems(cached: &[Cached], refresh: bool) -> Result<(), Error> {
         }
     }
     if installed > 0 {
-        println!("deps: {installed} gem(s) unpacked into {GEM_STORE}");
+        println!("deps: {installed} gem(s) unpacked into {}", store.root().display());
     }
     Ok(())
 }
@@ -406,17 +413,17 @@ fn write_stamp(pin: &RubygemsPin) -> Result<(), Error> {
 /// This is the one step that needs ruby, and it needs it because only
 /// RubyGems can build a gem's native half against the running interpreter and
 /// write the serialized gemspecs `-rbundler/setup` reads.
-fn install_for_oracle(cached: &[Cached]) -> Result<(), Error> {
+pub(crate) fn install_for_oracle(cached: &[Cached], under: &Path) -> Result<PathBuf, Error> {
     let oracle = crate::oracle::find(root()).map_err(Error::new)?;
     let abi = ruby_abi(&oracle)?;
-    let dir = root_join(ORACLE_STORE).join(&abi);
+    let dir = under.join(&abi);
     let store = Store::new(&dir);
     let missing: Vec<&Cached> = cached
         .iter()
         .filter(|gem| !store.holds(&gem.full_name))
         .collect();
     if missing.is_empty() {
-        return Ok(());
+        return Ok(dir);
     }
     println!(
         "deps: installing {} gem(s) for the oracle into {}",
@@ -457,7 +464,7 @@ fn install_for_oracle(cached: &[Cached]) -> Result<(), Error> {
             )));
         }
     }
-    Ok(())
+    Ok(dir)
 }
 
 /// `RbConfig`'s ABI directory name -- what RubyGems itself installs under.

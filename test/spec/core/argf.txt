@@ -1,0 +1,195 @@
+# The examples of ruby/spec's core/argf that zeo does not pass.
+# `cargo xtask spec --write core/argf` writes this file.
+argv_spec.rb
+  ARGF.argv returns ARGV for the initial ARGF
+  ARGF.argv returns the remaining arguments to treat
+binmode_spec.rb
+  ARGF.binmode returns self
+  ARGF.binmode sets the file's encoding to BINARY
+close_spec.rb
+  ARGF.close closes the current open stream
+  ARGF.close does not close STDIN
+  ARGF.close doesn't raise an IOError if called on a closed stream
+  ARGF.close returns self
+closed_spec.rb
+  ARGF.closed? returns true if the current stream has been closed
+each_byte_spec.rb
+  ARGF.each_byte returns an Enumerator when passed no block
+  ARGF.each_byte returns self when passed a block
+  ARGF.each_byte when no block is given returned Enumerator size should return nil
+  ARGF.each_byte when no block is given returns an Enumerator
+  ARGF.each_byte yields each byte of all streams to the passed block
+each_char_spec.rb
+  ARGF.each_char returns an Enumerator when passed no block
+  ARGF.each_char returns self when passed a block
+  ARGF.each_char when no block is given returned Enumerator size should return nil
+  ARGF.each_char when no block is given returns an Enumerator
+  ARGF.each_char yields each char of all streams to the passed block
+each_codepoint_spec.rb
+  ARGF.each_codepoint does not require arguments
+  ARGF.each_codepoint is a public method
+  ARGF.each_codepoint returns an Enumerator when passed no block
+  ARGF.each_codepoint returns self when passed a block
+  ARGF.each_codepoint when no block is given returned Enumerator size should return nil
+  ARGF.each_codepoint when no block is given returns an Enumerator
+  ARGF.each_codepoint yields each codepoint of all streams
+each_line_spec.rb
+  ARGF.each_line is a public method
+  ARGF.each_line reads each line of files
+  ARGF.each_line requires multiple arguments
+  ARGF.each_line returns self when passed a block
+  ARGF.each_line when no block is given returned Enumerator size should return nil
+  ARGF.each_line when no block is given returns an Enumerator
+  ARGF.each_line when no block is given returns an Enumerator that passes chomp to the method
+  ARGF.each_line when no block is given returns an Enumerator that passes the separator, limit and chomp to the method
+  ARGF.each_line when passed chomp yields each line without the trailing separator
+  ARGF.each_line when passed chomp yields each separated section without the separator when also passed a separator and a limit
+  ARGF.each_line when reading $stdin and $stdin is not an IO calls each_line on $stdin and yields each line
+  ARGF.each_line when reading $stdin and $stdin is not an IO passes the separator, limit and keywords to $stdin.each_line
+  ARGF.each_line with a separator and a limit yields each limited section of all streams
+  ARGF.each_line with a separator yields each separated section of all streams
+each_spec.rb
+  ARGF.each is an alias of ARGF.each_line
+eof_spec.rb
+  ARGF.eof is an alias of ARGF.eof?
+  ARGF.eof? raises IOError when called on a closed stream
+  ARGF.eof? returns true when reaching the end of a file
+file_spec.rb
+  ARGF.file returns the current file object on each file
+filename_spec.rb
+  ARGF.filename returns the current file name on each file
+  ARGF.filename sets the $FILENAME global variable with the current file name on each file
+fileno_spec.rb
+  ARGF.fileno raises an ArgumentError when called on a closed stream
+  ARGF.fileno returns the current file number on each file
+getc_spec.rb
+  ARGF.getc reads each char of files
+  ARGF.getc returns nil when end of stream reached
+gets_spec.rb
+  ARGF.gets modifies and backups two files when in place edit mode is on
+  ARGF.gets modifies the files when in place edit mode is on
+  ARGF.gets reads all lines of a file
+  ARGF.gets reads all lines of two files
+  ARGF.gets reads one line of a file
+  ARGF.gets reads one line of a file without the trailing separator when passed chomp
+  ARGF.gets reads one separated section without the separator when passed a separator and chomp
+  ARGF.gets reads the contents of the file with default encoding
+  ARGF.gets reads up to the limit when passed a separator and a limit
+  ARGF.gets returns nil when reaching end of files
+  ARGF.gets sets $_ global variable with each line read
+  ARGF.gets when reading $stdin and $stdin is not an IO increments lineno for each line read
+  ARGF.gets when reading $stdin and $stdin is not an IO passes keywords on to $stdin
+  ARGF.gets when reading $stdin and $stdin is not an IO raises NoMethodError when $stdin has no public gets
+  ARGF.gets when reading $stdin and $stdin is not an IO reads each line of $stdin
+inspect_spec.rb
+  ARGF.inspect is an alias of ARGF.to_s
+lineno_spec.rb
+  ARGF.lineno aliases to $.
+  ARGF.lineno returns the current line number on each file
+path_spec.rb
+  ARGF.path is an alias of ARGF.filename
+pos_spec.rb
+  ARGF.pos gives the correct position for each read operation
+  ARGF.pos raises an ArgumentError when called on a closed stream
+  ARGF.pos= sets the correct position in files
+read_nonblock_spec.rb
+  ARGF.read_nonblock clears output buffer before appending to it
+  ARGF.read_nonblock raises an ArgumentError if exception: is not true or false
+  ARGF.read_nonblock reads a number of bytes from stdin
+  ARGF.read_nonblock reads a number of bytes from the first file
+  ARGF.read_nonblock reads from a single file consecutively
+  ARGF.read_nonblock reads the contents of a special device file
+  ARGF.read_nonblock reads up to the given amount of bytes
+  ARGF.read_nonblock reads up to the given bytes from STDIN
+  ARGF.read_nonblock reads up to the given bytes from a file when a file and STDIN are present
+  ARGF.read_nonblock treats second argument as an output buffer
+  ARGF.read_nonblock treats second nil argument as no output buffer
+  ARGF.read_nonblock when using multiple files reads up to the given amount of bytes from the first file
+  ARGF.read_nonblock when using multiple files returns an empty String when reading after having read the first file in its entirety
+  ARGF.read_nonblock with STDIN raises IO::EAGAINWaitReadable when empty
+  ARGF.read_nonblock with STDIN returns :wait_readable when the :exception is set to false
+read_spec.rb
+  ARGF.read clears output buffer before appending to it
+  ARGF.read reads a number of bytes from stdin
+  ARGF.read reads a number of bytes from the first file
+  ARGF.read reads across two files consecutively
+  ARGF.read reads from a single file consecutively
+  ARGF.read reads the contents of a file
+  ARGF.read reads the contents of a special device file
+  ARGF.read reads the contents of one file and some characters from the second
+  ARGF.read reads the contents of one file and stdin
+  ARGF.read reads the contents of the file with default encoding
+  ARGF.read reads the contents of the same file twice
+  ARGF.read reads the contents of two files
+  ARGF.read treats first nil argument as no length limit
+  ARGF.read treats second argument as an output buffer
+  ARGF.read treats second nil argument as no output buffer
+readchar_spec.rb
+  ARGF.getc reads each char of files
+  ARGF.readchar raises EOFError when end of stream reached
+readline_spec.rb
+  ARGF.readline modifies and backups two files when in place edit mode is on
+  ARGF.readline modifies the files when in place edit mode is on
+  ARGF.readline raises an EOFError when reaching end of files
+  ARGF.readline reads all lines of a file
+  ARGF.readline reads all lines of two files
+  ARGF.readline reads one line of a file
+  ARGF.readline reads one line of a file without the trailing separator when passed chomp
+  ARGF.readline reads one separated section without the separator when passed a separator and chomp
+  ARGF.readline reads up to the limit when passed a separator and a limit
+  ARGF.readline sets $_ global variable with each line read
+  ARGF.readline when reading $stdin and $stdin is not an IO calls readline on $stdin
+  ARGF.readline when reading $stdin and $stdin is not an IO passes keywords on to $stdin
+  ARGF.readline when reading $stdin and $stdin is not an IO raises an EOFError when reaching end of $stdin
+  ARGF.readline when reading $stdin and $stdin is not an IO reads each line of $stdin
+readlines_spec.rb
+  ARGF.readlines reads all limited sections of all files when passed a separator and a limit
+  ARGF.readlines reads all lines of all files
+  ARGF.readlines reads all lines of all files without the trailing separator when passed chomp
+  ARGF.readlines returns an empty Array when end of stream reached
+  ARGF.readlines when reading $stdin and $stdin is not an IO calls readlines on $stdin
+  ARGF.readlines when reading $stdin and $stdin is not an IO passes the separator, limit and keywords to $stdin.readlines
+readpartial_spec.rb
+  ARGF.readpartial clears output buffer before appending to it
+  ARGF.readpartial clears output buffer even if EOFError is raised because @argf is at end
+  ARGF.readpartial raises an ArgumentError if called without a maximum read length
+  ARGF.readpartial raises an EOFError if the exception was raised while reading STDIN
+  ARGF.readpartial raises an EOFError if the exception was raised while reading the last file
+  ARGF.readpartial reads a number of bytes from stdin
+  ARGF.readpartial reads a number of bytes from the first file
+  ARGF.readpartial reads from a single file consecutively
+  ARGF.readpartial reads maximum number of bytes from one file at a time
+  ARGF.readpartial reads maximum number of bytes from one file at a time
+  ARGF.readpartial reads the contents of a special device file
+  ARGF.readpartial returns an empty string if EOFError is raised while reading any but the last file
+  ARGF.readpartial treats second argument as an output buffer
+  ARGF.readpartial treats second nil argument as no output buffer
+rewind_spec.rb
+  ARGF.rewind goes back to beginning of current file
+  ARGF.rewind raises an ArgumentError when end of stream reached
+  ARGF.rewind resets ARGF.lineno to 0
+seek_spec.rb
+  ARGF.seek sets the absolute position relative to beginning of file
+  ARGF.seek sets the absolute position relative to end of file
+  ARGF.seek sets the position relative to current position in file
+  ARGF.seek takes at least one argument (offset)
+set_encoding_spec.rb
+  ARGF.set_encoding sets the external encoding when passed an encoding instance
+  ARGF.set_encoding sets the external encoding when passed an encoding name
+  ARGF.set_encoding sets the external, internal encoding when passed 'ext:int' String
+  ARGF.set_encoding sets the external, internal encoding when passed two encoding instances
+skip_spec.rb
+  ARGF.skip has no effect at end of stream
+  ARGF.skip has no effect when called twice in a row
+  ARGF.skip has no effect when nothing has been processed yet
+  ARGF.skip skips the current file
+tell_spec.rb
+  ARGF.tell is an alias of ARGF.pos
+to_a_spec.rb
+  ARGF.to_a is an alias of ARGF.readlines
+to_i_spec.rb
+  ARGF.to_i is an alias of ARGF.fileno
+to_io_spec.rb
+  ARGF.to_io returns the IO of the current file
+to_s_spec.rb
+  ARGF.to_s returns 'ARGF'

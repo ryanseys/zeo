@@ -1,0 +1,380 @@
+# The examples of ruby/spec's language that zeo does not pass.
+# `cargo xtask spec --write language` writes this file.
+BEGIN_spec.rb
+  The BEGIN keyword accesses variables outside the eval scope
+END_spec.rb
+  The END keyword runs handlers even if the main script fails to parse
+  The END keyword runs only once for multiple calls
+  The END keyword warns when END is used in a method
+array_spec.rb
+  The unpacking splat operator (*) when applied to a BasicObject coerces it to Array if it respond_to?(:to_a)
+block_spec.rb
+  A block yielded a single Array raises error when required keyword arguments are present
+  A block yielded a single Object calls #respond_to? on a BasicObject to check if object has method #to_ary
+break_spec.rb
+  Executing break from within a block returns from the original invoking method even in case of chained calls
+  The break statement in a block captured and delegated to another method repeatedly breaks out of the block
+  The break statement in a captured block from a scope that has returned raises a LocalJumpError when yielding to the block
+  The break statement in a captured block from another thread raises a LocalJumpError when getting the value from another thread
+  The break statement in a captured block when the invocation of the scope creating the block is still active raises a LocalJumpError when yielding to the block
+  The break statement in a lambda returns from the call site if the lambda is passed as a block
+case_spec.rb
+  The 'case'-construct warns if there are identical when clauses
+class_spec.rb
+  A class definition extending an object (sclass) does not allow accessing the block of the original scope
+  A class definition first evaluates the superclass before checking if the class already exists
+  A class definition raises TypeError if any constant qualifying the class is not a Module
+  A class definition raises TypeError if constant given as class name exists and is a Module but not a Class
+  Reopening a class adds new methods to subclasses
+  Reopening a class raises a TypeError when superclasses mismatch
+  The class keyword can redefine a class when called from a block
+class_variable_spec.rb
+  Accessing a class variable raises a RuntimeError when a class variable is overtaken in an ancestor class
+constants_spec.rb
+  Allowed characters allows not ASCII characters in the middle of a name
+  Allowed characters allows not ASCII upcased characters at the beginning
+  Constant resolution within a singleton class (class << obj) allows nested modules to have proper resolution
+  Constant resolution within a singleton class (class << obj) uses its own namespace for each object
+  Constant resolution within a singleton class (class << obj) uses its own namespace for nested modules
+  Constant resolution within a singleton class (class << obj) works like normal classes or modules
+  Constant resolution within methods with dynamically assigned constants does not search the lexical scope of qualifying modules
+  Constant resolution within methods with dynamically assigned constants searches Object as a lexical scope only if Object is explicitly opened
+  Constant resolution within methods with dynamically assigned constants searches the immediate class or module scope first
+  Constant resolution within methods with statically assigned constants does not search the lexical scope of qualifying modules
+  Constant resolution within methods with statically assigned constants searches Object as a lexical scope only if Object is explicitly opened
+  Literal (A::X) constant resolution uses the module or class #inspect to craft the error message if they are anonymous
+  Literal (A::X) constant resolution uses the module or class #name to craft the error message
+  Literal (A::X) constant resolution with dynamically assigned constants does not search the singleton class of the class or module
+  Module#private_constant marked constants in a class cannot be reopened as a class
+  Module#private_constant marked constants in a class cannot be reopened as a module
+  Module#private_constant marked constants in a module cannot be reopened as a class from scope where constant would be private
+  Module#private_constant marked constants in a module cannot be reopened as a module from scope where constant would be private
+  Module#private_constant marked constants in a module raises a NameError when accessed directly from modules that include the module
+  Module#private_constant marked constants sends #const_missing to the original class or module
+  Module#public_constant marked constants in a module can be accessed from outside the module
+  Module#public_constant marked constants in a module is defined? with A::B form
+def_spec.rb
+  A method definition always resets the visibility to public for nested definitions at the toplevel
+  A method definition always resets the visibility to public for nested definitions in Class.new
+  A method definition in an eval creates a class method
+  A method definition in an eval creates a singleton method
+  A method definition inside a metaclass scope raises FrozenError if frozen
+  A nested method definition creates an instance method inside Class.new
+  A nested method definition inside an instance_eval creates a singleton method
+  A singleton method definition raises FrozenError with the correct class name
+  An instance method raises FrozenError with the correct class name
+  The def keyword within a closure looks outside the closure for the visibility
+defined_spec.rb
+  The defined? keyword for an expression with logical connectives returns nil for an expression with '!' and an unset class variable
+  The defined? keyword for an expression with logical connectives returns nil for an expression with 'not' and an unset class variable
+  The defined? keyword when called with a method name having a local variable as receiver warns if #respond_to? takes one parameter
+  The defined? keyword when called with a method name having a module as receiver returns nil if the method is private
+  The defined? keyword when called with a method name in a void context warns about the void context when parsing it
+delegation_spec.rb
+  delegation with def(...) passes non-keyword trailing hash through without modification
+encoding_spec.rb
+  The __ENCODING__ pseudo-variable is the evaluated strings's one inside an eval
+ensure_spec.rb
+  ! does not finish
+execution_spec.rb
+  %x can be redefined and receive a frozen string as argument
+  `` can be redefined and receive a frozen string as argument
+file_spec.rb
+  The __FILE__ pseudo-variable with require equals the absolute path of a file loaded by a relative path
+for_spec.rb
+  The for expression allows an attribute with safe navigation as an iterator name
+  The for expression allows an attribute with safe navigation on a nil base as an iterator name
+  The for expression can be nested
+  The for expression can be nested with blocks in between
+  The for expression declares variables inside a block as normal
+  The for expression declares variables inside a lambda as normal
+hash_spec.rb
+  Hash literal checks duplicated float keys on initialization
+  Hash literal checks duplicated keys on initialization
+  Hash literal expands a BasicObject using ** into the containing Hash literal initialization
+  Hash literal expands an '**{}' and warns when finding an additional duplicate key afterwards
+  Hash literal expands an '**{}' or '**obj' element with the last key/value pair taking precedence
+  Hash literal merges multiple nested '**obj' in Hash literals
+heredoc_spec.rb
+  Heredoc string reports line numbers inside HEREDOC with method call
+if_spec.rb
+  The if expression accepts multiple assignments in conditional expression with nil values
+  The if expression accepts multiple assignments in conditional expression with non-nil values
+  The if expression with a boolean range ('flip-flop' operator) evaluates the first conditions lazily with exclusive-end range
+  The if expression with a boolean range ('flip-flop' operator) evaluates the first conditions lazily with inclusive-end range
+  The if expression with a boolean range ('flip-flop' operator) warns when Integer literals are used instead of predicates
+it_parameter_spec.rb
+  The `it` parameter affects block parameters
+  The `it` parameter does not affect binding local variables
+  The `it` parameter does not affect binding local variables definition check
+  The `it` parameter does not affect binding local variables getting
+  The `it` parameter does not affect binding local variables setting
+keyword_arguments_spec.rb
+  Keyword arguments are separated from positional arguments
+  Keyword arguments delegation does not work with (*args)
+  Keyword arguments delegation does not work with call(*ruby2_keyword_args) with missing ruby2_keywords in between
+  Keyword arguments delegation works with (*args, **kwargs)
+  Keyword arguments delegation works with (...)
+  Keyword arguments delegation works with -> (*args, **kwargs) {}
+  Keyword arguments delegation works with call(*ruby2_keyword_args)
+  Keyword arguments delegation works with proc { |*args, **kwargs| }
+  Keyword arguments delegation works with super(*ruby2_keyword_args)
+  Keyword arguments delegation works with yield(*ruby2_keyword_args)
+  Keyword arguments delegation works with zsuper
+  Keyword arguments empty kwargs are treated as if they were not passed when yielding to a block
+  Keyword arguments extra keywords are not allowed without **kwrest
+  Keyword arguments in define_method(name, &proc) works with ruby2_keywords
+  Keyword arguments marked as ruby2_keywords_hash is not copied when passed as a positional argument
+  Keyword arguments raises ArgumentError exception when required keyword argument is not passed
+  Keyword arguments raises ArgumentError for missing keyword arguments even if there are extra ones
+lambda_spec.rb
+  A lambda expression 'lambda { ... }' assigns variables from parameters for definition '@a = lambda { |**nil| :ok }'
+  A lambda expression 'lambda { ... }' assigns variables from parameters for definition '@a = lambda { |a, **nil| a }'
+  A lambda expression 'lambda { ... }' calls the #lambda method
+  A lambda literal -> () { } for definition '@a = -> (**nil) { :ok }'
+  A lambda literal -> () { } for definition '@a = -> (a, **nil) { a }'
+line_spec.rb
+  The __LINE__ pseudo-variable equals the line number of the text in a loaded file
+magic_comment_spec.rb
+  Magic comments in a loaded file are case-insensitive
+  Magic comments in a loaded file can be after the shebang
+  Magic comments in a loaded file can take Emacs style
+  Magic comments in a loaded file can take vim style
+  Magic comments in a loaded file determine __ENCODING__
+  Magic comments in a loaded file do not cause bytes to be mangled by passing them through the wrong encoding
+  Magic comments in a required file are case-insensitive
+  Magic comments in a required file can be after the shebang
+  Magic comments in a required file can take Emacs style
+  Magic comments in a required file can take vim style
+  Magic comments in a required file determine __ENCODING__
+  Magic comments in a required file do not cause bytes to be mangled by passing them through the wrong encoding
+  Magic comments in an -e argument are case-insensitive
+  Magic comments in an -e argument can be after the shebang
+  Magic comments in an -e argument can take Emacs style
+  Magic comments in an -e argument can take vim style
+  Magic comments in an -e argument determine __ENCODING__
+  Magic comments in an -e argument do not cause bytes to be mangled by passing them through the wrong encoding
+  Magic comments in an eval are case-insensitive
+  Magic comments in an eval can be after the shebang
+  Magic comments in an eval can take Emacs style
+  Magic comments in an eval can take vim style
+  Magic comments in an eval determine __ENCODING__
+  Magic comments in an eval do not cause bytes to be mangled by passing them through the wrong encoding
+  Magic comments in stdin are case-insensitive
+  Magic comments in stdin are optional
+  Magic comments in stdin can be after the shebang
+  Magic comments in stdin can take Emacs style
+  Magic comments in stdin can take vim style
+  Magic comments in stdin determine __ENCODING__
+  Magic comments in stdin do not cause bytes to be mangled by passing them through the wrong encoding
+  Magic comments in stdin must be at the first line
+  Magic comments in stdin must be the first token of the line
+  Magic comments in the main file are case-insensitive
+  Magic comments in the main file can be after the shebang
+  Magic comments in the main file can take Emacs style
+  Magic comments in the main file can take vim style
+  Magic comments in the main file determine __ENCODING__
+  Magic comments in the main file do not cause bytes to be mangled by passing them through the wrong encoding
+match_spec.rb
+  The =~ operator with named captures on syntax of 'string_literal' =~ /regexp/ does not set local variables
+  The =~ operator with named captures on syntax of /regexp/ =~ string_variable sets local variables by the captured pairs
+  The =~ operator with named captures on syntax of regexp_variable =~ string_variable does not set local variables
+  The =~ operator with named captures on syntax of string_variable =~ /regexp/ does not set local variables
+  The =~ operator with named captures on the method calling does not set local variables
+metaclass_spec.rb
+  A constant on a metaclass appears in the metaclass constant list
+  A constant on a metaclass can be accessed after the metaclass body is reopened
+  A constant on a metaclass can be accessed via const_get
+  A constant on a metaclass can be accessed via self::CONST
+  A constant on a metaclass does not appear in the object's class constant list
+  A constant on a metaclass is not defined in the metaclass opener's scope
+  A constant on a metaclass is not defined on the object's class
+  A constant on a metaclass is not preserved when the object is duped
+method_spec.rb
+  A method assigns local variables from method parameters for definition      def m(a, b = nil, c = nil, d, e: nil, **f)       [a, b, c, d, e, f]     end
+  A method assigns local variables from method parameters for definition 'def m(**nil); :ok; end;'
+  A method assigns local variables from method parameters for definition 'def m(a, **nil); a end;'
+  A method assigns local variables from method parameters for definition 'def m(a:) a end'
+  A method assigns local variables from method parameters for definition 'def m(a:, b: 1) [a, b] end'
+  A method assigns local variables from method parameters for definition 'def m(a:, b:) [a, b] end'
+  A method assigns local variables from method parameters for definition 'def m(a=1, b: 2) [a, b] end'
+  A method assigns local variables from method parameters for definition 'def m(a=1, b:) [a, b] end'
+  A method assigns the last Hash to the last optional argument if the Hash contains non-Symbol keys and is not passed as keywords
+  An endless method definition with a setter name is reported as a parse error by Ripper
+  warning about not used block argument can be disabled with :strict_unused_block warning category
+  warning about not used block argument can be enabled with :strict_unused_block = true warning category in not verbose mode
+  warning about not used block argument warns only once per call site
+  warning about not used block argument warns when passing a block argument to a method that calls #block_given?
+  warning about not used block argument warns when passing a block argument to a method that never uses it
+module_spec.rb
+  Assigning an anonymous module to a constant sets the name of a module scoped by an anonymous module
+  Assigning an anonymous module to a constant sets the name of contained modules when assigning a toplevel anonymous module
+  The module keyword raises a TypeError if the constant is a Class
+  The module keyword raises a TypeError if the constant is a String
+  The module keyword raises a TypeError if the constant is an Integer
+  The module keyword raises a TypeError if the constant is false
+  The module keyword raises a TypeError if the constant is nil
+  The module keyword raises a TypeError if the constant is true
+numbered_parameters_spec.rb
+  Numbered parameters does not affect binding local variables
+  Numbered parameters does not affect binding local variables definition check
+  Numbered parameters does not affect binding local variables getting
+  Numbered parameters does not affect binding local variables setting
+order_spec.rb
+  A method call evaluates block pass after arguments
+pattern_matching_spec.rb
+  Pattern matching Array pattern accepts a subclass of Array from #deconstruct
+  Pattern matching Array pattern calls #deconstruct even on objects that are already an array
+  Pattern matching Array pattern calls #deconstruct once for multiple patterns, caching the result
+  Pattern matching Array pattern does not match object without #deconstruct method
+  Pattern matching Array pattern matches an object with #deconstruct method which returns an array and each element in array matches element in pattern
+  Pattern matching Array pattern raises TypeError if #deconstruct method does not return array
+  Pattern matching Hash pattern accepts a subclass of Hash from #deconstruct_keys
+  Pattern matching Hash pattern calls #deconstruct_keys per pattern
+  Pattern matching Hash pattern does not match object if #deconstruct_keys method does not return Hash
+  Pattern matching Hash pattern does not match object without #deconstruct_keys method
+  Pattern matching Hash pattern matches an object with #deconstruct_keys method which returns a Hash with equal keys and each value in Hash matches value in pattern
+  Pattern matching Hash pattern passes keys specified in pattern as arguments to #deconstruct_keys method
+  Pattern matching Hash pattern passes keys specified in pattern to #deconstruct_keys method if pattern contains double splat operator **
+  Pattern matching Hash pattern passes nil to #deconstruct_keys method if pattern contains double splat operator **rest
+  Pattern matching refinements are used for #=== in constant pattern
+  Pattern matching refinements are used for #deconstruct
+  Pattern matching refinements are used for #deconstruct_keys
+precedence_spec.rb
+  Operators + - are left-associative
+predefined/data_spec.rb
+  The DATA constant is set even if there is no newline after __END__
+predefined/toplevel_binding_spec.rb
+  The TOPLEVEL_BINDING constant has no local variables in files required before the main script
+  The TOPLEVEL_BINDING constant merges local variables of the main script with dynamically-defined Binding variables
+  The TOPLEVEL_BINDING constant only includes local variables defined in the main script, not in required files or eval
+predefined_spec.rb
+  $LOAD_PATH.resolve_feature_path return nil if feature cannot be found
+  $LOAD_PATH.resolve_feature_path returns what will be loaded without actual loading, .rb file
+  $LOAD_PATH.resolve_feature_path returns what will be loaded without actual loading, .so file
+  Execution variable $: default $LOAD_PATH entries until sitelibdir included have @gem_prelude_index set
+  Execution variable $: is read-only
+  Global variable $" is read-only
+  Global variable $-a is read-only
+  Global variable $-d is an alias of $DEBUG
+  Global variable $-l is read-only
+  Global variable $-p is read-only
+  Global variable $-v is an alias of $VERBOSE
+  Global variable $-w is an alias of $VERBOSE
+  Global variable $0 actually sets the program name
+  Global variable $0 raises a TypeError when not given an object that can be coerced to a String
+  Global variable $< is read-only
+  Global variable $FILENAME is read-only
+  Predefined global $, raises TypeError if assigned a non-String
+  Predefined global $, warns if assigned non-nil
+  Predefined global $-0 changes $/
+  Predefined global $-0 does not call #to_str to convert the object to a String
+  Predefined global $-0 makes a new frozen String from the assigned String
+  Predefined global $-0 makes a new frozen String if it's not frozen
+  Predefined global $-0 raises a TypeError if assigned a boolean
+  Predefined global $-0 raises a TypeError if assigned an Integer
+  Predefined global $-0 warns if assigned non-nil
+  Predefined global $. can be assigned a Float
+  Predefined global $. raises TypeError if object can't be converted to an Integer
+  Predefined global $. should call #to_int to convert the object to an Integer
+  Predefined global $/ changes $-0
+  Predefined global $/ does not call #to_str to convert the object to a String
+  Predefined global $/ makes a new frozen String from the assigned String
+  Predefined global $/ makes a new frozen String if it's not frozen
+  Predefined global $/ raises a TypeError if assigned a boolean
+  Predefined global $/ raises a TypeError if assigned an Integer
+  Predefined global $/ warns if assigned non-nil
+  Predefined global $; warns if assigned non-nil
+  Predefined global $= warns when accessed
+  Predefined global $= warns when assigned
+  Predefined global $@ accepts nil
+  Predefined global $\ does not call #to_str to convert the object to a String
+  Predefined global $\ raises a TypeError if assigned not String
+  Predefined global $\ warns if assigned non-nil
+  Predefined global $_ is Thread-local
+  Predefined global $_ is set at the method-scoped level rather than block-scoped
+  Predefined global $_ is set to the last line read by e.g. StringIO#gets
+  Predefined global $stdout raises TypeError error if assigned to nil
+  Predefined global $stdout raises TypeError error if assigned to object that doesn't respond to #write
+  Predefined global $~ raises an error if assigned an object not nil or instanceof MatchData
+proc_spec.rb
+  A Proc evaluates  '@p = proc { |**nil| :ok }'
+  A Proc evaluates  '@p = proc { |a, **nil| a }'
+range_spec.rb
+  Literal Ranges creates a simple range as an object literal
+regexp/back-references_spec.rb
+  Regexps with back-references allows either <> or '' in named conditional backreferences
+  Regexps with back-references returns nil for numbered variable with too large index
+regexp/character_classes_spec.rb
+  Regexp with character classes matches Unicode join control characters with [[:word:]]
+  Regexp with character classes supports [[:alpha:][:digit:][:etc:]] (predefined character classes)
+regexp/empty_checks_spec.rb
+  empty checks in Regexps shouldn't cause the Regexp parser to get stuck in a loop
+regexp/encoding_spec.rb
+  Regexps with encoding modifiers raises Encoding::CompatibilityError when the regexp has a fixed encoding and the match string has non-ASCII characters
+  Regexps with encoding modifiers raises Encoding::CompatibilityError when the regexp has a fixed, non-ASCII-compatible encoding
+  Regexps with encoding modifiers raises Encoding::CompatibilityError when trying =~ against different encodings
+  Regexps with encoding modifiers raises Encoding::CompatibilityError when trying match against different encodings
+  Regexps with encoding modifiers raises Encoding::CompatibilityError when trying match? against different encodings
+regexp/escapes_spec.rb
+  Regexps with escape characters allows any character to be escaped
+  Regexps with escape characters supports \x (hex characters)
+regexp/grouping_spec.rb
+  Regexps with grouping does not consider # inside a character class as a comment
+regexp/interpolation_spec.rb
+  Regexps with interpolation allows interpolation of any object that responds to to_s
+regexp/modifiers_spec.rb
+  Regexps with modifiers invokes substitutions for /o only once
+  Regexps with modifiers supports (?~) (absent operator)
+regexp/repetition_spec.rb
+  Regexps with repetition does not treat {m,n}+ as possessive
+regexp_spec.rb
+  Literal Regexps matches against $_ (last input) in a conditional if no explicit matchee provided
+rescue_spec.rb
+  ! does not finish
+return_spec.rb
+  The return keyword at top level return with argument warns but does not affect exit status
+  The return keyword at top level within a block within a class is not allowed
+  The return keyword in a Thread raises a LocalJumpError if used to exit a thread
+  The return keyword within a block downstream from a lambda returns to its own return-capturing lexical enclosure
+  The return keyword within define_method stops at the method when the return is used directly
+send_spec.rb
+  Invoking a method evaluates the splatted arguments before the block if there are other arguments after the splat
+  Invoking a method expands the Array elements from the splat before applying block argument operations
+singleton_class_spec.rb
+  A constant on a singleton class appears in the singleton class constant list
+  A constant on a singleton class can be accessed after the singleton class body is reopened
+  A constant on a singleton class can be accessed via const_get
+  A constant on a singleton class can be accessed via self::CONST
+  A constant on a singleton class does not appear in the object's class constant list
+  A constant on a singleton class is not defined in the singleton class opener's scope
+  A constant on a singleton class is not defined on the object's class
+  A constant on a singleton class is not preserved when the object is duped
+  Frozen properties is frozen if the object it is created from is frozen
+  Frozen properties will be frozen if the object it is created from becomes frozen
+  Instantiating a singleton class raises a TypeError when allocate is called
+  Instantiating a singleton class raises a TypeError when new is called
+string_spec.rb
+  Ruby String interpolation returns a string with the source encoding by default
+  Ruby String literals with a magic frozen comment produce different objects for literals with the same content in different files if they have different encodings
+  Ruby character strings calls #to_s as a private method
+  Ruby character strings calls #to_s when the object is not a String
+super_spec.rb
+  The super keyword calls method_missing when a superclass method is not found
+  The super keyword is able to navigate to super, when a method is defined dynamically on the singleton class
+  The super keyword respects the original module a method is aliased from
+  The super keyword sees the included version of a module a method is alias from
+  The super keyword without explicit arguments that are '_'
+  The super keyword without explicit arguments that are '_' including any modifications
+symbol_spec.rb
+  A Symbol literal can contain null in the string
+  A Symbol literal inherits the encoding of the magic comment and can have a binary encoding
+variables_spec.rb
+  Allowed characters allows non-ASCII lowercased characters at the beginning
+  Instance variables global variable when global variable is uninitialized warns about accessing uninitialized global variable in verbose mode
+  Local variable shadowing does not warn in verbose mode
+yield_spec.rb
+  The yield call uses captured block of a block used in define_method
+  Using yield in a module literal raises a SyntaxError
+  Using yield in a singleton class literal raises a SyntaxError
+  Using yield in non-lambda block raises a SyntaxError

@@ -198,5 +198,6 @@ which is blind to the IR that printed it. Each snapshot sits in its own
   frame and its `file.rb:line`, but has nothing to say about a local
   variable — zeo's values are 24-byte slots with no described type.
 - macOS gets no unwind tables (cranelift-object cannot emit Mach-O ones).
-  Nothing depends on unwinding: a panic prints and ends the process, and
+  Nothing unwinds through a compiled frame: a panic in a built-in is caught
+  in the runtime entry that called it and becomes a `RuntimeError`, and
   fiber teardown is a `Terminate` signal, not a native unwind.

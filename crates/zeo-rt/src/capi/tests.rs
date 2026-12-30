@@ -1155,3 +1155,27 @@ fn boot_registry() {
         unsafe { super::registry::register_program(&desc) };
     });
 }
+
+/// A built-in's bug must not unwind into the compiled frame that called it,
+/// which cannot be unwound through: it lands as a `RuntimeError` there.
+#[test]
+fn a_panic_in_a_built_in_is_an_exception_at_the_call() {
+    boot_registry();
+    let held = a_string("argument");
+    let mut out = MaybeUninit::<RubyValue>::uninit();
+    let body = || -> Result<RubyValue, Signal> {
+        let _argument = held.clone();
+        panic!("index out of bounds")
+    };
+    let status = super::dispatch::status_out(body, out.as_mut_ptr());
+    assert_eq!(status, zeo_abi::abi::STATUS_SIGNAL);
+    let Some(Signal::Raise(exc)) = crate::signal::take_pending() else {
+        panic!("a caught panic must park a Raise")
+    };
+    assert_eq!(crate::builtins::class_name_of(&exc), "RuntimeError");
+    assert_eq!(
+        exc_message(&exc),
+        "internal error in a built-in method: index out of bounds"
+    );
+    assert_eq!(strong_count(&held), 1, "the unwind dropped its locals");
+}

@@ -27,7 +27,7 @@ pub unsafe extern "C" fn zeo_rt_pat_deconstruct(
     match recv {
         RubyValue::Array(_) => {
             unsafe { matched.write(1) };
-            status_out(Ok(recv.clone()), out)
+            status_out(|| Ok(recv.clone()), out)
         }
         other if crate::dispatch::responds_to(other.class_id(), dec, false) => {
             match crate::dispatch::send_value(other, dec, &[], None) {
@@ -40,7 +40,7 @@ pub unsafe extern "C" fn zeo_rt_pat_deconstruct(
                 // next `in` clause.
                 Ok(RubyValue::Array(a)) => {
                     unsafe { matched.write(1) };
-                    status_out(Ok(RubyValue::Array(a)), out)
+                    status_out(|| Ok(RubyValue::Array(a)), out)
                 }
                 Ok(_) => {
                     crate::signal::set_pending(crate::dispatch::raise_error(
@@ -94,7 +94,7 @@ pub unsafe extern "C" fn zeo_rt_pat_deconstruct_keys(
     match recv {
         RubyValue::Hash(_) => {
             unsafe { matched.write(1) };
-            status_out(Ok(recv.clone()), out)
+            status_out(|| Ok(recv.clone()), out)
         }
         other if crate::dispatch::responds_to(other.class_id(), dec, false) => {
             match crate::dispatch::send_value(other, dec, &[named], None) {
@@ -103,7 +103,7 @@ pub unsafe extern "C" fn zeo_rt_pat_deconstruct_keys(
                 // panics on a non-unwinding boundary.
                 Ok(RubyValue::Hash(h)) => {
                     unsafe { matched.write(1) };
-                    status_out(Ok(RubyValue::Hash(h)), out)
+                    status_out(|| Ok(RubyValue::Hash(h)), out)
                 }
                 Ok(_) => {
                     crate::signal::set_pending(crate::dispatch::raise_error(

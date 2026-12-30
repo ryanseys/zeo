@@ -1,0 +1,11 @@
+# The examples of ruby/spec's core/matchdata that zeo does not pass.
+# `cargo xtask spec --write core/matchdata` writes this file.
+equal_value_spec.rb
+  MatchData#== returns false if the operands have different patterns
+regexp_spec.rb
+  MatchData#regexp returns a Regexp for the result of gsub(String)
+string_spec.rb
+  MatchData#string returns a frozen copy of the matched string for gsub!(String)
+  MatchData#string returns the same frozen string for every call
+values_at_spec.rb
+  MatchData#values_at when passed an integer Range raises RangeError if any element of the range is negative and out of range

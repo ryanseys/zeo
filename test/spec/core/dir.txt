@@ -1,0 +1,91 @@
+# The examples of ruby/spec's core/dir that zeo does not pass.
+# `cargo xtask spec --write core/dir` writes this file.
+chdir_spec.rb
+  Dir.chdir raises an Errno::ENOENT if the original directory no longer exists
+children_spec.rb
+  Dir#children returns children encoded with the specified encoding
+  Dir#children returns children transcoded to the default internal encoding
+  Dir.children returns children encoded with the specified encoding
+  Dir.children returns children transcoded to the default internal encoding
+close_spec.rb
+  Dir#close raises an error if the file descriptor is closed with another Dir instance
+each_child_spec.rb
+  Dir.each_child accepts an encoding keyword for the encoding of the entries
+  Dir.each_child calls #to_path on non-String arguments
+each_spec.rb
+  Dir#each returns the directory which remains open
+element_reference_spec.rb
+  Dir.[] :base option passed handles '' as current directory path
+  Dir.[] ignores symlinks
+  Dir.[] matches dot or non-dotfiles with '{,.}*'
+  Dir.[] matches dotfiles except .. with '.*'
+  Dir.[] matches dotfiles in the current directory except .. with '.**'
+  Dir.[] matches non-dotfiles in the current directory with '**'
+  Dir.[] preserves the encoding of the path
+  Dir.[] raises an ArgumentError if sort: is not true or false
+  Dir.[] raises an ArgumentError if the string contains \0
+  Dir.[] raises an Encoding::CompatibilityError if the argument encoding is not compatible with US-ASCII
+  Dir.[] recursively matches any nondot subdirectories with '**/'
+  Dir.[] recursively matches any subdirectories including ./ with '.**/'
+  Dir.[] recursively matches directories with '**/<characters>'
+  Dir.[] respects the optional nested {} expressions
+  Dir.[] respects the order of {} expressions, expanding left most first
+entries_spec.rb
+  Dir.entries returns entries encoded with the specified encoding
+  Dir.entries returns entries transcoded to the default internal encoding
+fchdir_spec.rb
+  Dir.fchdir raises a SystemCallError if the file descriptor given is not for a directory
+  Dir.fchdir raises a SystemCallError if the file descriptor given is not valid
+foreach_spec.rb
+  Dir.foreach accepts an encoding keyword for the encoding of the entries
+  Dir.foreach calls #to_path on non-String arguments
+glob_spec.rb
+  Dir.glob :base option passed handles '' as current directory path
+  Dir.glob accepts the flags keyword argument as an alternative to the positional argument
+  Dir.glob handles **/ with base keyword argument
+  Dir.glob handles **/** with base keyword argument
+  Dir.glob handles **/** with base keyword argument and FNM_DOTMATCH
+  Dir.glob handles **/.* with base keyword argument and FNM_DOTMATCH
+  Dir.glob handles **/.dotfile with base keyword argument
+  Dir.glob handles **/.dotfile with base keyword argument and FNM_DOTMATCH
+  Dir.glob handles **/nondotfile with base keyword argument
+  Dir.glob handles **/nondotfile with base keyword argument and FNM_DOTMATCH
+  Dir.glob ignores symlinks
+  Dir.glob matches a list of paths by concatenating their individual results
+  Dir.glob matches any files in the current directory with '**' and option File::FNM_DOTMATCH
+  Dir.glob matches dot or non-dotfiles with '{,.}*'
+  Dir.glob matches dotfiles except .. with '.*'
+  Dir.glob matches dotfiles in the current directory except .. with '.**'
+  Dir.glob matches non-dotfiles in the current directory with '**'
+  Dir.glob matches the literal character '\' with option File::FNM_NOESCAPE
+  Dir.glob prefers the keyword argument over the positional flag argument
+  Dir.glob preserves multiple /s before a **
+  Dir.glob preserves the encoding of the path
+  Dir.glob raises an ArgumentError if sort: is not true or false
+  Dir.glob raises an ArgumentError if the string contains \0
+  Dir.glob raises an Encoding::CompatibilityError if the argument encoding is not compatible with US-ASCII
+  Dir.glob recursively matches any nondot subdirectories with '**/'
+  Dir.glob recursively matches any subdirectories except './' or '../' with '**/' and option File::FNM_DOTMATCH
+  Dir.glob recursively matches any subdirectories except './' or '../' with '**/' from the current directory and option File::FNM_DOTMATCH
+  Dir.glob recursively matches any subdirectories including ./ with '.**/'
+  Dir.glob recursively matches directories with '**/<characters>'
+  Dir.glob recursively matches files and directories in nested dot subdirectory except . with 'nested/**/*' from the current directory and option File::FNM_DOTMATCH
+  Dir.glob respects the optional nested {} expressions
+  Dir.glob respects the order of {} expressions, expanding left most first
+  Dir.glob will not follow symlinks when recursively traversing directories
+home_spec.rb
+  Dir.home raises an ArgumentError if the named user doesn't exist
+  Dir.home when called with the current user name returns the named user's home directory, from the user database
+mkdir_spec.rb
+  Dir.mkdir calls #to_int on non-Integer permissions argument
+  Dir.mkdir creates the named directory with the given permissions
+  Dir.mkdir raises TypeError if non-Integer permissions argument does not have #to_int method
+  Dir.mkdir raises a SystemCallError when lacking adequate permissions in the parent dir
+open_spec.rb
+  Dir.open sets the close-on-exec flag for the directory file descriptor
+pwd_spec.rb
+  Dir.pwd correctly handles dirs with unicode characters in them
+read_spec.rb
+  Dir#read returns all directory entries even when encoding conversion will fail
+to_path_spec.rb
+  Dir#to_path returns a String with the same encoding as the argument to .open
