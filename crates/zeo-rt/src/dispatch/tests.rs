@@ -653,3 +653,34 @@ fn a_dyn_site_denies_before_fill_and_vets_after() {
     assert_eq!(class, zeo_abi::NO_METHOD_ERROR_CLASS);
     assert!(msg.starts_with("private method 'secret'"), "{msg}");
 }
+
+/// Every program seats `$LOAD_PATH.resolve_feature_path` at boot. When that
+/// marked `Array` as redefined, no program could cache a call on an array --
+/// so this holds the boot row to costing nothing.
+#[test]
+fn the_boot_singleton_leaves_array_calls_cached() {
+    let length = Symbol::intern("length");
+    let feature_path = Symbol::intern("resolve_feature_path");
+    install_core_with(|_| {});
+    let load_path = RubyValue::Array(crate::array_new(vec![]));
+    crate::features::install_resolve_feature_path(&load_path);
+
+    assert_eq!(crate::runtime_meta::gates(), 0);
+    static SITE: CallSite = CallSite::new(FCALL);
+    let plain = RubyValue::Array(crate::array_new(vec![RubyValue::Nil]));
+    assert_eq!(
+        int_of(send_value_cached(&SITE, 0, &plain, length, &[], None)),
+        1
+    );
+    assert_eq!(SITE.cached_class(), Some(zeo_abi::ARRAY_CLASS.0));
+
+    // The row still answers on its own array, and only there.
+    assert!(responds_to_value(&load_path, feature_path, false));
+    assert!(!responds_to_value(&plain, feature_path, false));
+    let asked = [RubyValue::Str(crate::string_new("no_such_lib".to_string()))];
+    assert!(matches!(
+        send_value(&load_path, feature_path, &asked, None),
+        Ok(RubyValue::Nil)
+    ));
+    assert!(send_value(&plain, feature_path, &asked, None).is_err());
+}
