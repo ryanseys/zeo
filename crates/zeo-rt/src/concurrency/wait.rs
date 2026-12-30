@@ -81,6 +81,10 @@ impl WaitList {
         self.0.push_back(w);
     }
 
+    pub(crate) fn add_first(&mut self, w: Arc<Waiter>) {
+        self.0.push_front(w);
+    }
+
     /// Take `w` out. `false` when a wake already did.
     pub(crate) fn leave(&mut self, w: &Arc<Waiter>) -> bool {
         let before = self.0.len();
