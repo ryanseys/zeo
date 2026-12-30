@@ -1,0 +1,422 @@
+# The examples of ruby/spec's core/string that zeo does not pass.
+# `cargo xtask spec --write core/string` writes this file.
+allocate_spec.rb
+  String.allocate returns a binary String
+append_spec.rb
+  String#<< raises an ArgumentError when given the incorrect number of arguments
+  String#<< with Integer raises RangeError if the argument is an invalid codepoint for self's encoding
+  String#<< with Integer returns a BINARY string if self is US-ASCII and the argument is between 128-255 (inclusive)
+byteindex_spec.rb
+  String#byteindex with String raises an Encoding::CompatibilityError if the encodings are incompatible
+  String#byteindex with global variables sets $~ to MatchData of match and nil when there's none
+  String#byteindex with multibyte codepoints raises an Encoding::CompatibilityError if the encodings are incompatible
+  String#byteindex with multibyte codepoints raises an IndexError when byte offset lands in the middle of a multibyte character
+byterindex_spec.rb
+  String#byterindex with Regexp returns the index of the first match from the end of string of regexp
+  String#byterindex with Regexp supports \G which matches at the given start offset
+  String#byterindex with Regexp tries to convert start_offset to an integer
+  String#byterindex with String starts the search at the given offset
+  String#byterindex with String tries to convert start_offset to an integer via to_int
+  String#byterindex with object with global variables sets $~ to MatchData of match and nil when there's none
+  String#byterindex with object with multibyte codepoints raises an Encoding::CompatibilityError if the encodings are incompatible
+  String#byterindex with object with multibyte codepoints raises an IndexError when byte offset lands in the middle of a multibyte character
+byteslice_spec.rb
+  String#byteslice with Range calls to_int on range arguments
+  String#byteslice with Range raises a RangeError if one of the bound is too big
+  String#byteslice with Range raises a type error if a range is passed with a length
+  String#byteslice with Range works with Range subclasses
+bytesplice_spec.rb
+  String#bytesplice raises IndexError when str_index is less than -bytesize
+  String#bytesplice raises RangeError when range left boundary is less than -bytesize
+  String#bytesplice raises RangeError when str range left boundary is less than -bytesize
+  String#bytesplice with multibyte characters deals with a different encoded argument
+  String#bytesplice with multibyte characters deals with a different encoded argument with str index/length
+  String#bytesplice with multibyte characters deals with a different encoded argument with str range
+  String#bytesplice with multibyte characters raises IndexError when index is not on a codepoint boundary
+  String#bytesplice with multibyte characters raises IndexError when length is not matching the codepoint boundary
+  String#bytesplice with multibyte characters raises IndexError when str_index is not on a codepoint boundary
+  String#bytesplice with multibyte characters raises IndexError when str_index is out of byte size boundary
+  String#bytesplice with multibyte characters raises IndexError when str_length is not matching the codepoint boundary
+  String#bytesplice with multibyte characters raises when ranges not match codepoint boundaries
+  String#bytesplice with multibyte characters raises when ranges not match codepoint boundaries in str
+capitalize_spec.rb
+  String#capitalize! full Unicode case mapping works for non-ascii-compatible encodings
+  String#capitalize! modifies self in place for ASCII-only case mapping works for non-ascii-compatible encodings
+  String#capitalize! modifies self in place for non-ascii-compatible encodings
+casecmp_spec.rb
+  String#casecmp independent of case tries to convert other to string using to_str
+  String#casecmp independent of case when comparing a subclass instance returns -1 when less than other
+  String#casecmp independent of case when comparing a subclass instance returns 0 when equal to other
+  String#casecmp independent of case when comparing a subclass instance returns 1 when greater than other
+  String#casecmp? independent of case case folds
+  String#casecmp? independent of case tries to convert other to string using to_str
+  String#casecmp? independent of case when comparing a subclass instance returns false when not equal to other
+  String#casecmp? independent of case when comparing a subclass instance returns true when equal to other
+chilled_string_spec.rb
+  chilled String chilled string literals #+@ returns a different instance
+  chilled String chilled string literals #clone preserves chilled status
+  chilled String chilled string literals mutation emits a warning
+  chilled String chilled string literals mutation emits a warning for concatenated strings
+  chilled String chilled string literals mutation emits a warning on instance variable assignment
+  chilled String chilled string literals mutation emits a warning on singleton_class creation
+  chilled String chilled strings returned by Symbol#to_s #+@ returns a different instance
+  chilled String chilled strings returned by Symbol#to_s #clone preserves chilled status
+  chilled String chilled strings returned by Symbol#to_s mutation emits a warning
+  chilled String chilled strings returned by Symbol#to_s mutation emits a warning on instance variable assignment
+  chilled String chilled strings returned by Symbol#to_s mutation emits a warning on singleton_class creation
+chomp_spec.rb
+  String#chomp removes the final carriage return, newline from a non-ASCII String
+  String#chomp removes the final carriage return, newline from a non-ASCII String when the record separator is changed
+  String#chomp when passed '\n' removes one trailing carriage return
+  String#chomp when passed '\n' removes one trailing carriage return, newline pair
+  String#chomp when passed no argument removes trailing characters that match $/ when it has been assigned a value
+  String#chomp! removes the final carriage return, newline from a non-ASCII String
+  String#chomp! removes the final carriage return, newline from a non-ASCII String when the record separator is changed
+  String#chomp! when passed '\n' removes one trailing carriage return
+  String#chomp! when passed '\n' removes one trailing carriage return, newline pair
+  String#chomp! when passed no argument removes trailing characters that match $/ when it has been assigned a value
+chop_spec.rb
+  String#chop removes the final carriage return, newline from a non-ASCII String
+  String#chop! removes the final carriage return, newline from a non-ASCII String
+chr_spec.rb
+  String#chr returns a String in the same encoding as self
+comparison_spec.rb
+  String#<=> returns nil if argument also uses an inverse comparison for <=>
+  String#<=> uses the result of calling #<=> on its argument when #<=> is defined but #to_str is not
+  String#<=> uses the result of calling #to_str for comparison when #to_str is defined
+  String#<=> with String ignores subclass differences
+concat_spec.rb
+  String#concat concatenates the initial value when given arguments contain 2 self
+  String#concat with Integer raises RangeError if the argument is an invalid codepoint for self's encoding
+  String#concat with Integer returns a BINARY string if self is US-ASCII and the argument is between 128-255 (inclusive)
+count_spec.rb
+  String#count raises an ArgumentError when the sequence is invalid
+  String#count raises an Encoding::CompatibilityError when the encodings are incompatible
+delete_prefix_spec.rb
+  String#delete_prefix returns a String in the same encoding as self
+delete_spec.rb
+  String#delete raises an ArgumentError when the sequence is invalid
+  String#delete raises an Encoding::CompatibilityError when the encodings are incompatible
+delete_suffix_spec.rb
+  String#delete_suffix returns a String in the same encoding as self
+downcase_spec.rb
+  String#downcase! ASCII-only case mapping works for non-ascii-compatible encodings
+  String#downcase! modifies self in place for non-ascii-compatible encodings
+dump_spec.rb
+  String#dump includes .force_encoding(name) if the encoding isn't ASCII compatible
+dup_spec.rb
+  String#dup does not copy constants defined in the singleton class
+each_byte_spec.rb
+  String#each_byte keeps iterating from the old position (to new string end) when self changes
+  String#each_byte when no block is given returned enumerator size should return the bytesize of the string
+each_codepoint_spec.rb
+  String#each_codepoint raises an ArgumentError if self's encoding is invalid and a block is given
+  String#each_codepoint raises an ArgumentError when self has an invalid encoding and a method is called on the returned Enumerator
+  String#each_codepoint when no block is given returned Enumerator size should return the size of the string
+  String#each_codepoint when no block is given returned Enumerator size should return the size of the string even when the string has an invalid encoding
+each_grapheme_cluster_spec.rb
+  String#each_grapheme_cluster returns a different character if the String is transcoded
+  String#each_grapheme_cluster returns characters in the same encoding as self
+  String#each_grapheme_cluster returns grapheme clusters for various UTF encodings
+  String#each_grapheme_cluster returns individual chars for dummy encodings
+  String#each_grapheme_cluster uses the String's encoding to determine what characters it contains
+  String#each_grapheme_cluster when no block is given returned enumerator size should return the size of the string
+  String#each_grapheme_cluster works if the String's contents is invalid for its encoding
+each_line_spec.rb
+  String#each_line does not split lines for dummy UTF-16
+  String#each_line passes self as a whole to the block if the separator is nil
+  String#each_line raises Encoding::ConverterNotFoundError for dummy UTF-7
+  String#each_line raises a TypeError when the separator can't be converted to a string
+  String#each_line raises a TypeError when the separator is a symbol
+  String#each_line tries to convert the separator to a string using to_str
+  String#each_line uses $/ as the separator when none is given
+  String#each_line when passed '' (paragraph mode, broken by 2 or more successive newlines) handles \r\n-style newlines
+element_reference_spec.rb
+  String#[] with Range calls to_int on range arguments
+  String#[] with Range returns nil if the beginning of the range falls outside of self
+  String#[] with Range works with Range subclasses
+  String#[] with Regexp, group raises a TypeError when the given name is not a String
+  String#[] with Regexp, index calls to_int on the given index
+  String#[] with Regexp, index raises a TypeError when the given index can't be converted to Integer
+  String#[] with Regexp, index raises a TypeError when the given index is nil
+  String#[] with String returns a String instance when given a subclass instance
+element_set_spec.rb
+  String#[]= with Integer index encodes the String in an encoding compatible with the replacement
+  String#[]= with Integer index raises an Encoding::CompatibilityError if the replacement encoding is incompatible
+  String#[]= with Integer index updates the string to a compatible encoding
+  String#[]= with Integer index, count encodes the String in an encoding compatible with the replacement
+  String#[]= with Integer index, count raises an Encoding::CompatibilityError if the replacement encoding is incompatible
+  String#[]= with String index encodes the String in an encoding compatible with the replacement
+  String#[]= with String index raises an Encoding::CompatibilityError if the replacement encoding is incompatible
+  String#[]= with a Range index encodes the String in an encoding compatible with the replacement
+  String#[]= with a Range index raises an Encoding::CompatibilityError if the replacement encoding is incompatible
+  String#[]= with a Regexp index encodes the String in an encoding compatible with the replacement
+  String#[]= with a Regexp index raises an Encoding::CompatibilityError if the replacement encoding is incompatible
+  String#[]= with a Regexp index with 3 arguments allows the specified capture to be negative and count from the end
+  String#[]= with a Regexp index with 3 arguments calls #to_int to convert the second object
+  String#[]= with a Regexp index with 3 arguments raises a TypeError if #to_int does not return an Integer
+encode_spec.rb
+  String#encode given the fallback option given a hash calls to_str on the returned value
+  String#encode given the fallback option given a hash does not call to_s on the returned value
+  String#encode given the fallback option given a hash raises an error if the value is itself invalid
+  String#encode given the fallback option given a lambda calls to_str on the returned value
+  String#encode given the fallback option given a lambda does not call to_s on the returned value
+  String#encode given the fallback option given a lambda raises an error if the returned value is itself invalid
+  String#encode given the fallback option given a method calls to_str on the returned value
+  String#encode given the fallback option given a method does not call to_s on the returned value
+  String#encode given the fallback option given a method raises an error if the returned value is itself invalid
+  String#encode given the fallback option given a proc calls to_str on the returned value
+  String#encode given the fallback option given a proc does not call to_s on the returned value
+  String#encode given the fallback option given a proc raises an error if the returned value is itself invalid
+  String#encode given the fallback option given an object inheriting from Hash looks up the replacement value from the object
+  String#encode given the fallback option given an object responding to [] calls [] on the object, passing the invalid character
+  String#encode raises ArgumentError if the value of the :xml option is not :text or :attr
+  String#encode when passed no options raises an Encoding::ConverterNotFoundError when no conversion is possible
+  String#encode when passed options raises an Encoding::ConverterNotFoundError when no conversion is possible despite 'invalid: :replace, undef: :replace'
+  String#encode when passed options replaces invalid characters when replacing Emacs-Mule encoded strings
+  String#encode when passed options replaces undefined encoding in destination with a specified replacement even if a fallback is given
+  String#encode when passed to encoding raises an Encoding::ConverterNotFoundError when no conversion is possible
+  String#encode! given the fallback option given a hash calls to_str on the returned value
+  String#encode! given the fallback option given a hash does not call to_s on the returned value
+  String#encode! given the fallback option given a hash raises an error if the value is itself invalid
+  String#encode! given the fallback option given a lambda calls to_str on the returned value
+  String#encode! given the fallback option given a lambda does not call to_s on the returned value
+  String#encode! given the fallback option given a lambda raises an error if the returned value is itself invalid
+  String#encode! given the fallback option given a method calls to_str on the returned value
+  String#encode! given the fallback option given a method does not call to_s on the returned value
+  String#encode! given the fallback option given a method raises an error if the returned value is itself invalid
+  String#encode! given the fallback option given a proc calls to_str on the returned value
+  String#encode! given the fallback option given a proc does not call to_s on the returned value
+  String#encode! given the fallback option given a proc raises an error if the returned value is itself invalid
+  String#encode! given the fallback option given an object inheriting from Hash looks up the replacement value from the object
+  String#encode! given the fallback option given an object responding to [] calls [] on the object, passing the invalid character
+  String#encode! raises ArgumentError if the value of the :xml option is not :text or :attr
+  String#encode! raises a FrozenError when called on a frozen String
+  String#encode! raises a FrozenError when called on a frozen String when it's a no-op
+  String#encode! when passed no options raises an Encoding::ConverterNotFoundError when no conversion is possible
+  String#encode! when passed options raises an Encoding::ConverterNotFoundError when no conversion is possible despite 'invalid: :replace, undef: :replace'
+  String#encode! when passed options replaces invalid characters when replacing Emacs-Mule encoded strings
+  String#encode! when passed to encoding raises an Encoding::ConverterNotFoundError when no conversion is possible
+encoding_spec.rb
+  String#encoding for Strings with \x escapes returns the source encoding when an escape creates a byte with the 8th bit set if the source encoding isn't US-ASCII
+  String#encoding is equal to the source encoding by default
+end_with_spec.rb
+  String#end_with? raises an Encoding::CompatibilityError if the encodings are incompatible
+eql_spec.rb
+  String#eql? returns true when comparing 2 empty strings but one is not ASCII-compatible
+equal_value_spec.rb
+  String#== returns obj == self if obj responds to to_str
+  String#== returns true when comparing 2 empty strings but one is not ASCII-compatible
+force_encoding_spec.rb
+  String#force_encoding with a special encoding name defaults to BINARY if special encoding name is not set
+freeze_spec.rb
+  String#freeze produces the same object whenever called on an instance of a literal in the source
+grapheme_clusters_spec.rb
+  String#grapheme_clusters passes each char in self to the given block
+  String#grapheme_clusters passes each grapheme cluster in self to the given block
+  String#grapheme_clusters returns a different character if the String is transcoded
+  String#grapheme_clusters returns characters in the same encoding as self
+  String#grapheme_clusters returns grapheme clusters for various UTF encodings
+  String#grapheme_clusters returns individual chars for dummy encodings
+  String#grapheme_clusters returns self
+  String#grapheme_clusters returns self
+  String#grapheme_clusters uses the String's encoding to determine what characters it contains
+  String#grapheme_clusters works if the String's contents is invalid for its encoding
+gsub_spec.rb
+  String#gsub with pattern and Hash coerces the hash values with #to_s
+  String#gsub with pattern and Hash sets $~ to MatchData of last match and nil when there's none for access from outside
+  String#gsub with pattern and block converts the block's return value to a string using to_s
+  String#gsub with pattern and block raises an Encoding::CompatibilityError if the encodings are not compatible
+  String#gsub with pattern and block replaces the incompatible part properly even if the encodings are not compatible
+  String#gsub with pattern and block restores $~ after leaving the block
+  String#gsub with pattern and block sets $~ for access from the block
+  String#gsub with pattern and block sets $~ to MatchData of last match and nil when there's none for access from outside
+  String#gsub with pattern and block uses the compatible encoding if they are compatible
+  String#gsub with pattern and replacement ignores a block if supplied
+  String#gsub with pattern and replacement sets $~ to MatchData of last match and nil when there's none
+  String#gsub! with pattern and Hash coerces the hash values with #to_s
+  String#gsub! with pattern and Hash sets $~ to MatchData of last match and nil when there's none for access from outside
+  String#gsub! with pattern and block raises an Encoding::CompatibilityError if the encodings are not compatible
+  String#gsub! with pattern and block replaces the incompatible part properly even if the encodings are not compatible
+  String#gsub! with pattern and block uses the compatible encoding if they are compatible
+  String#gsub! with pattern and without replacement and block returned Enumerator size should return nil
+  String#gsub! with pattern and without replacement and block returns an enumerator
+hex_spec.rb
+  String#hex treats leading characters of self as a string of hex digits
+include_spec.rb
+  String#include? with String raises an Encoding::CompatibilityError if the encodings are incompatible
+index_spec.rb
+  String#index with Regexp always clear $~
+  String#index with Regexp raises an Encoding::CompatibilityError if the encodings are incompatible
+  String#index with String raises an Encoding::CompatibilityError if the encodings are incompatible
+  String#index with String raises an Encoding::CompatibilityError if the encodings are incompatible
+initialize_spec.rb
+  String#initialize with no arguments does not raise an exception when frozen
+insert_spec.rb
+  String#insert with index, other raises an Encoding::CompatibilityError if the encodings are incompatible
+  String#insert with index, other returns a String in the compatible encoding
+lines_spec.rb
+  String#lines does not split lines for dummy UTF-16
+  String#lines passes self as a whole to the block if the separator is nil
+  String#lines raises Encoding::ConverterNotFoundError for dummy UTF-7
+  String#lines raises a TypeError when the separator can't be converted to a string
+  String#lines raises a TypeError when the separator is a symbol
+  String#lines tries to convert the separator to a string using to_str
+  String#lines uses $/ as the separator when none is given
+  String#lines when passed '' (paragraph mode, broken by 2 or more successive newlines) handles \r\n-style newlines
+lstrip_spec.rb
+  String#lstrip when given character selectors arguments negates sets starting with ^
+  String#lstrip when given character selectors arguments raises a TypeError when an argument can't be converted to a string
+  String#lstrip when given character selectors arguments raises an Encoding::CompatibilityError when the encodings are incompatible
+  String#lstrip when given character selectors arguments removes leading characters in a sequence
+  String#lstrip when given character selectors arguments removes leading characters in the intersection of sets removed
+  String#lstrip when given character selectors arguments removes leading multibyte characters
+  String#lstrip when given character selectors arguments respects backslash for escaping
+  String#lstrip when given character selectors arguments returns String instances when called on a subclass
+  String#lstrip when given character selectors arguments returns a String in the same encoding as self
+  String#lstrip when given character selectors arguments tries to convert each argument to a string using to_str
+  String#lstrip! raises an ArgumentError if the first non-space codepoint is invalid
+match_spec.rb
+  String#match calls match on the regular expression
+  String#match tries to convert pattern to a string via to_str
+modulo_spec.rb
+  String#% calls inspect on arguments for %p format
+  String#% other formats c raises TypeError if converting to Integer with to_int returns non-Integer
+  String#% other formats c raises TypeError if converting to String with to_str returns non-String
+  String#% other formats c tries to convert argument to Integer with to_int
+  String#% other formats c tries to convert argument to String with to_str
+  String#% other formats p displays argument.inspect value
+  String#% other formats s does not try to convert with to_str
+  String#% raises an ArgumentError for unused arguments when $DEBUG is true
+ord_spec.rb
+  String#ord raises ArgumentError if the character is broken
+partition_spec.rb
+  String#partition with String converts its argument using :to_str
+  String#partition with String handles a pattern in a subset encoding
+  String#partition with String returns the matching part in the separator's encoding
+reverse_spec.rb
+  String#reverse! works with a broken string
+rindex_spec.rb
+  String#rindex with Regexp raises an Encoding::CompatibilityError if the encodings are incompatible
+  String#rindex with Regexp returns the index of the first match from the end of string of regexp
+  String#rindex with Regexp supports \G which matches at the given start offset
+  String#rindex with String raises an Encoding::CompatibilityError if the encodings are incompatible
+rpartition_spec.rb
+  String#rpartition with String converts its argument using :to_str
+  String#rpartition with String handles a pattern in a subset encoding
+  String#rpartition with String returns the matching part in the separator's encoding
+rstrip_spec.rb
+  String#rstrip when given character selectors arguments negates sets starting with ^
+  String#rstrip when given character selectors arguments raises a TypeError when an argument can't be converted to a string
+  String#rstrip when given character selectors arguments raises an Encoding::CompatibilityError when the encodings are incompatible
+  String#rstrip when given character selectors arguments removes trailing characters in a sequence
+  String#rstrip when given character selectors arguments removes trailing characters in the intersection of sets removed
+  String#rstrip when given character selectors arguments removes trailing multibyte characters
+  String#rstrip when given character selectors arguments respects backslash for escaping
+  String#rstrip when given character selectors arguments returns String instances when called on a subclass
+  String#rstrip when given character selectors arguments returns a String in the same encoding as self
+  String#rstrip when given character selectors arguments tries to convert each argument to a string using to_str
+scan_spec.rb
+  String#scan sets $~ to MatchData of last match and nil when there's none
+  String#scan tries to convert pattern to a string via to_str
+  String#scan with pattern and block restores $~ after leaving the block
+  String#scan with pattern and block sets $~ for access from the block
+  String#scan with pattern and block sets $~ to MatchData of last match and nil when there's none for access from outside
+scrub_spec.rb
+  String#scrub with a custom replacement raises ArgumentError for replacements with an invalid encoding
+  String#scrub! maintains the state of frozen strings that are already valid
+slice_spec.rb
+  String#slice! Range calls to_int on range arguments
+  String#slice! Range works with Range subclasses
+  String#slice! with Regexp, index returns nil if there is no capture for idx
+  String#slice! with Regexp, index returns the encoding aware capture for the given index
+  String#slice! with String doesn't call to_str on its argument
+  String#slice! with String returns a subclass instance when given a subclass instance
+  String#slice! with index calls to_int on index
+  String#slice! with index, length calls to_int on idx and length
+  String#slice! with index, length treats invalid bytes as single bytes
+split_spec.rb
+  String#split with Regexp returns an ArgumentError if an invalid UTF-8 string is supplied
+  String#split with Regexp treats negative limits as no limit
+  String#split with String doesn't split on non-ascii whitespace
+  String#split with String raises a RangeError when the limit is larger than int
+  String#split with String splits between characters when its argument is an empty string
+  String#split with String throws an ArgumentError if the pattern is not a valid string
+  String#split with String when $; is not nil warns
+squeeze_spec.rb
+  String#squeeze raises an ArgumentError when the sequence is invalid
+  String#squeeze raises an Encoding::CompatibilityError when the encodings are incompatible
+  String#squeeze! raises an ArgumentError when the parameter is out of sequence
+strip_spec.rb
+  String#strip when given character selectors arguments negates sets starting with ^
+  String#strip when given character selectors arguments raises a TypeError when an argument can't be converted to a string
+  String#strip when given character selectors arguments raises an Encoding::CompatibilityError when the encodings are incompatible
+  String#strip when given character selectors arguments removes leading and trailing characters in a sequence
+  String#strip when given character selectors arguments removes leading and trailing characters in the intersection of sets removed
+  String#strip when given character selectors arguments removes leading and trailing multibyte characters
+  String#strip when given character selectors arguments respects backslash for escaping
+  String#strip when given character selectors arguments returns String instances when called on a subclass
+  String#strip when given character selectors arguments returns a String in the same encoding as self
+  String#strip when given character selectors arguments tries to convert each argument to a string using to_str
+  String#strip! makes a string empty if all characters match given character selectors
+  String#strip! modifies self in place and returns self
+  String#strip! raises a FrozenError on a frozen instance that is modified
+  String#strip! returns nil if no modifications where made
+sub_spec.rb
+  String#sub with pattern and Hash coerces the hash values with #to_s
+  String#sub with pattern and Hash sets $~ to MatchData of first match and nil when there's none for access from outside
+  String#sub with pattern and block converts the block's return value to a string using to_s
+  String#sub with pattern and block sets $~ for access from the block
+  String#sub with pattern and block sets $~ to MatchData of last match and nil when there's none for access from outside
+  String#sub with pattern, replacement ignores a block if supplied
+  String#sub with pattern, replacement sets $~ to MatchData of match and nil when there's none
+  String#sub! with pattern and Hash coerces the hash values with #to_s
+  String#sub! with pattern and Hash sets $~ to MatchData of first match and nil when there's none for access from outside
+  String#sub! with pattern and block raises a RuntimeError if the string is modified while substituting
+  String#sub! with pattern and block sets $~ for access from the block
+succ_spec.rb
+  String#succ returns a String in the same encoding as self
+swapcase_spec.rb
+  String#swapcase! full Unicode case mapping works for non-ascii-compatible encodings
+  String#swapcase! modifies self in place for ASCII-only case mapping works for non-ascii-compatible encodings
+  String#swapcase! modifies self in place for non-ascii-compatible encodings
+to_c_spec.rb
+  String#to_c raises Encoding::CompatibilityError if String is in not ASCII-compatible encoding
+to_f_spec.rb
+  String#to_f raises Encoding::CompatibilityError if String is in not ASCII-compatible encoding
+to_r_spec.rb
+  String#to_r understands a forward slash as separating the numerator from the denominator
+tr_s_spec.rb
+  String#tr_s raises an ArgumentError when the replacement contains a descending range
+  String#tr_s raises an ArgumentError when the source contains a descending range
+  String#tr_s raises an Encoding::CompatibilityError when the encodings are incompatible
+  String#tr_s returns a string processed according to tr with newly duplicate characters removed
+  String#tr_s tries to convert each argument to a string using to_str
+tr_spec.rb
+  String#tr raises an ArgumentError when the replacement contains a descending range
+  String#tr raises an ArgumentError when the source contains a descending range
+  String#tr raises an Encoding::CompatibilityError when the encodings are incompatible
+uminus_spec.rb
+  String#-@ deduplicates frozen strings
+undump_spec.rb
+  String#undump Limitations cannot undump non ASCII-compatible string
+  String#undump undumps correctly string produced from non ASCII-compatible one
+unicode_normalize_spec.rb
+  String#unicode_normalize raises an Encoding::CompatibilityError if string is not in an unicode encoding
+  String#unicode_normalize! raises an Encoding::CompatibilityError if the string is not in an unicode encoding
+unicode_normalized_spec.rb
+  String#unicode_normalized? raises an Encoding::CompatibilityError if the string is not in an unicode encoding
+unpack1_spec.rb
+  String#unpack1 when the offset is negative raises an ArgumentError
+unpack_spec.rb
+  String#unpack when the offset is negative raises an ArgumentError
+upcase_spec.rb
+  String#upcase! full Unicode case mapping works for non-ascii-compatible encodings
+  String#upcase! modifies self in place for ASCII-only case mapping works for non-ascii-compatible encodings
+  String#upcase! modifies self in place for non-ascii-compatible encodings
+uplus_spec.rb
+  String#+@ if file has no frozen_string_literal magic comment returns mutable copy of a literal
+upto_spec.rb
+  String#upto raises Encoding::CompatibilityError when incompatible characters are given
+valid_encoding_spec.rb
+  String#valid_encoding? returns true for all encodings self is valid in

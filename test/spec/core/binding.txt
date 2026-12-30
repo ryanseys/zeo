@@ -1,0 +1,53 @@
+# The examples of ruby/spec's core/binding that zeo does not pass.
+# `cargo xtask spec --write core/binding` writes this file.
+clone_spec.rb
+  Binding#clone copies instance variables
+  Binding#clone copies the finalizer
+dup_spec.rb
+  Binding#dup copies instance variables
+  Binding#dup copies the finalizer
+  Binding#dup retains original binding variables but the list is distinct
+eval_spec.rb
+  Binding#eval reflects refinements activated in the binding scope
+implicit_parameter_defined_spec.rb
+  Binding#implicit_parameter_defined? allows usage of a String as "it" parameter name
+  Binding#implicit_parameter_defined? allows usage of a String as a numbered parameter name
+  Binding#implicit_parameter_defined? allows usage of an object responding to #to_str as the variable name
+  Binding#implicit_parameter_defined? raises a NameError when given neither a numbered parameter nor "it" parameter
+  Binding#implicit_parameter_defined? raises a TypeError when given non-String/Symbol as the variable name
+  Binding#implicit_parameter_defined? returns true for all numbered parameters up to the maximum referenced one
+  Binding#implicit_parameter_defined? returns true when "it" parameter exists
+  Binding#implicit_parameter_defined? returns true when a numbered parameter exists
+implicit_parameter_get_spec.rb
+  Binding#implicit_parameter_get allows usage of a String as "it" parameter name
+  Binding#implicit_parameter_get allows usage of a String as a numbered parameter name
+  Binding#implicit_parameter_get allows usage of an object responding to #to_str as the variable name
+  Binding#implicit_parameter_get raises a NameError when given neither a numbered parameter nor "it" parameter
+  Binding#implicit_parameter_get reads "it" parameter value when it exists
+  Binding#implicit_parameter_get reads a numbered parameter value when it exists
+  Binding#implicit_parameter_get reads any numbered parameter value up to the maximum referenced one
+implicit_parameters_spec.rb
+  Binding#implicit_parameters includes "it" parameter when defined in the current scope
+  Binding#implicit_parameters includes all the numbered parameter names up to the maximum referenced one
+  Binding#implicit_parameters includes implicit parameters defined after calling binding.implicit_parameters
+  Binding#implicit_parameters includes numbered parameters when defined in the current scope
+local_variable_defined_spec.rb
+  Binding#local_variable_defined? allows usage of a String as the variable name
+  Binding#local_variable_defined? allows usage of an object responding to #to_str as the variable name
+  Binding#local_variable_defined? returns true when a local variable is defined in a parent scope
+  Binding#local_variable_defined? returns true when a regular local variable is defined
+local_variable_get_spec.rb
+  Binding#local_variable_get gets a local variable defined in a parent scope
+  Binding#local_variable_get gets a local variable from a block inside a for loop
+  Binding#local_variable_get reads local variables captured in the binding
+local_variable_set_spec.rb
+  Binding#local_variable_set overwrites a local variable from a block inside a for loop
+  Binding#local_variable_set overwrites an existing local variable defined before a Binding
+  Binding#local_variable_set raises a NameError on global access
+  Binding#local_variable_set raises a NameError on special variable access
+local_variables_spec.rb
+  Binding#local_variables includes local variables defined after calling binding.local_variables
+  Binding#local_variables includes local variables in the current scope
+  Binding#local_variables includes local variables of inherited scopes and eval'ed context
+  Binding#local_variables includes new variables defined in the binding
+  Binding#local_variables includes shadowed local variables only once

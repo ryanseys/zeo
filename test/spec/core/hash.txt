@@ -1,0 +1,105 @@
+# The examples of ruby/spec's core/hash that zeo does not pass.
+# `cargo xtask spec --write core/hash` writes this file.
+compare_by_identity_spec.rb
+  Hash#compare_by_identity doesn't regard two hashes equal when they differ only by compare_by_identity
+  Hash#compare_by_identity persists over #clones
+  Hash#compare_by_identity persists over #dups
+constructor_spec.rb
+  Hash.[] calls to_hash
+  Hash.[] coerces a single argument which responds to #to_ary
+  Hash.[] passed a single argument which responds to #to_hash coerces it and returns a copy
+  Hash.[] raises an ArgumentError when passed a list of value-invalid-pairs in an array
+  Hash.[] raises for elements that are not arrays
+  Hash.[] returns an instance of the class it's called on
+default_proc_spec.rb
+  Hash#default_proc= overrides the static default
+  Hash#default_proc= raises a FrozenError if self is frozen
+  Hash#default_proc= raises a TypeError if passed a lambda with an arity other than 2
+delete_if_spec.rb
+  Hash#delete_if returns an Enumerator if called on a frozen instance
+element_reference_spec.rb
+  Hash#[] calls subclass implementations of default
+  Hash#[] compares key via hash
+  Hash#[] compares keys with the same #hash value via #eql?
+  Hash#[] finds a value via an identical key even when its #eql? isn't reflexive
+element_set_spec.rb
+  Hash#[]= keeps the existing String key in the hash if there is a matching one
+  Hash#[]= keeps the existing key in the hash if there is a matching one
+  Hash#[]= stores unequal keys that hash to the same value
+eql_spec.rb
+  Hash#eql? compares keys with matching hash codes via eql?
+  Hash#eql? compares the values in self to values in other hash
+  Hash#eql? compares values when keys match
+  Hash#eql? computes equality for complex recursive hashes
+  Hash#eql? computes equality for recursive hashes & arrays
+  Hash#eql? does not call to_hash on hash subclasses
+  Hash#eql? ignores hash class differences
+equal_value_spec.rb
+  Hash#== compares keys with matching hash codes via eql?
+  Hash#== compares the values in self to values in other hash
+  Hash#== compares values when keys match
+  Hash#== compares values with == semantics
+except_spec.rb
+  Hash#except retains compare_by_identity flag
+hash_spec.rb
+  Hash#hash returns the same hash for recursive hashes
+  Hash#hash returns the same hash for recursive hashes through arrays
+include_spec.rb
+  Hash#include? compares keys with the same #hash value via #eql?
+initialize_spec.rb
+  Hash#initialize does not change the storage, only the default value or proc
+inspect_spec.rb
+  Hash#inspect calls #inspect on keys and values
+  Hash#inspect calls #to_s on the object returned from #inspect if the Object isn't a String
+  Hash#inspect can be evaled when Encoding.default_external is changed
+  Hash#inspect does not call #to_str on the object returned from #inspect when it is not a String
+  Hash#inspect does not call #to_str on the object returned from #to_s when it is not a String
+  Hash#inspect does not raise if inspected result is not default external encoding
+  Hash#inspect does not swallow exceptions raised by #to_s
+keep_if_spec.rb
+  Hash#keep_if returns an Enumerator if called on a frozen instance
+merge_spec.rb
+  Hash#merge returns subclass instance for subclasses
+new_spec.rb
+  Hash.new accepts a capacity: argument
+  Hash.new raises an error if unknown keyword arguments are passed
+rehash_spec.rb
+  Hash#rehash calls #hash for each key
+  Hash#rehash iterates keys in insertion order
+  Hash#rehash reorganizes the Hash by recomputing all key hash codes
+reject_spec.rb
+  Hash#reject retains compare_by_identity flag
+  Hash#reject! returns an Enumerator if called on a frozen instance
+replace_spec.rb
+  Hash#replace does not call the default_proc of an argument
+  Hash#replace does not retain compare_by_identity flag
+  Hash#replace does not retain the default value
+  Hash#replace does not retain the default_proc
+  Hash#replace transfers compare_by_identity flag of an argument
+  Hash#replace transfers the default value of an argument
+  Hash#replace transfers the default_proc of an argument
+ruby2_keywords_hash_spec.rb
+  Hash.ruby2_keywords_hash copies instance variables
+  Hash.ruby2_keywords_hash retains compare_by_identity_flag
+  Hash.ruby2_keywords_hash retains the default value
+  Hash.ruby2_keywords_hash retains the default_proc
+  Hash.ruby2_keywords_hash returns a copy of a Hash and marks the copy as a keywords Hash
+  Hash.ruby2_keywords_hash returns an instance of the subclass if called on an instance of a subclass of Hash
+  Hash.ruby2_keywords_hash? returns true if the Hash is a keywords Hash marked by Module#ruby2_keywords
+select_spec.rb
+  Hash#select retains compare_by_identity flag
+  Hash#select! returns an Enumerator if called on a frozen instance
+slice_spec.rb
+  Hash#slice retains compare_by_identity flag
+to_h_spec.rb
+  Hash#to_h with block coerces returned pair to Array with #to_ary
+  Hash#to_h with block raises ArgumentError if block returns longer or shorter array
+to_proc_spec.rb
+  Hash#to_proc the returned proc raises ArgumentError if not passed exactly one argument
+  Hash#to_proc the returned proc raises an ArgumentError when calling #call on the Proc with no arguments
+transform_keys_spec.rb
+  Hash#transform_keys! returns the processed keys and non evaluated keys if we break from the block
+  Hash#transform_keys! when no block is given returns a sized Enumerator
+transform_values_spec.rb
+  Hash#transform_values retains compare_by_identity flag
+  Hash#transform_values! when no block is given returns a sized Enumerator

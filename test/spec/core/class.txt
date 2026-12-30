@@ -1,0 +1,18 @@
+# The examples of ruby/spec's core/class that zeo does not pass.
+# `cargo xtask spec --write core/class` writes this file.
+attached_object_spec.rb
+  Class#attached_object returns the object that is attached to a singleton class
+dup_spec.rb
+  Class#dup raises TypeError if called on BasicObject
+inherited_spec.rb
+  Class.inherited if the subclass is assigned to a constant, it is all set
+  Class.inherited is called when creating a Data
+  Class.inherited is called when creating a Struct
+new_spec.rb
+  Class#new passes the block to #initialize
+subclasses_spec.rb
+  Class#subclasses does not return included modules from the child
+  Class#subclasses does not return included modules from the parent
+  Class#subclasses does not return prepended modules from the child
+  Class#subclasses does not return prepended modules from the parent
+  Class#subclasses works when creating subclasses concurrently

@@ -1,0 +1,153 @@
+# The examples of ruby/spec's core/enumerable that zeo does not pass.
+# `cargo xtask spec --write core/enumerable` writes this file.
+all_spec.rb
+  Enumerable#all? raises an ArgumentError when more than 1 argument is provided
+  Enumerable#all? when given a pattern argument ignores the block if there is an argument
+any_spec.rb
+  Enumerable#any? raises an ArgumentError when more than 1 argument is provided
+  Enumerable#any? when given a pattern argument ignores the block if there is an argument
+chunk_spec.rb
+  Enumerable#chunk raises a RuntimeError if the block returns a Symbol starting with an underscore other than :_alone or :_separator
+  Enumerable#chunk returned Enumerator size returns nil
+  Enumerable#chunk returns an Enumerator if given a block
+count_spec.rb
+  Enumerable#count ignores the block when given an argument
+cycle_spec.rb
+  Enumerable#cycle Enumerable with size when no block is given returned Enumerator size should be Float::INFINITY when no argument is passed
+  Enumerable#cycle Enumerable with size when no block is given returned Enumerator size should be the result of multiplying the enumerable size by the argument passed
+  Enumerable#cycle Enumerable with size when no block is given returned Enumerator size should be zero for an empty object
+  Enumerable#cycle Enumerable with size when no block is given returned Enumerator size should be zero when the argument passed is 0 or less
+  Enumerable#cycle passed a number n as an argument raises an ArgumentError if more arguments are passed
+  Enumerable#cycle passed a number n as an argument returns nil and does nothing for non positive n
+  Enumerable#cycle passed a number n as an argument tries to convert n to an Integer using #to_int
+  Enumerable#cycle passed a number n as an argument yields only when necessary
+  Enumerable#cycle passed no argument or nil yields only when necessary
+drop_spec.rb
+  Enumerable#drop requires exactly one argument
+drop_while_spec.rb
+  Enumerable#drop_while gathers whole arrays as elements when each yields multiple
+each_cons_spec.rb
+  Enumerable#each_cons when no block is given Enumerable with size returned Enumerator size returns 0 when the argument is larger than self
+  Enumerable#each_cons when no block is given Enumerable with size returned Enumerator size returns 0 when the enum is empty
+  Enumerable#each_cons when no block is given Enumerable with size returned Enumerator size returns enum size - each_cons argument + 1
+each_entry_spec.rb
+  Enumerable#each_entry Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+  Enumerable#each_entry passes extra arguments to #each
+each_slice_spec.rb
+  Enumerable#each_slice when no block is given Enumerable with size returned Enumerator size returns 0 when the Enumerable is empty
+  Enumerable#each_slice when no block is given Enumerable with size returned Enumerator size returns the ceil of Enumerable size divided by the argument value
+each_with_index_spec.rb
+  Enumerable#each_with_index Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+  Enumerable#each_with_index passes extra parameters to each
+each_with_object_spec.rb
+  Enumerable#each_with_object Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+find_index_spec.rb
+  Enumerable#find_index ignores the block if an argument is given
+find_spec.rb
+  Enumerable#find gathers whole arrays as elements when each yields multiple
+  Enumerable#find ignores the ifnone argument when nil
+  Enumerable#find passes the ifnone proc to the enumerator
+  Enumerable#find raises a NoMethodError if the ifnone argument does not respond to #call and no element is found
+flat_map_spec.rb
+  Enumerable#flat_map Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+  Enumerable#flat_map appends an element that defines #to_ary that returns nil
+  Enumerable#flat_map concatenates the result of calling #to_ary if it returns an Array
+  Enumerable#flat_map raises a TypeError if an element defining #to_ary does not return an Array or nil
+grep_spec.rb
+  Enumerable#grep correctly handles non-string elements
+  Enumerable#grep does not modify Regexp.last_match without block
+  Enumerable#grep does not set $~ when given no block
+  Enumerable#grep with a block calls the block with gathered array when yielded with multiple arguments
+  Enumerable#grep with a block raises an ArgumentError when not given a pattern
+  Enumerable#grep with a block returns an Array of matched elements that mapped by the block
+grep_v_spec.rb
+  Enumerable#grep_v correctly handles non-string elements
+  Enumerable#grep_v does not modify Regexp.last_match without block
+  Enumerable#grep_v does not set $~ when given no block
+  Enumerable#grep_v sets $~ in the block
+  Enumerable#grep_v with block calls the block with gathered array when yielded with multiple arguments
+  Enumerable#grep_v with block raises an ArgumentError when not given a pattern
+  Enumerable#grep_v with block returns an Array of matched elements that mapped by the block
+  Enumerable#grep_v without block compares pattern with gathered array when yielded with multiple arguments
+  Enumerable#grep_v without block raises an ArgumentError when not given a pattern
+  Enumerable#grep_v without block returns an Array of matched elements
+group_by_spec.rb
+  Enumerable#group_by Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+  Enumerable#group_by gathers whole arrays as elements when each yields multiple
+inject_spec.rb
+  Enumerable#inject converts non-Symbol method name argument to String with #to_str
+  Enumerable#inject converts non-Symbol method name argument to String with #to_str if two arguments
+  Enumerable#inject ignores the block if two arguments
+map_spec.rb
+  Enumerable#map Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+  Enumerable#map reports the same arity as the given block
+  Enumerable#map yields 2 arguments for a Hash when block arity is 2
+max_by_spec.rb
+  Enumerable#max_by Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+  Enumerable#max_by gathers whole arrays as elements when each yields multiple
+max_spec.rb
+  Enumerable#max raises a NoMethodError for elements without #<=>
+min_by_spec.rb
+  Enumerable#min_by Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+min_spec.rb
+  Enumerable#min raises a NoMethodError for elements without #<=>
+minmax_by_spec.rb
+  Enumerable#minmax_by Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+minmax_spec.rb
+  Enumerable#minmax raises a NoMethodError for elements without #<=>
+none_spec.rb
+  Enumerable#none? raises an ArgumentError when more than 1 argument is provided
+  Enumerable#none? when given a pattern argument ignores the block if there is an argument
+one_spec.rb
+  Enumerable#one? raises an ArgumentError when more than 1 argument is provided
+  Enumerable#one? when given a pattern argument ignores the block if there is an argument
+partition_spec.rb
+  Enumerable#partition Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+  Enumerable#partition gathers whole arrays as elements when each yields multiple
+reject_spec.rb
+  Enumerable#reject Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+  Enumerable#reject gathers whole arrays as elements when each yields multiple
+reverse_each_spec.rb
+  Enumerable#reverse_each Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+  Enumerable#reverse_each gathers whole arrays as elements when each yields multiple
+select_spec.rb
+  Enumerable#select Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+  Enumerable#select gathers whole arrays as elements when each yields multiple
+slice_after_spec.rb
+  Enumerable#slice_after when given a block and no argument calls the block to determine when to yield
+  Enumerable#slice_after when given an argument and no block calls === on the argument to determine when to yield
+slice_before_spec.rb
+  Enumerable#slice_before Enumerable with no size when no block is given returned Enumerator size returns nil
+  Enumerable#slice_before Enumerable with size when no block is given returned Enumerator size returns nil
+  Enumerable#slice_before when given a block and no argument calls the block to determine when to yield
+  Enumerable#slice_before when given an argument and no block calls === on the argument to determine when to yield
+sort_by_spec.rb
+  Enumerable#sort_by Enumerable with size when no block is given returned Enumerator size returns the enumerable size
+sort_spec.rb
+  Enumerable#sort compare values returned by block with 0
+  Enumerable#sort raises a NoMethodError if elements do not define <=>
+take_spec.rb
+  Enumerable#take requires an argument
+tally_spec.rb
+  Enumerable#tally with a hash needs the values counting each elements to be an integer
+  Enumerable#tally with a hash raises a FrozenError and does not update the given hash when the hash is frozen
+  Enumerable#tally with a hash raises a FrozenError even if enumerable is empty
+to_a_spec.rb
+  Enumerable#to_a passes arguments to each
+to_h_spec.rb
+  Enumerable#to_h calls #to_ary on contents
+  Enumerable#to_h forwards arguments to #each
+  Enumerable#to_h with block coerces returned pair to Array with #to_ary
+  Enumerable#to_h with block raises ArgumentError if block returns longer or shorter array
+to_set_spec.rb
+  Enumerable#to_set instantiates an object of provided as the first argument set class
+uniq_spec.rb
+  Enumerable#uniq compares elements first with hash
+  Enumerable#uniq compares elements with matching hash codes with #eql?
+  Enumerable#uniq does not compare elements with different hash codes via eql?
+  Enumerable#uniq returns an array that contains only unique elements
+  Enumerable#uniq when yielded with multiple arguments returns all yield arguments as an array
+zip_spec.rb
+  Enumerable#zip converts arguments to arrays using #to_ary
+  Enumerable#zip converts arguments to enums using #to_enum
+  Enumerable#zip raises TypeError when some argument isn't Array and doesn't respond to #to_ary and #to_enum

@@ -1,0 +1,11 @@
+# The examples of ruby/spec's core/gc that zeo does not pass.
+# `cargo xtask spec --write core/gc` writes this file.
+config_spec.rb
+  GC.config with a hash of options raises an ArgumentError if options include global keys
+  GC.config with a non-hash argument raises ArgumentError for all other arguments
+stat_spec.rb
+  GC.stat increases major_gc_count after GC is run
+  GC.stat provides some number for heap_free_slots
+  GC.stat provides some number for total_allocated_objects
+  GC.stat raises an error if an unknown key is given
+  GC.stat raises an error if argument is not nil, a symbol, or a hash

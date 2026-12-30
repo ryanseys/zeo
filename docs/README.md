@@ -13,6 +13,7 @@ Four kinds of page, and the kind tells you what to expect from it.
 | Page | |
 |---|---|
 | [Run the tests](how-to/run-the-tests.md) | profiles, filters, one case |
+| [Run the Ruby specs](how-to/run-the-ruby-specs.md) | ruby/spec, and the known failures |
 | [Add a test](how-to/add-a-test.md) | directives, the trailer, fixtures, divergences |
 | [Record an answer](how-to/record-an-answer.md) | the oracle, and what `bless` needs |
 | [Update the gem versions](how-to/update-gem-versions.md) | bump the lock, refetch, re-record |

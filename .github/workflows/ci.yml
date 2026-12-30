@@ -16,8 +16,9 @@ name: CI
 on:
   push:
     branches: [main]
+  # Whatever it is based on: a pull request stacked on another one is
+  # answered before that one merges, not after.
   pull_request:
-    branches: [main]
 
 # A newer push supersedes the run in flight, on main too: with commits landing
 # minutes apart, only the newest answer is worth the minutes.
@@ -90,6 +91,60 @@ jobs:
         with:
           name: junit-${{ matrix.partition }}
           path: target/nextest/full/junit.xml
+          if-no-files-found: ignore
+
+  # The release compiler, once, for the jobs that run it on something bigger
+  # than the corpus. The tar carries what those jobs would otherwise need a
+  # rust toolchain for: zeo and the archive its links use, xtask, and the
+  # libraries `deps` fetched.
+  release:
+    name: release build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust
+      - uses: ./.github/actions/deps
+      - run: cargo build --release -p zeo
+      - run: cargo build -p xtask
+      - run: >
+          tar --zstd -cf zeo-release.tar.zst
+          target/release/zeo target/release/libzeo.a target/debug/xtask
+          vendor/gems vendor/ruby
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zeo-release
+          path: zeo-release.tar.zst
+          compression-level: 0
+          retention-days: 3
+
+  # ruby/spec, held to the known failures under `test/spec/`. See
+  # docs/how-to/run-the-ruby-specs.md.
+  spec:
+    name: ruby/spec ${{ matrix.shard }}/4
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      ZEO_BIN: ${{ github.workspace }}/target/release/zeo
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: zeo-release
+      - run: tar --zstd -xf zeo-release.tar.zst && rm zeo-release.tar.zst
+      - run: target/debug/xtask spec --shard ${{ matrix.shard }}/4 --results spec-${{ matrix.shard }}.json
+      # What `cargo xtask spec --write --from` reads, so a list can be
+      # recorded from the machine that checks it.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: spec-${{ matrix.shard }}
+          path: spec-${{ matrix.shard }}.json
           if-no-files-found: ignore
 
   # zeo is developed on macOS, and the corpus has programs that run only

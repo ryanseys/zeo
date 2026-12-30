@@ -1,0 +1,30 @@
+# The examples of ruby/spec's core/refinement that zeo does not pass.
+# `cargo xtask spec --write core/refinement` writes this file.
+append_features_spec.rb
+  Refinement#append_features is not called by Module#include
+  Refinement#append_features is not defined
+extend_object_spec.rb
+  Refinement#extend_object is not called by Object#extend
+  Refinement#extend_object is not defined
+import_methods_spec.rb
+  Refinement#import_methods correctly sets owner as the refinement module
+  Refinement#import_methods doesn't import any methods if one of the arguments is not a module
+  Refinement#import_methods doesn't import methods from included/prepended modules
+  Refinement#import_methods doesn't import module's class methods
+  Refinement#import_methods imports methods from module so that methods can see each other
+  Refinement#import_methods imports methods from multiple modules so that methods see other's module's methods
+  Refinement#import_methods imports module methods with super
+  Refinement#import_methods warns if a module includes/prepends some other module
+  Refinement#import_methods when methods are defined in Ruby code imports a method defined in the last module if method with same name is defined in multiple modules
+  Refinement#import_methods when methods are defined in Ruby code imports methods
+  Refinement#import_methods when methods are defined in Ruby code imports methods from multiple modules
+  Refinement#import_methods when methods are defined in Ruby code still imports methods of modules listed before a module that contains method not defined in Ruby
+  Refinement#import_methods when methods are not defined in Ruby code raises ArgumentError
+  Refinement#import_methods when methods are not defined in Ruby code raises ArgumentError when importing methods from C extension
+include_spec.rb
+  Refinement#include raises a TypeError
+prepend_features_spec.rb
+  Refinement#prepend_features is not called by Module#prepend
+  Refinement#prepend_features is not defined
+prepend_spec.rb
+  Refinement#prepend raises a TypeError

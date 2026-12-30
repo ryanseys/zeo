@@ -1,0 +1,59 @@
+# The examples of ruby/spec's core/regexp that zeo does not pass.
+# `cargo xtask spec --write core/regexp` writes this file.
+case_compare_spec.rb
+  Regexp#=== uses #to_str on string-like objects
+compile_spec.rb
+  Regexp.compile given a Regexp does not honour options given as additional arguments
+  Regexp.compile given a String does not try to convert the second argument to Integer with #to_int method call
+  Regexp.compile given a String warns any non-Integer, non-nil, non-false second argument
+  Regexp.compile given a String with escaped characters raises a Regexp error if there is a trailing backslash
+  Regexp.compile given a String with escaped characters raises a RegexpError if \x is not followed by any hexadecimal digits
+  Regexp.compile given a String with escaped characters returns a Regexp with source String having the input String's encoding
+  Regexp.compile given a String with escaped characters returns a Regexp with the input String's encoding
+  Regexp.compile works by default for subclasses with overridden #initialize
+encoding_spec.rb
+  Regexp#encoding defaults to UTF-8 if \u escapes appear
+  Regexp#encoding upgrades the encoding to that of an embedded String
+equal_value_spec.rb
+  Regexp#== is true if self and other have the same character set code
+fixed_encoding_spec.rb
+  Regexp#fixed_encoding? returns true if the Regexp contains a \u escape
+linear_time_spec.rb
+  Regexp.linear_time? warns about flags being ignored for regexp arguments
+match_spec.rb
+  Regexp#match resets $~ if passed nil
+new_spec.rb
+  Regexp.new given a Regexp does not honour options given as additional arguments
+  Regexp.new given a String does not try to convert the second argument to Integer with #to_int method call
+  Regexp.new given a String warns any non-Integer, non-nil, non-false second argument
+  Regexp.new given a String with escaped characters raises a Regexp error if there is a trailing backslash
+  Regexp.new given a String with escaped characters raises a RegexpError if \x is not followed by any hexadecimal digits
+  Regexp.new given a String with escaped characters returns a Regexp with source String having the input String's encoding
+  Regexp.new given a String with escaped characters returns a Regexp with the input String's encoding
+quote_spec.rb
+  Regexp.quote sets the encoding of the result to US-ASCII if there are only US-ASCII characters present in the input String
+source_spec.rb
+  Regexp#source has UTF-8 encoding when created from a non-ASCII-only \u{} literal
+to_s_spec.rb
+  Regexp#to_s displays options if included
+  Regexp#to_s displays single group with same options as main regex as the main regex
+  Regexp#to_s handles abusive option groups
+  Regexp#to_s returns a string in (?xxx:yyy) notation
+  Regexp#to_s shows the pattern after the options
+union_spec.rb
+  Regexp.union accepts a Symbol as argument
+  Regexp.union raises ArgumentError if the arguments include an ASCII-incompatible Regexp and a Regexp containing non-ASCII-compatible characters in a different encoding
+  Regexp.union raises ArgumentError if the arguments include an ASCII-incompatible Regexp and a String containing non-ASCII-compatible characters in a different encoding
+  Regexp.union raises ArgumentError if the arguments include an ASCII-incompatible Regexp and an ASCII-only Regexp
+  Regexp.union raises ArgumentError if the arguments include an ASCII-incompatible Regexp and an ASCII-only String
+  Regexp.union raises ArgumentError if the arguments include an ASCII-incompatible String and a Regexp containing non-ASCII-compatible characters in a different encoding
+  Regexp.union raises ArgumentError if the arguments include an ASCII-incompatible String and an ASCII-only Regexp
+  Regexp.union raises ArgumentError if the arguments include an ASCII-incompatible String and an ASCII-only String
+  Regexp.union raises ArgumentError if the arguments include conflicting ASCII-incompatible Regexps
+  Regexp.union raises ArgumentError if the arguments include conflicting fixed encoding Regexps
+  Regexp.union returns a Regexp with the encoding of a String containing non-ASCII-compatible characters
+  Regexp.union returns a Regexp with the encoding of a String containing non-ASCII-compatible characters and another ASCII-only String
+  Regexp.union returns a Regexp with the encoding of an ASCII-incompatible String argument
+  Regexp.union returns a Regexp with the encoding of multiple non-conflicting ASCII-incompatible String arguments
+  Regexp.union returns a Regexp with the encoding of multiple non-conflicting Strings containing non-ASCII-compatible characters
+  Regexp.union uses to_regexp to convert argument

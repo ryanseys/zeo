@@ -1,0 +1,392 @@
+# The examples of ruby/spec's core/kernel that zeo does not pass.
+# `cargo xtask spec --write core/kernel` writes this file.
+Array_spec.rb
+  Kernel#Array calls #to_a if #to_ary is not defined, even if it's private
+  Kernel#Array calls #to_a if #to_ary returns nil
+  Kernel#Array calls #to_a if the argument does not respond to #to_ary
+  Kernel#Array raises a TypeError if #to_a does not return an Array
+Complex_spec.rb
+  Kernel#Complex raises an ArgumentError if exception: is not true or false
+  Kernel#Complex when passed [String] invalid argument and exception: false passed raises Encoding::CompatibilityError if String is in not ASCII-compatible encoding
+  Kernel#Complex when passed [String] invalid argument does not allow null-byte
+  Kernel#Complex when passed [String] invalid argument raises Encoding::CompatibilityError if String is in not ASCII-compatible encoding
+  Kernel#Complex when passed [String] understands 'm@a' to mean a complex number in polar form with 'm' as the modulus, 'a' as the argument
+  Kernel#Complex when passed [String] understands _
+  Kernel#Complex when passed [String] understands fractions (numerator/denominator) for the imaginary part
+  Kernel#Complex when passed [String] understands fractions (numerator/denominator) for the real part
+  Kernel#Complex when passed [String] understands i, I, j, and J imaginary units
+  Kernel#Complex when passed [String] understands negative fractions (-numerator/denominator) for the imaginary part
+  Kernel#Complex when passed [String] understands negative fractions (-numerator/denominator) for the real part
+  Kernel#Complex when passed [String] understands negative scientific notation for the imaginary part
+  Kernel#Complex when passed [String] understands negative scientific notation for the real and imaginary part in the same String
+  Kernel#Complex when passed [String] understands negative scientific notation for the real part
+  Kernel#Complex when passed [String] understands scientific notation for the imaginary part
+  Kernel#Complex when passed [String] understands scientific notation for the real and imaginary part in the same String
+  Kernel#Complex when passed [String] understands scientific notation for the real part
+  Kernel#Complex when passed [String] understands scientific notation with e and E
+  Kernel#Complex when passed exception: false and [non-Numeric, Numeric] argument throws a TypeError
+Float_spec.rb
+  Kernel#Float converts String subclasses to floats without calling #to_f
+  Kernel#Float raises an ArgumentError if exception: is not true or false
+Integer_spec.rb
+  Kernel#Integer raises a TypeError when to_int returns not-an-Integer object and to_i returns nil
+  Kernel#Integer raises an ArgumentError for a base of 1
+  Kernel#Integer raises an ArgumentError for a base of 37
+  Kernel#Integer raises an ArgumentError if exception: is not true or false
+  Kernel#Integer return a result of to_i when to_int does not return an Integer
+  Kernel#Integer returns a Bignum for a Bignum
+  Kernel#Integer returns a result of to_str
+  Kernel#Integer returns a result of to_str when both to_str and to_i are defined
+Rational_spec.rb
+  Kernel#Rational raises an ArgumentError if exception: is not true or false
+  Kernel#Rational when passed a Complex [Complex] raises a RangeError if the imaginary part is not 0
+  Kernel#Rational when passed a Complex [Complex] returns a Rational from the real part if the imaginary part is 0
+  Kernel#Rational when passed a Complex [Numeric, Complex] divides a numerator by the Complex denominator if the imaginary part is not 0
+  Kernel#Rational when passed a Complex [Numeric, Complex] uses the real part if the imaginary part is 0
+  Kernel#Rational when passed a Numeric calls #to_r to convert the first argument to a Rational
+  Kernel#Rational when passed neither a Numeric nor a String converts to Rational with #to_r method
+  Kernel#Rational when passed neither a Numeric nor a String tries to convert to Integer with #to_int method if it does not respond to #to_r
+String_spec.rb
+  Kernel#String calls #to_s if #respond_to?(:to_s) returns true
+  Kernel#String calls #to_s to convert an arbitrary object to a String
+  Kernel#String raises a TypeError if #to_s does not exist
+  Kernel#String raises a TypeError if #to_s does not return a String
+  Kernel#String raises a TypeError if #to_s is not defined, even though #respond_to?(:to_s) returns true
+  Kernel#String raises a TypeError if respond_to? returns false for #to_s
+  Kernel#String returns the same object if it is an instance of a String subclass
+__callee___spec.rb
+  Kernel#__callee__ returns the caller from a define_method called from the same class
+__dir___spec.rb
+  Kernel#__dir__ when used in eval with a given filename returns File.dirname(filename)
+  Kernel#__dir__ when used in eval with top level binding returns nil
+__method___spec.rb
+  Kernel#__method__ returns the caller from block inside define_method too
+  Kernel#__method__ returns the caller from define_method too
+at_exit_spec.rb
+  Kernel#at_exit runs handlers even if the main script fails to parse
+autoload_spec.rb
+  Kernel#autoload calls main.require(path) to load the file
+  Kernel#autoload inside a Class.new method body should define on the new anonymous class
+  Kernel#autoload when Object is frozen raises a FrozenError before defining the constant
+  Kernel#autoload when called from included module's method setups the autoload on the included module
+  Kernel#autoload when called from included module's method the autoload is reachable from the class too
+  Kernel#autoload when called from included module's method the autoload relative to the included module works
+  Kernel.autoload after the autoload was satisfied by requiring the file directly defines a regular constant that no longer depends on $LOADED_FEATURES
+  Kernel.autoload after the autoload was satisfied by requiring the file directly returns the constant from remove_const
+  Kernel.autoload calls #to_path on non-String filenames
+  Kernel.autoload when called from included module's method setups the autoload on the included module
+  Kernel.autoload when called from included module's method the autoload is reachable from the class too
+  Kernel.autoload when called from included module's method the autoload relative to the included module works
+binding_spec.rb
+  Kernel#binding uses the class as self in a Class.new block
+  Kernel#binding uses the closure's self as self in the binding
+block_given_spec.rb
+  Kernel#block_given? returns false when a method defined by define_method is called with a block
+caller_locations_spec.rb
+  Kernel#caller_locations can be called with a range whose end is negative
+  Kernel#caller_locations coerces the arguments to integers
+  Kernel#caller_locations must return the same locations when called with 1..-1 and when called with no arguments
+  Kernel#caller_locations raises for negative length
+  Kernel#caller_locations raises for negative start
+caller_spec.rb
+  Kernel#caller can be called with a range whose end is negative
+  Kernel#caller coerces the arguments to integers
+  Kernel#caller must return the same locations when called with 1..-1 and when called with no arguments
+  Kernel#caller raises for negative length
+  Kernel#caller raises for negative start
+case_compare_spec.rb
+  Kernel#=== for a class with #== and #equal? overridden to always be false returns true if the object id is the same even if both #== and #equal? return false
+chomp_spec.rb
+  Kernel#chomp is a private method only when -n is passed
+  Kernel#chomp removes only the final newline of $_
+  Kernel#chomp removes the final carriage return of $_
+  Kernel#chomp removes the final carriage return, newline from a multi-byte $_
+  Kernel#chomp removes the final carriage return, newline of $_
+  Kernel#chomp removes the final newline of $_
+  Kernel#chomp removes the value of $/ from the end of $_
+  Kernel.chomp is a public method only when -n is passed
+chop_spec.rb
+  Kernel#chop is a private method only when -n is passed
+  Kernel#chop removes the final carriage return, newline of $_
+  Kernel#chop removes the final character of $_
+  Kernel#chop removes the final multi-byte character from $_
+  Kernel.chop is a public method only when -n is passed
+clone_spec.rb
+  Kernel#clone with freeze: anything else raises ArgumentError when passed not true/false/nil
+  Kernel#clone with freeze: false calls #initialize_clone with kwargs freeze: false
+  Kernel#clone with freeze: false does not freeze the copy if the original is frozen
+  Kernel#clone with freeze: false does not freeze the copy if the original is not frozen
+  Kernel#clone with freeze: true calls #initialize_clone with kwargs freeze: true
+  Kernel#clone with freeze: true freezes the copy even if the original was not frozen
+  Kernel#clone with freeze: true makes a frozen copy if the original is frozen
+comparison_spec.rb
+  Kernel#<=> returns 0 if self is == to the argument
+  Kernel#<=> returns nil if self.==(arg) returns nil
+define_singleton_method_spec.rb
+  Kernel#define_singleton_method when given an UnboundMethod correctly calls the new method
+  Kernel#define_singleton_method when given an UnboundMethod defines any Child class method from any Parent's class methods
+  Kernel#define_singleton_method when given an UnboundMethod will raise when attempting to define an object's singleton method from another object's singleton method
+dup_spec.rb
+  Kernel#dup does not copy constants defined in the singleton class
+eval_spec.rb
+  Kernel#eval can be aliased
+  Kernel#eval finds a local in an enclosing scope
+  Kernel#eval parameter forwarding allows ... forwarding
+  Kernel#eval parameter forwarding allows anonymous block parameter forwarding
+  Kernel#eval parameter forwarding allows anonymous keyword parameters forwarding
+  Kernel#eval parameter forwarding allows anonymous rest parameter forwarding
+  Kernel#eval parameter forwarding allows parameter forwarding to super
+  Kernel#eval raises a LocalJumpError if there is no lambda-style closure in the chain
+  Kernel#eval updates a local in a scope above a surrounding block scope
+  Kernel#eval updates a local in a scope above when modified in a nested block scope
+  Kernel#eval updates a local in a surrounding block scope
+  Kernel#eval updates a local in an enclosing scope
+  Kernel#eval with a magic encoding comment allows a magic encoding comment and a frozen_string_literal magic comment on the same line in emacs style
+  Kernel#eval with a magic encoding comment allows a magic encoding comment and a subsequent frozen_string_literal magic comment
+  Kernel#eval with a magic encoding comment allows a shebang line and some spaces before the magic encoding comment
+  Kernel#eval with a magic encoding comment allows a shebang line before the magic encoding comment
+  Kernel#eval with a magic encoding comment allows an emacs-style magic comment encoding
+  Kernel#eval with a magic encoding comment allows spaces before the magic encoding comment
+  Kernel#eval with a magic encoding comment ignores the frozen_string_literal magic comment if it appears after a token and warns if $VERBOSE is true
+  Kernel#eval with a magic encoding comment ignores the magic encoding comment if it is after a frozen_string_literal magic comment
+  Kernel#eval with a magic encoding comment uses the magic comment encoding for parsing constants
+  Kernel#eval with refinements activates refinements from the binding
+  Kernel#eval with refinements activates refinements from the eval scope
+freeze_spec.rb
+  Kernel#freeze freezes an object's singleton class
+gets_spec.rb
+  Kernel#gets calls ARGF.gets
+initialize_copy_spec.rb
+  Kernel#initialize_copy raises FrozenError if the receiver is frozen
+  Kernel#initialize_copy raises TypeError if the objects are of different class
+inspect_spec.rb
+  Kernel#inspect calls #instance_variables_to_inspect private method to know which variables to display
+  Kernel#inspect raises an error if #instance_variables_to_inspect returns an invalid value
+instance_variable_set_spec.rb
+  Kernel#instance_variable_set on frozen objects accepts unicode instance variable names
+lambda_spec.rb
+  Kernel#lambda allows long returns to flow through it
+  Kernel#lambda returns from the lambda itself, not the creation site of the lambda
+  Kernel#lambda treats the block as a Proc when lambda is re-defined
+load_spec.rb
+  Kernel#load (path resolution) accepts an Object with #to_path in $LOAD_PATH
+  Kernel#load (path resolution) calls #to_path on a String
+  Kernel#load (path resolution) calls #to_path on non-String objects
+  Kernel#load (path resolution) calls #to_str on non-String objects returned by #to_path
+  Kernel#load (path resolution) does not require file twice after $LOAD_PATH change
+  Kernel#load (path resolution) loads from the current working directory
+  Kernel#load (shell expansion) expands a tilde to the HOME environment variable as the path to load
+  Kernel#load does not cause #require with the same path to fail
+  Kernel#load loads a file that has been loaded by #require
+  Kernel#load loads a file that recursively requires itself
+  Kernel#load raises a LoadError if passed a non-extensioned path that does not exist but a .rb extensioned path does exist
+  Kernel#load when passed a module for 'wrap' makes constants and instance methods in the source file reachable with the supplied module
+  Kernel#load when passed a module for 'wrap' makes instance methods in the source file private
+  Kernel#load when passed a module for 'wrap' sets the enclosing scope to the supplied module
+  Kernel#load when passed true for 'wrap' includes modules included in main's singleton class in self's class
+  Kernel#load when passed true for 'wrap' sets self as a copy of the top-level main
+  Kernel#load when passed true for 'wrap' sets the enclosing scope to an anonymous module
+  Kernel#load when passed true for 'wrap' with top-level methods does not pollute the receiver
+local_variables_spec.rb
+  Kernel#local_variables contains locals as they are added
+  Kernel#local_variables is accessible from bindings
+  Kernel#local_variables is accessible in eval
+loop_spec.rb
+  Kernel#loop when no block is given returned Enumerator size returns Float::INFINITY
+open_spec.rb
+  Kernel#open raises a TypeError if passed a non-String that does not respond to #to_open
+  Kernel#open when given an object that responds to to_open calls #to_open on argument
+  Kernel#open when given an object that responds to to_open passes its arguments onto #to_open
+  Kernel#open when given an object that responds to to_open passes keyword arguments onto #to_open as keyword arguments if to_open accepts them
+  Kernel#open when given an object that responds to to_open passes the return value from #to_open to a block
+  Kernel#open when given an object that responds to to_open returns the value from #to_open
+p_spec.rb
+  Kernel#p is not affected by setting $\, $/ or $,
+  Kernel#p prints obj.inspect followed by system record separator for each argument given
+  Kernel#p returns an Array of the arguments if multiple arguments are given
+  Kernel#p returns the argument if a single argument is given
+  Kernel#p returns the argument if called splatting a single-element Array
+print_spec.rb
+  Kernel#print prints $_ when no arguments are given
+printf_spec.rb
+  Kernel#printf formatting io is not specified other formats c raises TypeError if converting to Integer with to_int returns non-Integer
+  Kernel#printf formatting io is not specified other formats c raises TypeError if converting to String with to_str returns non-String
+  Kernel#printf formatting io is not specified other formats c tries to convert argument to Integer with to_int
+  Kernel#printf formatting io is not specified other formats c tries to convert argument to String with to_str
+  Kernel#printf formatting io is not specified other formats p displays argument.inspect value
+  Kernel#printf formatting io is not specified other formats s does not try to convert with to_str
+  Kernel#printf formatting io is specified other formats c raises TypeError if converting to Integer with to_int returns non-Integer
+  Kernel#printf formatting io is specified other formats c raises TypeError if converting to String with to_str returns non-String
+  Kernel#printf formatting io is specified other formats c tries to convert argument to Integer with to_int
+  Kernel#printf formatting io is specified other formats c tries to convert argument to String with to_str
+  Kernel#printf formatting io is specified other formats p displays argument.inspect value
+  Kernel#printf formatting io is specified other formats s does not try to convert with to_str
+private_methods_spec.rb
+  Kernel#private_methods returns a list of the names of privately accessible methods in the object
+  Kernel#private_methods returns a list of the names of privately accessible methods in the object and its ancestors and mixed-in modules
+  Kernel#private_methods when passed false returns a list of private methods in without its ancestors
+  Kernel#private_methods when passed nil returns a list of private methods in without its ancestors
+protected_methods_spec.rb
+  Kernel#protected_methods returns a list of the names of protected methods accessible in the object
+  Kernel#protected_methods returns a list of the names of protected methods accessible in the object and from its ancestors and mixed-in modules
+  Kernel#protected_methods when passed false returns a list of protected methods in without its ancestors
+  Kernel#protected_methods when passed nil returns a list of protected methods in without its ancestors
+public_method_spec.rb
+  Kernel#public_method returns a method object for a valid singleton method
+  Kernel#public_method returns a method object if respond_to_missing?(method) is true
+  Kernel#public_method the returned method object if respond_to_missing?(method) calls #method_missing with a Symbol name
+public_methods_spec.rb
+  Kernel#public_methods returns a list of names without protected accessible methods in the object
+  Kernel#public_methods when passed false returns a list of public methods in without its ancestors
+  Kernel#public_methods when passed nil returns a list of public methods in without its ancestors
+public_send_spec.rb
+  Kernel#public_send called from own public method raises a NoMethodError if the method is private
+  Kernel#public_send called from own public method raises a NoMethodError if the method is protected
+  Kernel#public_send includes `public_send` in the backtrace when passed a single incorrect argument
+  Kernel#public_send includes `public_send` in the backtrace when passed not enough arguments
+putc_spec.rb
+  Kernel#putc calls #to_int to convert an object to an Integer
+  Kernel#putc with a String argument writes one character
+  Kernel#putc with a String argument writes the first character
+  Kernel#putc with an Integer argument writes one character as a String
+  Kernel#putc with an Integer argument writes the low byte as a String
+puts_spec.rb
+  Kernel#puts delegates to $stdout.puts
+raise_spec.rb
+  Kernel#raise with cause keyword argument allows setting cause to nil
+  Kernel#raise with cause keyword argument allows setting exception's cause
+  Kernel#raise with cause keyword argument doesn't set given cause when it equals the raised exception
+  Kernel#raise with cause keyword argument raises ArgumentError when cause creates a circular reference
+  Kernel#raise with cause keyword argument raises a TypeError when given cause is not an instance of Exception or nil
+  Kernel#raise with cause keyword argument raises an ArgumentError when only cause is given
+  Kernel#raise with cause keyword argument raises an ArgumentError when only cause is given and is nil
+  Kernel#raise with cause keyword argument supports cause: exception, overriding previous exception
+  Kernel#raise with cause keyword argument supports cause: nil, discarding previous exception
+  Kernel#raise with cause keyword argument supports exception class with message and cause
+  Kernel#raise with cause keyword argument supports exception class with message, backtrace and cause
+  Kernel#raise with previously rescued exception re-raises a previously rescued exception that doesn't have a cause and is a cause of other exception (that wasn't raised explicitly) without setting a cause implicitly
+  Kernel#raise with previously rescued exception re-raises a previously rescued exception that doesn't have a cause and is a cause of other exception without setting a cause implicitly
+rand_spec.rb
+  Kernel#rand calls to_int on its argument
+  Kernel#rand supports custom object types
+readline_spec.rb
+  Kernel#readline calls ARGF.readline
+require_relative_spec.rb
+  Kernel#require_relative with a relative path ($LOADED_FEATURES) adds the suffix of the resolved filename
+  Kernel#require_relative with a relative path ($LOADED_FEATURES) loads a path for a file already loaded with a relative path
+  Kernel#require_relative with a relative path ($LOADED_FEATURES) stores an absolute path
+  Kernel#require_relative with a relative path ($LOADED_FEATURES) with symlinks does not canonicalize the path and stores a path with symlinks
+  Kernel#require_relative with a relative path (file extensions) loads a .rb extensioned file when a C-extension file of the same name is loaded
+  Kernel#require_relative with a relative path (file extensions) loads a .rb extensioned file when a complex-extensioned C-extension file of the same name is loaded
+  Kernel#require_relative with a relative path (file extensions) loads a .rb extensioned file when passed a non-.rb extensioned path
+  Kernel#require_relative with a relative path (file extensions) loads a .rb extensioned file when passed a non-extensioned path
+  Kernel#require_relative with a relative path calls #to_path on non-String objects
+  Kernel#require_relative with a relative path calls #to_str on non-String objects
+  Kernel#require_relative with a relative path calls #to_str on non-String objects returned by #to_path
+  Kernel#require_relative with a relative path in an #instance_eval with a absolute file path loads a path relative to the absolute path
+  Kernel#require_relative with a relative path in an #instance_eval with a absolute file path loads a path relative to the root directory
+  Kernel#require_relative with a relative path in an #instance_eval with a synthetic file base name loads a file base name relative to the working directory
+  Kernel#require_relative with a relative path in an #instance_eval with a synthetic file path loads a relative path relative to the working directory plus the directory of the synthetic path
+  Kernel#require_relative with a relative path in an #instance_eval with a synthetic relative file path with a Windows path separator specified loads a relative path relative to the working directory
+  Kernel#require_relative with an absolute path ($LOAD_FEATURES) adds the suffix of the resolved filename
+  Kernel#require_relative with an absolute path ($LOAD_FEATURES) loads a path for a file already loaded with a relative path
+  Kernel#require_relative with an absolute path ($LOAD_FEATURES) stores an absolute path
+  Kernel#require_relative with an absolute path (file extensions) loads a .rb extensioned file when a C-extension file of the same name is loaded
+  Kernel#require_relative with an absolute path (file extensions) loads a .rb extensioned file when a complex-extensioned C-extension file of the same name is loaded
+  Kernel#require_relative with an absolute path (file extensions) loads a .rb extensioned file when passed a non-.rb extensioned path
+  Kernel#require_relative with an absolute path (file extensions) loads a .rb extensioned file when passed a non-extensioned path
+  Kernel#require_relative with an absolute path calls #to_path on non-String objects
+  Kernel#require_relative with an absolute path calls #to_str on non-String objects
+  Kernel#require_relative with an absolute path calls #to_str on non-String objects returned by #to_path
+  Kernel#require_relative with an absolute path loads a file defining many methods
+  Kernel#require_relative with an absolute path loads a path relative to the current file
+require_spec.rb
+  ~! does not finish
+  Kernel#require ($LOADED_FEATURES) adds the suffix of the resolved filename
+  Kernel#require ($LOADED_FEATURES) collapses duplicate path separators
+  Kernel#require ($LOADED_FEATURES) does not load a file earlier on the $LOAD_PATH when other similar features were already loaded
+  Kernel#require ($LOADED_FEATURES) does not load twice the same file with and without extension
+  Kernel#require ($LOADED_FEATURES) expands absolute paths containing ..
+  Kernel#require ($LOADED_FEATURES) respects being replaced with a new array
+  Kernel#require ($LOADED_FEATURES) stores ../ relative paths as absolute paths
+  Kernel#require ($LOADED_FEATURES) stores ./ relative paths as absolute paths
+  Kernel#require ($LOADED_FEATURES) stores an absolute path
+  Kernel#require ($LOADED_FEATURES) when a non-extensioned file is in $LOADED_FEATURES loads a .rb extensioned file from a subdirectory
+  Kernel#require ($LOADED_FEATURES) when a non-extensioned file is in $LOADED_FEATURES loads a .rb extensioned file when a non extensioned file is in $LOADED_FEATURES
+  Kernel#require ($LOADED_FEATURES) with symlinks does not canonicalize the path and stores a path with symlinks
+  Kernel#require ($LOADED_FEATURES) with symlinks in the required feature and $LOAD_PATH canonicalizes the entry in $LOAD_PATH but not the filename passed to #require
+  Kernel#require ($LOADED_FEATURES) with symlinks requires only once when a new matching file added to path
+  Kernel#require (concurrently) allows a 2nd require if the 1st raised an exception
+  Kernel#require (concurrently) blocks a 3rd require if the 1st raises an exception and the 2nd is still running
+  Kernel#require (concurrently) blocks a second thread from returning while the 1st is still requiring
+  Kernel#require (file extensions) loads a .rb extensioned file when a C-extension file of the same name is loaded
+  Kernel#require (file extensions) loads a .rb extensioned file when a complex-extensioned C-extension file of the same name is loaded
+  Kernel#require (file extensions) loads a .rb extensioned file when passed a non-.rb extensioned path
+  Kernel#require (file extensions) loads a .rb extensioned file when passed a non-extensioned path
+  Kernel#require (non-extensioned path) does not load a feature twice when $LOAD_PATH has been modified
+  Kernel#require (path resolution) accepts an Object with #to_path in $LOAD_PATH
+  Kernel#require (path resolution) calls #to_path on a String
+  Kernel#require (path resolution) calls #to_path on non-String objects
+  Kernel#require (path resolution) calls #to_str on non-String objects
+  Kernel#require (path resolution) calls #to_str on non-String objects returned by #to_path
+  Kernel#require (path resolution) does not require file twice after $LOAD_PATH change
+  Kernel#require (path resolution) loads .rb file when passed absolute path without extension
+  Kernel#require (path resolution) loads a ../ relative path from the current working directory with empty $LOAD_PATH
+  Kernel#require (path resolution) loads a ../ relative path from the current working directory with non-empty $LOAD_PATH
+  Kernel#require (path resolution) loads a ./ relative path from the current working directory with empty $LOAD_PATH
+  Kernel#require (path resolution) loads a ./ relative path from the current working directory with non-empty $LOAD_PATH
+  Kernel#require (path resolution) loads a file that recursively requires itself
+  Kernel#require (path resolution) loads a non-canonical absolute path
+  Kernel#require (path resolution) loads a non-canonical path from the current working directory with non-empty $LOAD_PATH
+  Kernel#require (path resolution) loads a path with duplicate path separators
+  Kernel#require (path resolution) resolves a filename against $LOAD_PATH entries
+  Kernel#require (path resolution) resolves a non-canonical path against $LOAD_PATH entries
+  Kernel#require (shell expansion) performs tilde expansion on a .rb file before storing paths in $LOADED_FEATURES
+  Kernel#require (shell expansion) performs tilde expansion on a non-extensioned file before storing paths in $LOADED_FEATURES
+  Kernel#require provided features are already required
+singleton_class_spec.rb
+  Kernel#singleton_class for an IO object with a replaced singleton class looks up singleton methods from the fresh singleton class after an object instance got a new one
+  Kernel#singleton_class returns a frozen singleton class if object is frozen
+singleton_methods_spec.rb
+  Kernel#singleton_methods when not passed an argument returns the names of singleton methods for an object extended with a module including a module
+  Kernel#singleton_methods when passed false returns an empty Array for an object extended with a module
+  Kernel#singleton_methods when passed false returns an empty Array for an object extended with a module including a module
+  Kernel#singleton_methods when passed false returns an empty Array for an object extended with two modules
+  Kernel#singleton_methods when passed true returns the names of singleton methods for an object extended with a module including a module
+sleep_spec.rb
+  Kernel#sleep Kernel#sleep with Fiber scheduler calls the scheduler with the given duration
+  Kernel#sleep Kernel#sleep with Fiber scheduler calls the scheduler without arguments when no duration is given
+  Kernel#sleep Kernel#sleep with Fiber scheduler does not call the scheduler if the fiber is blocking
+sprintf_spec.rb
+  Kernel#sprintf other formats c raises TypeError if converting to Integer with to_int returns non-Integer
+  Kernel#sprintf other formats c raises TypeError if converting to String with to_str returns non-String
+  Kernel#sprintf other formats c tries to convert argument to Integer with to_int
+  Kernel#sprintf other formats c tries to convert argument to String with to_str
+  Kernel#sprintf other formats p displays argument.inspect value
+  Kernel#sprintf other formats s does not try to convert with to_str
+srand_spec.rb
+  Kernel#srand accepts a negative seed
+  Kernel#srand accepts an Integer as a seed
+  Kernel#srand calls #to_int on seed
+  Kernel#srand raises a TypeError when passed a String
+  Kernel#srand raises a TypeError when passed nil
+system_spec.rb
+  Kernel#system executes with `sh` if the command is executable but not binary and there is no shebang
+  Kernel#system with Fiber scheduler raises TypeError when the scheduler's process_wait does not return a Process::Status
+trace_var_spec.rb
+  Kernel#trace_var accepts a String argument instead of a Proc or block
+warn_spec.rb
+  Kernel#warn :uplevel keyword argument accepts :category keyword with a symbol
+  Kernel#warn :uplevel keyword argument converts first arg using to_s
+  Kernel#warn :uplevel keyword argument converts value to Integer
+  Kernel#warn :uplevel keyword argument does not prepend caller information if the uplevel argument is too large
+  Kernel#warn :uplevel keyword argument raises ArgumentError if passed -1
+  Kernel#warn :uplevel keyword argument raises ArgumentError if passed negative value
+  Kernel#warn :uplevel keyword argument raises TypeError if passed not Integer
+  Kernel#warn :uplevel keyword argument raises if :category keyword is not nil and not convertible to symbol
+  Kernel#warn :uplevel keyword argument shows the caller of #require and not #require itself with RubyGems loaded
+  Kernel#warn calls Warning.warn with category: nil if Warning.warn accepts keyword arguments
+  Kernel#warn calls Warning.warn with given category keyword converted to a symbol
+  Kernel#warn calls Warning.warn without keyword arguments if Warning.warn does not accept keyword arguments
+  Kernel#warn does not call #write on $stderr if $VERBOSE is nil
+  Kernel#warn writes to_s representation if passed a non-string
