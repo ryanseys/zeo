@@ -159,6 +159,8 @@ pub(crate) struct Fx<'e, 'f> {
     /// is the class object's own ivar (a civar site, not lowered yet) and
     /// an implicit send resolves through the singleton chain.
     pub self_is_class: bool,
+    /// Lowering a `class`/`module` body, which no `return` can end.
+    pub is_class_body: bool,
     /// This body's owner is NATIVE-BACKED (an exception subclass): ivars
     /// are name-keyed at runtime, not compiled slots.
     pub dyn_ivars: bool,
@@ -332,6 +334,7 @@ impl<'e, 'f> Fx<'e, 'f> {
             self_ptr: None,
             method_class: None,
             self_is_class: false,
+            is_class_body: false,
             dyn_ivars: false,
             defining_class: None,
             lexical_home: None,

@@ -406,6 +406,7 @@ fn define_method_body_as(
     fx.method_origin = def.origin_name.map(str::to_string);
     fx.method_params = Some(def.hir_params.clone());
     fx.self_is_class = def.self_is_class;
+    fx.is_class_body = def.label_override.is_some();
     fx.dyn_ivars = def.dyn_ivars;
     // A block written inside this body counts from the scope ruby names:
     // the class body a `define_method` sits in, one level up.
@@ -432,7 +433,7 @@ fn define_method_body_as(
         super::frames::emit_stack_check(&mut fx);
     }
     if needs_return_catch {
-        if def.label_override.is_some() {
+        if fx.is_class_body {
             // A `return` in a block cannot leave a class body.
             let no_env = fx.b.ins().iconst(fx.em.ptr, 0);
             fx.call("zeo_rt_home_enter", &[no_env]);

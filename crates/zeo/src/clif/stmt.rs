@@ -724,6 +724,19 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
             fx.b.switch_to_block(ctl.end);
             Ok(())
         }
+        // Ruby takes it only in a block, and the block was inlined here.
+        HirNode::Return(value) if fx.is_class_body => {
+            if let Some(value) = *value {
+                let op = lower_expr(fx, value)?;
+                ownership::discard(fx, op);
+            }
+            let cid = i64::from(zeo_abi::LOCAL_JUMP_ERROR_CLASS.0);
+            let cid = fx.b.ins().iconst(types::I32, cid);
+            let (mptr, mlen) = super::expr::rodata_name(fx, "unexpected return");
+            let status = fx.call_status("zeo_rt_raise_error", &[cid, mptr, mlen]);
+            fx.fallible(status);
+            Ok(())
+        }
         HirNode::Return(value) => {
             let value = *value;
             // A top-level `return` inside a SPLICED file ends that FILE:

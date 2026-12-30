@@ -652,7 +652,14 @@ pub fn class_body(
         binding: None,
         cref_chain: &chain,
     };
-    compiler()?.eval(&req)
+    // A `return` in a block written in a class body has nowhere to land.
+    crate::signal::home_enter(None);
+    let answer = compiler().and_then(|compiler| compiler.eval(&req));
+    crate::signal::home_pop();
+    match answer {
+        Err(Signal::Return(_)) => Err(crate::builtins::local_jump_error!("unexpected return")),
+        other => other,
+    }
 }
 
 /// The evaluator the `zeo` library installs. A shape it declines raises --
@@ -819,6 +826,9 @@ impl FileScope {
             methods: Vec::new(),
         };
         scope.swap();
+        // Where a `return` in a block at the file's own level lands. It goes
+        // when the stack does.
+        crate::signal::home_push();
         scope
     }
 
