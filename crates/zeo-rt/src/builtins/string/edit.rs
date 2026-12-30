@@ -246,7 +246,7 @@ pub(super) fn insert(
     let at = convert::to_index(index)?;
     guard_str_frozen(recv)?;
     match at {
-        -1 => append(s, value)?,
+        -1 => append(s, &convert::to_rstr(value)?)?,
         // A negative position is where the inserted text will END.
         at if at < 0 => update(s, at + 1, 0, value)?,
         at => update(s, at, 0, value)?,
@@ -263,7 +263,7 @@ pub(super) fn prepend(recv: &RubyValue, args: &[RubyValue]) -> Result<RubyValue,
         _ => {
             let front = crate::string_wrap(StrBuf::from_bytes(Vec::new(), s.lock().encoding()));
             for arg in args {
-                append(&front, arg)?;
+                append(&front, &convert::to_rstr(arg)?)?;
             }
             update(s, 0, 0, &RubyValue::Str(front))?;
         }
@@ -284,7 +284,7 @@ pub(super) fn concat(recv: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, 
             for arg in args {
                 append_arg(&tail, arg)?;
             }
-            append(s, &RubyValue::Str(tail))?;
+            append(s, &tail)?;
         }
     }
     Ok(recv.clone())
@@ -294,13 +294,13 @@ fn append_arg(s: &RStr, arg: &RubyValue) -> Result<(), Signal> {
     match arg {
         RubyValue::Int(code) => append_code(s, *code),
         RubyValue::BigInt(_) => Err(range_error!("bignum out of char range")),
-        _ => append(s, arg),
+        RubyValue::Str(tail) => append(s, tail),
+        _ => append(s, &convert::to_rstr(arg)?),
     }
 }
 
-fn append(s: &RStr, arg: &RubyValue) -> Result<(), Signal> {
-    let tail = convert::to_rstr(arg)?;
-    edit_with(s, &tail, |buf, tail| {
+fn append(s: &RStr, tail: &RStr) -> Result<(), Signal> {
+    edit_with(s, tail, |buf, tail| {
         buf.push_buf(tail).map_err(|_| concat_incompat(buf, tail))
     })
 }

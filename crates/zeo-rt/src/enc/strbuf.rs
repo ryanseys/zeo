@@ -51,14 +51,22 @@ impl std::ops::Deref for Bytes {
 impl Bytes {
     /// The writable `Vec`, promoting a read-only borrow by copying it --
     /// the COW seam every mutator below goes through.
-    #[inline]
+    #[inline(always)]
     fn owned(&mut self) -> &mut Vec<u8> {
-        if let Bytes::Ro(b) = self {
-            *self = Bytes::Owned(b.to_vec());
+        if !matches!(self, Bytes::Owned(_)) {
+            self.promote();
         }
         match self {
             Bytes::Owned(v) => v,
             Bytes::Ro(_) => unreachable!("just promoted"),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn promote(&mut self) {
+        if let Bytes::Ro(b) = self {
+            *self = Bytes::Owned(b.to_vec());
         }
     }
 }
@@ -164,11 +172,19 @@ impl StrBuf {
         self.bytes.is_empty()
     }
 
+    #[inline]
     pub fn coderange(&self) -> CodeRange {
-        if self.coderange.get() == CodeRange::Unknown {
-            self.coderange.set(compute_coderange(&self.bytes, self.enc));
+        match self.coderange.get() {
+            CodeRange::Unknown => self.scan_coderange(),
+            known => known,
         }
-        self.coderange.get()
+    }
+
+    #[inline(never)]
+    fn scan_coderange(&self) -> CodeRange {
+        let found = compute_coderange(&self.bytes, self.enc);
+        self.coderange.set(found);
+        found
     }
 
     pub fn ascii_only(&self) -> bool {
@@ -298,7 +314,14 @@ impl StrBuf {
     /// `char_ranges` walks the WHOLE string, so a loop doing `s[i]` over
     /// `s.length` was quadratic -- `bm_template` spent a quarter of its time
     /// there. The coderange this consults is computed once and cached.
+    #[inline]
     pub(crate) fn byte_per_char(&self) -> bool {
+        // The usual answer, without asking the encoding: a string in one that is
+        // not ASCII-compatible is never 7-bit.
+        self.coderange.get() == CodeRange::SevenBit || self.is_byte_per_char()
+    }
+
+    fn is_byte_per_char(&self) -> bool {
         match self.enc.kind() {
             EncKind::Ascii
             | EncKind::Latin1
@@ -344,13 +367,21 @@ impl StrBuf {
     /// the start is outside the string.
     pub(crate) fn char_span(&self, start: i64, len: i64) -> Option<Range<usize>> {
         let len = usize::try_from(len).ok()?;
+        if self.byte_per_char() {
+            let size = self.bytes.len();
+            let from = match start {
+                0.. => usize::try_from(start).ok().filter(|&n| n <= size)?,
+                _ => size.checked_sub(usize::try_from(start.unsigned_abs()).ok()?)?,
+            };
+            return Some(from..from + len.min(size - from));
+        }
         let from = match usize::try_from(start) {
             Ok(n) => self.char_offset(n)?,
             Err(_) => {
                 let back = usize::try_from(start.unsigned_abs()).ok()?;
                 // Near the end of a sound string it is quicker to walk back
                 // than to count all of it.
-                if !self.byte_per_char() && back < self.bytes.len() / 32 && self.valid_encoding() {
+                if back < self.bytes.len() / 32 && self.valid_encoding() {
                     let mut at = self.bytes.len();
                     for _ in 0..back {
                         at = self.enc.prev_char(&self.bytes, at)?;
@@ -426,6 +457,9 @@ impl StrBuf {
     }
 
     pub fn char_len(&self) -> usize {
+        if self.byte_per_char() {
+            return self.bytes.len();
+        }
         self.chars_before(self.bytes.len())
     }
 
