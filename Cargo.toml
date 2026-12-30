@@ -72,12 +72,17 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Object-file/executable reader. The link-ledger tests read a LINKED
 # program's sections and symbols to assert what the link step kept (the
 # linkme `BUILTIN_TABLES` elements) and what it dropped (the compiler).
-object = "0.39"
+#
+# Held to the version `cranelift-object` uses, because `clif/debuginfo.rs`
+# hands it this crate's types: a bump moves with Cranelift's. Default features
+# stay off because they turn on `compression`, which pulls in a zstd decoder
+# nothing here calls.
+object = { version = "0.39", default-features = false, features = ["read", "write", "std"] }
 # DWARF `.debug_line` for `-g` compiles (`clif/debuginfo.rs`). The version
 # is the one `cranelift-object` already resolves to, so this adds a feature
 # rather than a crate. A second, older `gimli` and `object` still reach the
 # graph under miette's `backtrace`, which `deny.toml` lists by name.
-gimli = "0.34"
+gimli = "0.33"
 
 # Data-driven tests: one `cargo test`/nextest case per golden `.rb` file
 # (conformance corpus, examples, gaps). By nextest-rs, same ecosystem as the
