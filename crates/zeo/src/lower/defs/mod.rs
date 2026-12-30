@@ -1706,10 +1706,12 @@ pub(crate) fn try_lower_definition(
                 // scope that binds the name answers. Two separate lexical
                 // searches would let a `class Program` two scopes out
                 // override the `Program = Data.define` right here.
-                Ok(n) => matches!(
-                    hir.const_binding_in_scope(&n),
-                    Some(crate::hir::ConstBinding::Values(_))
-                ),
+                Ok(n) => {
+                    matches!(
+                        hir.const_binding_in_scope(&n),
+                        Some(crate::hir::ConstBinding::Values(_))
+                    ) || superclass_is_const_set(hir, &n)
+                }
             };
             if runtime_parent {
                 return lower_runtime_class(result, hir, &name, Some(&sc), class.body()).map(Some);
