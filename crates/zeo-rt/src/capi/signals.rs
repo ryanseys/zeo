@@ -249,39 +249,42 @@ pub unsafe extern "C" fn zeo_rt_svar_scope_pop() {
 }
 
 /// `raise ..., cause: c` -- the cause is EXPLICIT, so the automatic `$!`
-/// chaining is skipped. The exception is built exactly as `Kernel#raise`
-/// builds it, the cause is set (its own TypeError and circularity checks
-/// raise from here), the backtrace is stamped, and the `Signal::Raise` is
-/// parked. Always answers `STATUS_SIGNAL`.
+/// chaining is skipped. A class with a `raise` of its own gets that called.
+///
+/// # Safety
+/// `self_` and `cause` are live values, `argv` holds `argc` of them (or is
+/// null for none), and `out` is a fresh slot.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_raise_with_explicit_cause(
+    self_: *const RubyValue,
     argv: *const RubyValue,
     argc: usize,
     cause: *const RubyValue,
+    out: *mut RubyValue,
 ) -> i32 {
-    super::dispatch::caught(|| {
-        let args = if argc == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(argv, argc) }
+    // SAFETY: the caller's contract.
+    let (recv, args, cause) = unsafe {
+        let args = match argc {
+            0 => &[][..],
+            _ => std::slice::from_raw_parts(argv, argc),
         };
-        let exc = match crate::builtins::kernel::build_raise_exception(args) {
-            Ok(e) => e,
-            Err(sig) => {
-                set_pending(sig);
-                return STATUS_SIGNAL;
-            }
-        };
-        if let Err(sig) =
-            crate::builtins::exception::set_explicit_cause(&exc, unsafe { &*cause }.clone())
-        {
-            set_pending(sig);
-            return STATUS_SIGNAL;
+        (&*self_, args, &*cause)
+    };
+    let raise = || {
+        let verb = crate::Symbol::intern("raise");
+        if crate::dispatch::overrides_kernel(recv, verb) {
+            let key = RubyValue::Symbol(crate::Symbol::intern("cause"));
+            let options = crate::collections::hash_new(vec![(key, cause.clone())]);
+            crate::collections::hash_mark_kwargs(&options);
+            let args = [args, &[RubyValue::Hash(options)]].concat();
+            return crate::dispatch::send_value(recv, verb, &args, None);
         }
-        crate::builtins::exception::attach_backtrace(&exc);
-        set_pending(Signal::Raise(exc));
-        STATUS_SIGNAL
-    })
+        Err(crate::builtins::kernel::raise_with_explicit_cause(
+            args,
+            cause.clone(),
+        )?)
+    };
+    super::dispatch::status_out(raise, out)
 }
 
 /// THE runtime raise channel: raise class `cid` with `msg` -- builds the

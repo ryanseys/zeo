@@ -117,7 +117,7 @@ pub use relations::{
 use send_obj::{method_missing_or_raise, send_in_reason};
 pub use send_obj::{send, send_in};
 use send_value::class_defines_user_hook;
-pub(crate) use send_value::missing_or_raise;
+pub(crate) use send_value::{missing_or_raise, overrides_kernel};
 pub use send_value::{
     refined_method, refined_responds_to, refined_send_dynamic, refined_send_in, refinement_home,
     send_value, send_value_in, send_value_public_in, send_value_vcall_in,

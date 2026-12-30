@@ -312,27 +312,44 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
             }
             if_expr(fx, cond, &then_body, &else_body)
         }
-        // `raise` in VALUE position (`a = raise "x"`). Kernel#raise never
-        // returns, so its value is unreachable -- but a program that defines
-        // its OWN `raise` gets an ordinary method, and the expression has to
-        // carry what that method answered. The send below finds whichever of
-        // the two is in scope.
-        HirNode::Raise(args, crate::hir::RaiseCause::Absent) => {
-            let args = args.clone();
+        // Kernel#raise never returns, so its value is unreachable -- but a
+        // class that defines its OWN `raise` gets an ordinary method, and the
+        // expression has to carry what that method answered. The send finds
+        // whichever of the two is in scope.
+        HirNode::Raise(args, cause) => {
+            let (args, cause) = (args.clone(), cause.clone());
             let elems: Vec<ArrayElem> = args.iter().map(|&a| ArrayElem::Single(a)).collect();
-            // The statement path stamps the line before it lowers; a `raise`
-            // that ends a body reaches this arm instead and its backtrace
-            // frame would otherwise name the line above it.
+            // A `raise` that ends a body comes here without the statement
+            // path having stamped its line.
             super::stmt::stamp_line(fx, id);
-            super::call::implicit_send(fx, id, "raise", &elems)
+            let crate::hir::RaiseCause::Explicit(cause) = cause else {
+                return super::call::implicit_send(fx, id, "raise", &elems);
+            };
+            // `raise ..., cause: c` skips the automatic `$!` chaining, and the
+            // runtime builds, causes and stamps the exception in one entry.
+            let argv = super::call::build_argv(fx, id, &elems)?;
+            let cause = lower_expr(fx, cause)?;
+            let cause_ptr = ownership::borrow_ptr(fx, &cause);
+            if cause.owned() {
+                ownership::pool_owned(fx, cause_ptr, cause.tag());
+            }
+            let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
+            let argc = fx.b.ins().iconst(fx.em.ptr, args.len() as i64);
+            let ss = fx.temp_slot();
+            let out = fx.slot_addr(ss, 0);
+            let args = [self_ptr, argv, argc, cause_ptr, out];
+            let status = fx.call_status("zeo_rt_raise_with_explicit_cause", &args);
+            fx.fallible(status);
+            fx.owned_created += 1;
+            Ok(Operand::Slot {
+                ss,
+                owned: true,
+                tag: TagInfo::Unknown,
+            })
         }
         // A diverging expression in value position: the signal leaves the
         // block unreachable; the nil is never read.
-        HirNode::Break(..)
-        | HirNode::Next(..)
-        | HirNode::Redo
-        | HirNode::Raise(..)
-        | HirNode::Return(..) => {
+        HirNode::Break(..) | HirNode::Next(..) | HirNode::Redo | HirNode::Return(..) => {
             super::stmt::lower_stmt(fx, id)?;
             Ok(Operand::Nil)
         }

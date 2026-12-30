@@ -191,7 +191,7 @@ zeo_rt_propagating_leave ([U8]) -> None
 zeo_rt_ractor_new ([Ptr, Ptr, Usize, Ptr, Ptr, Usize, Ptr]) -> Some(I32)
 zeo_rt_raise_error ([U32, Ptr, Ptr]) -> Some(I32)
 zeo_rt_raise_private_constant ([U32, Ptr, Usize, Ptr, Usize]) -> Some(I32)
-zeo_rt_raise_with_explicit_cause ([Ptr, Usize, Ptr]) -> Some(I32)
+zeo_rt_raise_with_explicit_cause ([Ptr, Ptr, Usize, Ptr, Ptr]) -> Some(I32)
 zeo_rt_range_new ([Ptr, Ptr, U8, Ptr]) -> Some(I32)
 zeo_rt_rational_digits ([U8, Ptr, Ptr, Ptr, Ptr, Ptr]) -> None
 zeo_rt_record_const_location ([U32, Ptr, Usize, Ptr, Usize, U32]) -> None
@@ -219,6 +219,7 @@ zeo_rt_scope_const_defined ([Ptr, Ptr, Usize]) -> Some(I8)
 zeo_rt_scope_const_get ([Ptr, Ptr, Usize, Ptr]) -> Some(I32)
 zeo_rt_scope_const_get_or_nil ([Ptr, Ptr, Usize, Ptr]) -> Some(I32)
 zeo_rt_scope_const_set ([Ptr, Ptr, Usize, Ptr, Ptr]) -> Some(I32)
+zeo_rt_self_overrides ([Ptr, U32]) -> Some(I8)
 zeo_rt_send_class_cached ([Ptr, U32, Ptr, U32, Ptr, Usize, Ptr, U32, Ptr]) -> Some(I32)
 zeo_rt_send_super_class_from_args ([U32, U32, U32, Ptr, U8, Ptr, Ptr, Ptr]) -> Some(I32)
 zeo_rt_send_super_dynamic_args ([Ptr, Ptr, U8, Ptr, Ptr, Ptr]) -> Some(I32)

@@ -986,7 +986,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_raise_with_explicit_cause",
-        params: &[Ptr, Usize, Ptr],
+        params: &[Ptr, Ptr, Usize, Ptr, Ptr],
         ret: Some(I32),
     },
     CapiSig {
@@ -1123,6 +1123,11 @@ pub const CAPI: &[CapiSig] = &[
         name: "zeo_rt_scope_const_set",
         params: &[Ptr, Ptr, Usize, Ptr, Ptr],
         ret: Some(I32),
+    },
+    CapiSig {
+        name: "zeo_rt_self_overrides",
+        params: &[Ptr, U32],
+        ret: Some(I8),
     },
     CapiSig {
         name: "zeo_rt_send_class_cached",

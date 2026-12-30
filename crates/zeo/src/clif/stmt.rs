@@ -274,11 +274,12 @@ fn lower_tail_expr(fx: &mut Fx, tail: NodeId) -> CResult<super::operand::Operand
             Ok(ownership::read_local(fx, &name).expect("just assigned"))
         }
         HirNode::While { .. } | HirNode::For { .. } | HirNode::Loop { .. } => loop_value(fx, tail),
+        // `raise` answers when the class has one of its own.
+        HirNode::Raise(..) => super::expr::lower_expr(fx, tail),
         HirNode::Break(..)
         | HirNode::Next(..)
         | HirNode::Redo
         | HirNode::Retry
-        | HirNode::Raise(..)
         | HirNode::Return(..) => {
             // The jump/signal leaves this block unreachable; the nil is
             // never read.
@@ -840,29 +841,8 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
                 None,
             )
         }
-        HirNode::Raise(args, cause) => {
-            // `raise ..., cause: c`: the cause is explicit, so the automatic
-            // `$!` chaining the row does is skipped and the runtime builds,
-            // causes and stamps the exception in one entry.
-            if let crate::hir::RaiseCause::Explicit(node) = cause {
-                let (args, node) = (args.clone(), *node);
-                let elems: Vec<ArrayElem> = args.iter().map(|&a| ArrayElem::Single(a)).collect();
-                let argv = super::call::build_argv(fx, stmt, &elems)?;
-                let cause_op = super::expr::lower_expr(fx, node)?;
-                let cause_ptr = ownership::borrow_ptr(fx, &cause_op);
-                if cause_op.owned() {
-                    ownership::pool_owned(fx, cause_ptr, cause_op.tag());
-                }
-                let argc = fx.b.ins().iconst(fx.em.ptr, args.len() as i64);
-                let status =
-                    fx.call_status("zeo_rt_raise_with_explicit_cause", &[argv, argc, cause_ptr]);
-                fx.fallible(status);
-                return Ok(());
-            }
-            let elems: Vec<ArrayElem> = args.iter().map(|&a| ArrayElem::Single(a)).collect();
-            // `raise` IS `Kernel#raise` -- the builtin row constructs,
-            // stamps, and signals; the Ok arm is unreachable.
-            let op = super::call::implicit_send(fx, stmt, "raise", &elems)?;
+        HirNode::Raise(..) => {
+            let op = super::expr::lower_expr(fx, stmt)?;
             ownership::discard(fx, op);
             Ok(())
         }

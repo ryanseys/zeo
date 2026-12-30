@@ -257,6 +257,7 @@ capi_symbols!(
     objects::zeo_rt_scope_const_get,
     objects::zeo_rt_scope_const_get_or_nil,
     objects::zeo_rt_scope_const_set,
+    dispatch::zeo_rt_self_overrides,
     dispatch::zeo_rt_send_class_cached,
     dispatch::zeo_rt_send_super_class_from_args,
     dispatch::zeo_rt_send_super_dynamic_args,

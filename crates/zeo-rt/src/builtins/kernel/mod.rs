@@ -26,7 +26,7 @@ use io::*;
 pub(crate) use convert::{
     array_impl, complex_impl, float_impl, hash_impl, integer_impl, rational_impl, string_impl,
 };
-pub(crate) use exit::build_raise_exception;
+pub(crate) use exit::{build_raise_exception, raise_with_explicit_cause};
 pub use exit::{kernel_abort, kernel_exit, kernel_exit_bang, system_exit_status};
 pub use io::{
     kernel_format, kernel_p, kernel_pp, kernel_print, kernel_printf, kernel_puts, kernel_warn,
@@ -400,23 +400,25 @@ ruby_module! {
     // subclass's `initialize`), a String implies `RuntimeError`, an
     // exception OBJECT with no message raises as-is, anything else is
     // `TypeError: exception class/object expected`. A third argument is a
-    // CUSTOM backtrace and replaces the stamped one; an explicit `cause:`
-    // doesn't reach this row (kwargs ride as a trailing Hash that 2-arg
-    // shapes would misread; the automatic `$!` chaining below is what
-    // dynamic callers get).
-    module_function def "raise" | "fail"(_recv, exception?, message?, backtrace?) {
-        let args: Vec<RubyValue> = [exception, message]
-            .iter()
-            .take_while(|p| p.is_some())
-            .filter_map(|p| p.cloned())
-            .collect();
-        let exc = build_raise_exception(&args)?;
-        let exc = crate::dispatch::raise_with_cause(exc);
+    // CUSTOM backtrace and replaces the stamped one.
+    module_function def "raise" | "fail"(_recv, *args) {
+        let (args, cause) = crate::builtins::exception::take_cause(args);
+        crate::builtins::check_arity(args.len(), 0, Some(3))?;
+        let exc = match cause {
+            Some(_) if args.is_empty() => {
+                return Err(arg_error!("only cause is given with no arguments"));
+            }
+            Some(cause) => match raise_with_explicit_cause(&args, cause)? {
+                Signal::Raise(exc) => exc,
+                other => return Err(other),
+            },
+            None => crate::dispatch::raise_with_cause(build_raise_exception(&args)?),
+        };
         // The innermost frame's label names the method this raise is IN, and
         // that name has no call on the raise's own line. The verb does.
         crate::builtins::exception::mark_explicitly_raised(&exc, "raise");
         // After the stamp, so the custom lines WIN over the real stack.
-        if let Some(bt) = backtrace {
+        if let Some(bt) = args.get(2) {
             crate::builtins::exception::apply_custom_backtrace(&exc, bt)?;
         }
         Err(Signal::Raise(exc))

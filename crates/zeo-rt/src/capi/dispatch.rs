@@ -402,6 +402,21 @@ pub unsafe extern "C" fn zeo_rt_send_value_kw_in(
     status_out(r, out)
 }
 
+/// Whether a receiverless call of the Kernel method `sym` under `recv`
+/// reaches a method the program wrote.
+///
+/// # Safety
+/// `recv` is a live value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_self_overrides(recv: *const RubyValue, sym: u32) -> u8 {
+    // SAFETY: the caller's contract.
+    let recv = unsafe { &*recv };
+    u8::from(crate::dispatch::overrides_kernel(
+        recv,
+        Symbol::from_u32(sym),
+    ))
+}
+
 /// [`zeo_rt_send_value_explicit_in`] with call-site keywords.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_send_value_explicit_kw_in(

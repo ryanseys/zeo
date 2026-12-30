@@ -1014,12 +1014,6 @@ impl Hir {
             .any(|candidate| self.class_def_paths.contains(&candidate))
     }
 
-    /// Whether an already-lowered `class`/`module` definition binds `name` IN
-    /// the cref being lowered -- the one scope a `class Name` statement
-    /// consults. Ruby's `vm_define_class` asks the cref's own constant table
-    /// and never the enclosing chain: `class Program` inside `module Op`
-    /// reopens `Op::Program` when there is one and otherwise mints it, even
-    /// with a `Sow::Program` in view.
     /// Note the constants `source` names in a `remove_const`, before any of it
     /// is lowered: the class is usually defined above its removal.
     pub(crate) fn note_removed_consts(&mut self, source: &str) {
@@ -1082,6 +1076,12 @@ impl Hir {
         self.cref_path(name) == name
     }
 
+    /// Whether an already-lowered `class`/`module` definition binds `name` IN
+    /// the cref being lowered -- the one scope a `class Name` statement
+    /// consults. Ruby's `vm_define_class` asks the cref's own constant table
+    /// and never the enclosing chain: `class Program` inside `module Op`
+    /// reopens `Op::Program` when there is one and otherwise mints it, even
+    /// with a `Sow::Program` in view.
     pub(crate) fn class_defined_here(&self, name: &str) -> bool {
         self.class_def_paths.contains(&self.cref_path(name))
     }

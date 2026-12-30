@@ -316,7 +316,8 @@ pub(super) fn plain_call(
     if receiver.is_none()
         && name == "binding"
         && args.is_empty()
-        && let Some(op) = binding_value(fx, id)?
+        && !method_class_shadows(fx, &name)
+        && let Some(op) = own_or_builtin(fx, id, &name, |fx| binding_value(fx, id))?
     {
         return Ok(op);
     }
@@ -749,6 +750,50 @@ pub(super) fn self_receiver(fx: &Fx, recv: Option<NodeId>) -> Option<NodeId> {
 /// so a hand-written `Foo.singleton_class.some_private_method` still raises.
 pub(crate) fn bypasses_visibility(fx: &Fx, recv: Option<NodeId>) -> bool {
     recv.is_some_and(|r| fx.an.compiler.hir.is_implicit_self_receiver(r))
+}
+
+/// `builtin`, the emitter's own answer to a receiverless call of `name` with no
+/// arguments, unless the run-time `self` has a method of that name: a subclass
+/// or a module's includer may.
+fn own_or_builtin(
+    fx: &mut Fx,
+    id: NodeId,
+    name: &str,
+    builtin: impl FnOnce(&mut Fx) -> CResult<Option<Operand>>,
+) -> CResult<Option<Operand>> {
+    let compiler = &fx.an.compiler;
+    let Some(self_ptr) = fx.self_ptr.filter(|_| compiler.defines_a_method(name)) else {
+        return builtin(fx);
+    };
+    let ss = fx.temp_slot();
+    let dst = fx.slot_addr(ss, 0);
+    let sym = fx.sym_id(name);
+    let own = fx.call_status("zeo_rt_self_overrides", &[self_ptr, sym]);
+    let (sends, builds, merge) = (
+        fx.b.create_block(),
+        fx.b.create_block(),
+        fx.b.create_block(),
+    );
+    fx.b.ins().brif(own, sends, &[], builds, &[]);
+    fx.b.switch_to_block(builds);
+    let Some(op) = builtin(fx)? else {
+        fx.b.ins().jump(sends, &[]);
+        fx.b.switch_to_block(sends);
+        return Ok(None);
+    };
+    ownership::write_move_into(fx, &op, dst);
+    fx.b.ins().jump(merge, &[]);
+    fx.b.switch_to_block(sends);
+    let op = crate::clif::call::implicit_send(fx, id, name, &[])?;
+    ownership::write_move_into(fx, &op, dst);
+    fx.b.ins().jump(merge, &[]);
+    fx.b.switch_to_block(merge);
+    fx.owned_created += 1;
+    Ok(Some(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Unknown,
+    }))
 }
 
 /// Whether an implicit send of `name` from the current body resolves to a

@@ -698,13 +698,9 @@ pub fn set_explicit_cause(exc_value: &RubyValue, cause: RubyValue) -> Result<(),
     Ok(())
 }
 
-/// The exception `Thread#raise` and `Fiber#raise` hand to another context,
-/// built where `raise` was called -- CRuby's `rb_exception_setup`.
-///
-/// Its cause is settled here too, because the caller's `$!` is what ruby
-/// chains, not the target's. An exception that had a cause already gets the
-/// new one: these two rows replace it where `Kernel#raise` keeps it.
-pub(crate) fn exception_setup(args: &[RubyValue]) -> Result<RubyValue, Signal> {
+/// Parts the `cause:` a `raise` was called with from its other arguments. The
+/// rest of the keywords are one hash, the exception's own.
+pub(crate) fn take_cause(args: &[RubyValue]) -> (Vec<RubyValue>, Option<RubyValue>) {
     let mut args = args.to_vec();
     let mut cause = None;
     if let Some(RubyValue::Hash(h)) = args.last()
@@ -717,6 +713,17 @@ pub(crate) fn exception_setup(args: &[RubyValue]) -> Result<RubyValue, Signal> {
             args.push(RubyValue::Hash(options));
         }
     }
+    (args, cause)
+}
+
+/// The exception `Thread#raise` and `Fiber#raise` hand to another context,
+/// built where `raise` was called -- CRuby's `rb_exception_setup`.
+///
+/// Its cause is settled here too, because the caller's `$!` is what ruby
+/// chains, not the target's. An exception that had a cause already gets the
+/// new one: these two rows replace it where `Kernel#raise` keeps it.
+pub(crate) fn exception_setup(args: &[RubyValue]) -> Result<RubyValue, Signal> {
+    let (args, cause) = take_cause(args);
     crate::builtins::check_arity(args.len(), 0, Some(3))?;
     let exc = match args.as_slice() {
         [] if cause.is_some() => {

@@ -908,6 +908,11 @@ impl Compiler {
             .map(|e| (e.defined_class(self), e.def))
     }
 
+    /// Whether the program defines a method called `name` on any class.
+    pub fn defines_a_method(&self, name: &str) -> bool {
+        self.scopes.iter().any(|scope| scope.name == name)
+    }
+
     /// The terminal source name of a BUILTIN alias visible on `class` --
     /// `Some("raise")` for `raise!` after `alias_method :raise!, :raise`,
     /// on the aliasing class and every subclass (MRO walk, closest wins).
