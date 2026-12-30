@@ -201,14 +201,29 @@ pub(crate) fn class_method_defined_only_later(
     any
 }
 
-/// Whether evaluating `id`'s subtree can ASSIGN the local `name`.
+/// Whether evaluating `id`'s subtree can ASSIGN a local of this scope -- the
+/// one `name` names, or any at all.
 ///
-/// A borrowed receiver stays borrowed across the argument evaluation, and
-/// `a << (a = [9]; 2)` is perfectly good Ruby -- the push lands on the
-/// array the receiver named BEFORE the argument ran. A write from inside a
-/// nested BLOCK is not a case this has to find: a closure that could
-/// reassign the local would have forced cell storage, which no backend
+/// A borrowed receiver or argument stays borrowed while the ones after it
+/// are evaluated, and `a << (a = [9]; 2)` is perfectly good Ruby -- the push
+/// lands on the array the receiver named BEFORE the argument ran. A write
+/// from inside a nested BLOCK is not a case this has to find: a closure that
+/// could reassign the local would have forced cell storage, which no backend
 /// borrows through.
+pub(crate) fn rebinds_local(
+    compiler: &Compiler,
+    id: crate::hir::NodeId,
+    name: Option<&str>,
+) -> bool {
+    let mut names = super::local_storage::Locals::default();
+    super::local_storage::collect_locals(compiler, id, &mut names);
+    match name {
+        Some(name) => names.names().iter().any(|n| n == name),
+        None => !names.names().is_empty(),
+    }
+}
+
+/// Whether evaluating `id`'s subtree can ASSIGN the local `name`.
 pub(crate) fn assigns_local(compiler: &Compiler, id: crate::hir::NodeId, name: &str) -> bool {
     use crate::hir::HirNode;
     let node = &compiler.hir[id];

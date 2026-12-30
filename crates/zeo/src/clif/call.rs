@@ -18,13 +18,15 @@ fn arg_ptrs(
     fx: &mut Fx,
     site: NodeId,
     args: &[ArrayElem],
+    kwargs: &[crate::hir::KwArg],
 ) -> CResult<Vec<cranelift_codegen::ir::Value>> {
     let mut ptrs = Vec::with_capacity(args.len());
-    for arg in args {
+    for (i, arg) in args.iter().enumerate() {
         let ArrayElem::Single(id) = arg else {
             return fx.unsupported(site, "a splat argument");
         };
-        let op = lower_expr(fx, *id)?;
+        let later = super::expr::later_nodes(&args[i + 1..], kwargs, None);
+        let op = super::expr::lower_arg(fx, *id, &later)?;
         let p = ownership::borrow_ptr(fx, &op);
         if op.owned() {
             ownership::pool_owned(fx, p, op.tag());
@@ -115,7 +117,7 @@ pub(crate) fn direct_call_kw(
     block: Option<NodeId>,
 ) -> CResult<Operand> {
     let decl_has_blk = fx.em.methods[name].has_blk;
-    let ptrs = arg_ptrs(fx, site, args)?;
+    let ptrs = arg_ptrs(fx, site, args, kw.map_or(&[], |(rows, _)| rows))?;
     // Keyword VALUES evaluate in written order (they are ordinary
     // argument expressions), and land in the callee's DECLARED order --
     // so they are lowered first and permuted after.
@@ -123,11 +125,12 @@ pub(crate) fn direct_call_kw(
         None => Vec::new(),
         Some((rows, order)) => {
             let mut written = Vec::with_capacity(rows.len());
-            for row in rows {
+            for (i, row) in rows.iter().enumerate() {
                 let crate::hir::KwArg::Pair(_, v) = row else {
                     unreachable!("kw_direct_order rejects a ** splat");
                 };
-                let op = lower_expr(fx, *v)?;
+                let later = super::expr::later_nodes(&[], &rows[i + 1..], None);
+                let op = super::expr::lower_arg(fx, *v, &later)?;
                 let p = ownership::borrow_ptr(fx, &op);
                 if op.owned() {
                     ownership::pool_owned(fx, p, op.tag());
@@ -277,6 +280,16 @@ pub(crate) fn build_argv(
     site: NodeId,
     args: &[ArrayElem],
 ) -> CResult<cranelift_codegen::ir::Value> {
+    build_argv_before(fx, site, args, &[])
+}
+
+/// [`build_argv`] at a site that evaluates `kwargs` after its positionals.
+pub(crate) fn build_argv_before(
+    fx: &mut Fx,
+    site: NodeId,
+    args: &[ArrayElem],
+    kwargs: &[crate::hir::KwArg],
+) -> CResult<cranelift_codegen::ir::Value> {
     let argc = args.len();
     let argv = (argc > 0).then(|| {
         fx.b.create_sized_stack_slot(StackSlotData::new(
@@ -289,7 +302,8 @@ pub(crate) fn build_argv(
         let ArrayElem::Single(id) = arg else {
             return fx.unsupported(site, "a splat argument");
         };
-        let op = lower_expr(fx, *id)?;
+        let later = super::expr::later_nodes(&args[i + 1..], kwargs, None);
+        let op = super::expr::lower_arg(fx, *id, &later)?;
         if op.owned() {
             let tag = op.tag();
             let addr = ownership::addr_of(fx, &op);
@@ -551,7 +565,7 @@ pub(crate) fn kw_send(
         }
         None => fx.self_ptr.expect("self_ptr is set in the prologue"),
     };
-    let argv_ptr = build_argv(fx, site, args)?;
+    let argv_ptr = build_argv_before(fx, site, args, kwargs)?;
     let kw_ptr = build_hash(fx, kwargs)?;
     let sym = fx.sym_id(name);
     let zero_box = fx.box_v();

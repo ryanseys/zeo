@@ -1523,7 +1523,8 @@ fn lower_puts(fx: &mut Fx, stmt: NodeId, args: &[ArrayElem]) -> CResult<()> {
         let ArrayElem::Single(id) = arg else {
             return fx.unsupported(stmt, "a splat argument");
         };
-        let op = lower_expr(fx, *id)?;
+        let later = super::expr::later_nodes(&args[i + 1..], &[], None);
+        let op = super::expr::lower_arg(fx, *id, &later)?;
         if op.owned() {
             let tag = op.tag();
             let addr = ownership::addr_of(fx, &op);
