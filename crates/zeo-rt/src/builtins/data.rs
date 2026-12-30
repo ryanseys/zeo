@@ -8,13 +8,11 @@
 
 use crate::RubyValue;
 use crate::array_new;
-use crate::builtins::arg_error;
 use crate::builtins::rstruct::{
-    StructInstance, bind_members, build_inspect, build_members, deconstruct_keys,
-    define_value_class, frozen_error, meta_of, slots_of, struct_equal, struct_to_h,
+    bind_members, build_inspect, build_members, deconstruct_keys,
+    define_value_class, frozen_error, meta_of, slots_of, struct_construct, struct_eql,
+    struct_equal, struct_hash, struct_to_h,
 };
-use crate::dispatch::send_value;
-use crate::symbol::Symbol;
 use zeo_abi::DATA_CLASS;
 use zeo_macros::ruby_class;
 
@@ -72,37 +70,30 @@ ruby_class! {
     // `d.with(x: 1)` -- a copy with the named members replaced. Changes arrive
     // as a trailing keyword hash (the kwargs convention).
     def "with"(recv, *args, &_block) {
-        let cid = recv.class_id();
-        let meta = meta_of(cid).expect("data instance has meta");
-        let mut slots = slots_of(recv);
-        if let Some(RubyValue::Hash(h)) = args.last() {
-            for (k, v) in h.lock().values() {
-                let RubyValue::Symbol(s) = k else {
-                    return Err(arg_error!("unknown keyword"));
-                };
-                match meta.index_of(*s) {
-                    Some(i) => slots[i] = v.clone(),
-                    None => return Err(arg_error!("unknown keyword: :{}", s.name())),
-                }
-            }
+        let changes = match args {
+            [] => return Ok(recv.clone()),
+            [RubyValue::Hash(h)] if crate::collections::hash_is_kwargs(h) => crate::hash_pairs(h),
+            _ => return Err(crate::builtins::arity_err(args.len(), 0, Some(0))),
+        };
+        // The copy is CONSTRUCTED, from the members with the changes laid over
+        // them, so a subclass's own `initialize` sees every keyword.
+        let RubyValue::Hash(all) = struct_to_h(recv, None)? else {
+            unreachable!("to_h without a block answers a Hash");
+        };
+        for (k, v) in changes {
+            crate::hash_set(&all, k, v);
         }
-        let copy = StructInstance::new_robj(cid, slots);
-        copy.set_frozen();
-        Ok(RubyValue::Object(copy))
+        all.lock().kw_marked = true;
+        struct_construct(recv.class_id(), &[RubyValue::Hash(all)], None)
     }
     def "=="(recv, other) {
-        Ok(RubyValue::Bool(struct_equal(recv, other)))
+        Ok(RubyValue::Bool(struct_equal(recv, other)?))
     }
     def "eql?"(recv, arg) {
-        Ok(RubyValue::Bool(struct_equal(recv, arg)))
+        Ok(RubyValue::Bool(struct_eql(recv, arg)?))
     }
     def "hash"(recv) {
-        // Hash the slots ARRAY (structural), NOT a fresh `to_h` Hash -- a Hash
-        // keys by object identity here, so equal Data would otherwise hash
-        // apart, breaking their use as Hash keys and their `Array#==`/`uniq`.
-        // Matches `struct`'s own value-based `hash` and `struct_equal`.
-        let arr = RubyValue::Array(array_new(slots_of(recv)));
-        send_value(&arr, Symbol::intern("hash"), &[], None)
+        struct_hash(recv)
     }
     def "inspect" | "to_s" (recv) {
         build_inspect(recv)
@@ -113,6 +104,8 @@ ruby_class! {
 mod tests {
     use super::*;
     use crate::Signal;
+    use crate::dispatch::send_value;
+    use crate::symbol::Symbol;
 
     // Each test runs in its own nextest process -- see the crate README for
     // the with_core() bootstrap pattern.
@@ -183,10 +176,15 @@ mod tests {
         install_core();
         let point = point_class();
         let p = call(&point, "new", &[RubyValue::Int(1), RubyValue::Int(2)]).unwrap();
-        let kw = RubyValue::Hash(crate::hash_new(vec![(
-            RubyValue::Symbol(Symbol::intern("y")),
-            RubyValue::Int(3),
-        )]));
+        let keywords = |name: &str, v: i64| {
+            let h = crate::hash_new(vec![(
+                RubyValue::Symbol(Symbol::intern(name)),
+                RubyValue::Int(v),
+            )]);
+            h.lock().kw_marked = true;
+            RubyValue::Hash(h)
+        };
+        let kw = keywords("y", 3);
 
         let q = call(&p, "with", &[kw]).expect("with succeeds");
         assert!(matches!(call(&q, "x", &[]), Ok(RubyValue::Int(1))));
@@ -194,10 +192,7 @@ mod tests {
         // The original is untouched.
         assert!(matches!(call(&p, "y", &[]), Ok(RubyValue::Int(2))));
         // An unknown keyword is refused.
-        let bad = RubyValue::Hash(crate::hash_new(vec![(
-            RubyValue::Symbol(Symbol::intern("z")),
-            RubyValue::Int(9),
-        )]));
+        let bad = keywords("z", 9);
         assert!(call(&p, "with", &[bad]).is_err());
     }
 }

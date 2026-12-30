@@ -10,7 +10,7 @@ use zeo_macros::ruby_class;
 
 /// CRuby's `rb_hash_modify` guard: a frozen Hash raises before any in-place
 /// mutation. Shared by every mutator so a frozen receiver can't slip through.
-fn guard_hash_frozen(recv: &RubyValue) -> Result<(), crate::Signal> {
+pub(crate) fn guard_hash_frozen(recv: &RubyValue) -> Result<(), crate::Signal> {
     if recv_hash!(recv).is_frozen() {
         return Err(crate::dispatch::raise_error_details(
             "FrozenError",

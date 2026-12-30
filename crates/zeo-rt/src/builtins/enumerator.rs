@@ -85,6 +85,9 @@ enum EnumSource {
     Produce {
         initial: Option<RubyValue>,
         block: RProc,
+        /// `size:` -- how many values the caller says there will be, or
+        /// something to `call` for it. Endless when not given.
+        size: RubyValue,
     },
     /// `Enumerator#+` / `Enumerable#chain` -- the sources iterated back to
     /// back. Carried as an ordinary Enumerator; `class_of` reports
@@ -292,20 +295,11 @@ pub(crate) fn enumerator_for_sized(
     )))
 }
 
-/// A Generator-backed Enumerator that yields each precomputed value in
-/// `values`. `chunk_while`/`slice_when`/`chunk` (block form) answer one of
-/// these -- CRuby wraps the runs in a Generator, so `#inspect` shows
-/// `#<Enumerator::Generator:...>` and `.to_a`/`.each` replay the runs.
-pub(crate) fn generator_of(values: Vec<RubyValue>) -> RubyValue {
-    let generator = crate::RProc::new(move |a: &[RubyValue]| {
-        if let Some(RubyValue::Yielder(y)) = a.first() {
-            for v in &values {
-                y.call(std::slice::from_ref(v))?;
-            }
-        }
-        Ok(RubyValue::Nil)
-    });
-    enumerator_over(generator_object(generator), None)
+/// `Enumerator.new { |y| ... }` with the block written in Rust: what `chunk`,
+/// `slice_when` and their siblings answer. CRuby wraps the walk in a Generator
+/// too, so `#inspect` shows `#<Enumerator::Generator:...>`.
+pub(crate) fn generator_by(block: RProc) -> RubyValue {
+    enumerator_over(generator_object(block), None)
 }
 
 /// `Enumerator::Chain` over `sources`, iterated back to back. The public
@@ -424,27 +418,84 @@ pub(crate) fn enumerator_new(
 ) -> Result<RubyValue, Signal> {
     crate::builtins::check_arity(args.len(), 0, Some(1))?;
     let Some(RubyValue::Proc(generator)) = block else {
-        return Err(arg_error!("tried to create Enumerator without a block"));
+        return Err(arg_error!("tried to create Proc object without a block"));
     };
-    let size_hint = match args.first() {
-        None | Some(RubyValue::Nil) => None,
-        // An Integer/Float is the size directly; a Proc/lambda is a size
-        // CALLABLE, invoked lazily by `#size` (never at construction), so it is
-        // stored as-is here.
-        Some(
-            v @ (RubyValue::Int(_)
-            | RubyValue::BigInt(_)
-            | RubyValue::Float(_)
-            | RubyValue::Proc(_)),
-        ) => Some(v.clone()),
-        Some(other) => {
-            return Err(type_error!(
-                "can't convert {} into Integer",
-                crate::builtins::convert_name_of(other)
-            ));
-        }
-    };
+    let size_hint = args.first().map(feasible_size).transpose()?;
     Ok(enumerator_over(generator_object(generator), size_hint))
+}
+
+/// `Enumerator::Product` over `args`; it takes no keyword.
+fn product_of(args: &[RubyValue]) -> Result<RubyValue, Signal> {
+    Ok(RubyValue::Enumerator(Arc::new(EnumeratorData::new(
+        EnumSource::Product {
+            sources: product_sources(args)?,
+        },
+        None,
+    ))))
+}
+
+fn product_sources(args: &[RubyValue]) -> Result<Vec<RubyValue>, Signal> {
+    if let Some(RubyValue::Hash(h)) = args.last()
+        && crate::collections::hash_is_kwargs(h)
+        && !h.lock().is_empty()
+    {
+        let keys: Vec<String> = h.lock().values().map(|(k, _)| k.inspect_string()).collect();
+        let s = if keys.len() == 1 { "" } else { "s" };
+        return Err(arg_error!("unknown keyword{s}: {}", keys.join(", ")));
+    }
+    Ok(args.to_vec())
+}
+
+/// CRuby's `convert_to_feasible_size_value`: nil, an infinity and anything
+/// with a `call` (asked lazily by `#size`) stand; the rest must be an Integer.
+fn feasible_size(size: &RubyValue) -> Result<RubyValue, Signal> {
+    match size {
+        RubyValue::Nil | RubyValue::Int(_) | RubyValue::Proc(_) => Ok(size.clone()),
+        RubyValue::Float(f) if *f == f64::INFINITY => Ok(size.clone()),
+        other if crate::dispatch::responds_to_value(other, Symbol::intern("call"), false) => {
+            Ok(size.clone())
+        }
+        other => crate::builtins::convert::to_int(other),
+    }
+}
+
+/// What a stored size answers: its `call` result if it has one, else itself.
+fn asked_size(size: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, Signal> {
+    match size {
+        RubyValue::Nil | RubyValue::Int(_) | RubyValue::BigInt(_) | RubyValue::Float(_) => {
+            Ok(size.clone())
+        }
+        callable => send_value(callable, Symbol::intern("call"), args, None),
+    }
+}
+
+/// Forgets where external iteration had got to, disposing of its fiber.
+pub(crate) fn end_iteration(e: &REnumerator) {
+    let mut st = e.state.lock();
+    if let Some(id) = st.fiber.take() {
+        // Disposed through the Terminate protocol, never by DROPPING the
+        // coroutine: corosensei's drop force-UNWINDS the suspended stack,
+        // and a compiled frame cannot support native unwinding (the abort
+        // reads "failed to initiate panic"). A fiber pinned to ANOTHER
+        // thread can't be removed from here; it is disposed when that
+        // thread's table drops (documented leak-until-thread-exit).
+        if st.owner == Some(std::thread::current().id())
+            && let Some(coro) = ENUM_FIBERS.with(|f| f.borrow_mut().remove(&id))
+        {
+            drop(st);
+            crate::fiber::terminate_coro(coro);
+            st = e.state.lock();
+        }
+    }
+    st.owner = None;
+    st.lookahead = None;
+    st.done = None;
+    st.saved_ec = crate::ec::Ec::default();
+}
+
+/// An Array or other element source of a `Product` or `Chain` on `rewind`.
+fn rewind_source(source: &RubyValue) -> Result<(), Signal> {
+    crate::dispatch::check_send(source, Symbol::intern("rewind"), &[]).map(|_| ())
 }
 
 fn recv_enum(recv: &RubyValue) -> &REnumerator {
@@ -509,6 +560,7 @@ fn internal_each(source: &EnumSource, block: RubyValue) -> Result<RubyValue, Sig
         EnumSource::Produce {
             initial,
             block: generator,
+            ..
         } => {
             let each_block = block.as_proc_unchecked();
             let produce = || -> Result<RubyValue, Signal> {
@@ -530,9 +582,7 @@ fn internal_each(source: &EnumSource, block: RubyValue) -> Result<RubyValue, Sig
             Ok(RubyValue::Nil)
         }
         EnumSource::Product { sources } => {
-            let lists = product_lists(sources)?;
-            let each_block = block.as_proc_unchecked();
-            product_walk(&lists, &mut Vec::with_capacity(lists.len()), &each_block)?;
+            product_walk(sources, &[], &block)?;
             Ok(RubyValue::Nil)
         }
         EnumSource::ArithSeq { .. } => {
@@ -570,37 +620,30 @@ fn arith_walk(
     crate::builtins::numeric::step_walk(begin, end, step, *exclude_end, f)
 }
 
-/// Materialize each product source once (CRuby snapshots them up front, then
-/// replays the inner ones for every outer element).
-fn product_lists(sources: &[RubyValue]) -> Result<Vec<Vec<RubyValue>>, Signal> {
-    sources
-        .iter()
-        .map(
-            |s| match send_value(s, Symbol::intern("to_a"), &[], None)? {
-                RubyValue::Array(a) => Ok(a.lock().to_vec()),
-                _ => Ok(Vec::new()),
-            },
-        )
-        .collect()
-}
-
-/// Yield one Array per combination, rightmost source varying fastest.
+/// Yield one Array per combination, rightmost source varying fastest. Each
+/// source is walked where it stands, through its own `each_entry`, so an
+/// endless one -- or a consumer that stops early -- is fine.
 fn product_walk(
-    lists: &[Vec<RubyValue>],
-    prefix: &mut Vec<RubyValue>,
-    block: &RProc,
-) -> Result<(), Signal> {
-    let Some((head, rest)) = lists.split_first() else {
-        return block
-            .call(&[RubyValue::Array(array_new(prefix.clone()))])
-            .map(|_| ());
+    sources: &[RubyValue],
+    prefix: &[RubyValue],
+    block: &RubyValue,
+) -> Result<RubyValue, Signal> {
+    let Some((head, rest)) = sources.split_first() else {
+        let row = RubyValue::Array(array_new(prefix.to_vec()));
+        return block.as_proc_unchecked().call(&[row]);
     };
-    for v in head {
-        prefix.push(v.clone());
-        product_walk(rest, prefix, block)?;
-        prefix.pop();
-    }
-    Ok(())
+    let (rest, prefix, block) = (rest.to_vec(), prefix.to_vec(), block.clone());
+    let step = RProc::new(move |yielded: &[RubyValue]| {
+        let mut row = prefix.clone();
+        row.push(pack(yielded));
+        product_walk(&rest, &row, &block)
+    });
+    send_value(
+        head,
+        Symbol::intern("each_entry"),
+        &[],
+        Some(RubyValue::Proc(step)),
+    )
 }
 
 /// Lazily creates the iteration fiber (CRuby's `next_init`) and returns
@@ -844,6 +887,27 @@ pub(crate) fn enum_to_s(e: &REnumerator) -> String {
 }
 
 pub(crate) fn enum_inspect(e: &EnumeratorData) -> String {
+    thread_local! {
+        /// The enumerators being rendered, outermost first: one whose
+        /// receiver leads back to it prints `...` there.
+        static OPEN: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let id = std::ptr::from_ref(e) as usize;
+    if OPEN.with_borrow(|open| open.contains(&id)) {
+        let class = match &e.source() {
+            EnumSource::Chain { .. } => "Enumerator::Chain",
+            EnumSource::Product { .. } => "Enumerator::Product",
+            _ => "Enumerator",
+        };
+        return format!("#<{class}: ...>");
+    }
+    OPEN.with_borrow_mut(|open| open.push(id));
+    let rendered = render_enum(e);
+    OPEN.with_borrow_mut(|open| open.pop());
+    rendered
+}
+
+fn render_enum(e: &EnumeratorData) -> String {
     match &e.source() {
         // The one row an uninitialized enumerator answers, and it names the
         // state rather than an address. `Enumerator::Lazy` has its own
@@ -946,94 +1010,153 @@ fn render_kwargs(h: &crate::RHash) -> Option<String> {
 }
 
 /// Lazy size (never iterates, CRuby's rule): the generator's stored hint,
-/// or a size derived from the captured method. The same-size set covers
-/// the methods whose enumerator has exactly the receiver's element count;
-/// nil for everything else (a few shapes CRuby computes -- e.g.
-/// `each_slice` over an infinite range -- return nil here, documented).
-fn enum_size(e: &EnumeratorData) -> RubyValue {
+/// or a size derived from the captured method, as the `size_fn` each
+/// `RETURN_SIZED_ENUMERATOR` names; nil where ruby passes none.
+fn enum_size(e: &EnumeratorData) -> Result<RubyValue, Signal> {
     let core = e.core();
     // `Enumerator.new(size) { }`'s stored hint wins over anything derived
     // from the source. A size CALLABLE is invoked lazily here, which is when
-    // CRuby calls it too.
+    // CRuby calls it too, with the captured arguments: `to_enum(:pairs, n)
+    // { n }` can read them back.
     if let Some(hint) = &core.size_hint {
-        return match hint {
-            // The captured arguments are forwarded to a size callable, so
-            // `to_enum(:pairs, n) { n }` can read them back -- CRuby passes
-            // `e->args` through the same `call` probe.
-            RubyValue::Proc(p) => {
-                let args = match &core.source {
-                    EnumSource::Method { args, .. } => args.as_slice(),
-                    _ => &[],
-                };
-                p.call(args).unwrap_or(RubyValue::Nil)
-            }
-            v => v.clone(),
+        let args = match &core.source {
+            EnumSource::Method { args, .. } => args.as_slice(),
+            _ => &[],
         };
+        return asked_size(hint, args);
     }
     match &core.source {
-        // `#size` is one of the rows ruby refuses on a blank, but this helper
-        // answers a VALUE rather than a Result. The `size` row guards ahead of
-        // it; `nil` here keeps every other caller total.
-        EnumSource::Uninitialized | EnumSource::Generator { .. } => RubyValue::Nil,
-        // A produced sequence is endless -> Float::INFINITY (CRuby's rule).
-        EnumSource::Produce { .. } => RubyValue::Float(f64::INFINITY),
+        // `#size` is one of the rows ruby refuses on a blank. The `size` row
+        // guards ahead of it; `nil` here keeps every other caller total.
+        EnumSource::Uninitialized | EnumSource::Generator { .. } => Ok(RubyValue::Nil),
+        EnumSource::Produce { size, .. } => asked_size(size, &[]),
         EnumSource::Method {
             recv,
             meth,
             args,
             sized,
-        } => match meth.as_str() {
-            // A `to_enum`/`enum_for` enumerator supplies no size function, so
-            // it has no size at all unless a block was given for one.
-            _ if !*sized => RubyValue::Nil,
-            "each" | "each_entry" | "map" | "collect" | "select" | "filter" | "find_all"
-            | "reject" | "sort_by" | "min_by" | "max_by" | "group_by" | "partition"
-            | "flat_map" | "collect_concat" | "each_with_index" | "each_with_object"
-            | "with_index" | "with_object" | "each_char" | "each_key" | "each_value"
-            | "each_pair" | "each_index" | "map!" | "select!" | "reject!" | "delete_if"
-            | "keep_if" | "transform_keys" | "transform_values" => receiver_size(recv),
-            "times" => recv.clone(),
-            // `then`/`yield_self` yields the receiver exactly once.
-            "then" | "yield_self" => RubyValue::Int(1),
-            // `cycle` repeats the receiver forever, or `n` times: `n * size`,
-            // and 0 for an empty receiver or a non-positive count.
-            "cycle" => {
-                let RubyValue::Int(size) = receiver_size(recv) else {
-                    return RubyValue::Nil;
-                };
-                match args.first() {
-                    None | Some(RubyValue::Nil) if size == 0 => RubyValue::Int(0),
-                    None | Some(RubyValue::Nil) => RubyValue::Float(f64::INFINITY),
-                    Some(RubyValue::Int(n)) => RubyValue::Int((n * size).max(0)),
-                    Some(_) => RubyValue::Nil,
-                }
-            }
-            "upto" | "downto" => int_span(recv, args.first(), meth == "upto"),
-            "each_slice" | "each_cons" => {
-                let (RubyValue::Int(size), Some(RubyValue::Int(n))) =
-                    (receiver_size(recv), args.first())
-                else {
-                    return RubyValue::Nil;
-                };
-                if *n <= 0 {
-                    return RubyValue::Nil;
-                }
-                if meth == "each_slice" {
-                    RubyValue::Int((size + n - 1) / n)
-                } else {
-                    RubyValue::Int((size - n + 1).max(0))
-                }
-            }
-            _ => RubyValue::Nil,
-        },
+        } => method_size(recv, meth, args, *sized),
         // A chain is as long as its parts summed; a product is their lengths
         // multiplied. Either is nil if any part's size is unknown, and
-        // infinite if any part is (CRuby's rule).
-        EnumSource::Chain { sources } => fold_sizes(sources, 0, |acc, n| acc + n),
-        EnumSource::Product { sources } => fold_sizes(sources, 1, |acc, n| acc * n),
+        // infinite if any part is (CRuby's rule) -- except that one empty axis
+        // empties a product whatever the others are.
+        EnumSource::Chain { sources } => {
+            let mut total = RubyValue::Int(0);
+            for s in sources {
+                match receiver_size(s)? {
+                    n if is_integer(&n) => {
+                        total = send_value(&total, crate::symbol::wk::plus(), &[n], None)?;
+                    }
+                    RubyValue::Float(x) if x.is_infinite() => return Ok(RubyValue::Float(x)),
+                    _ => return Ok(RubyValue::Nil),
+                }
+            }
+            Ok(total)
+        }
+        EnumSource::Product { sources } => {
+            let mut sizes = Vec::with_capacity(sources.len());
+            for s in sources {
+                match receiver_size(s)? {
+                    RubyValue::Int(0) => return Ok(RubyValue::Int(0)),
+                    n => sizes.push(n),
+                }
+            }
+            let mut total = RubyValue::Int(1);
+            for n in sizes {
+                match n {
+                    n if is_integer(&n) => {
+                        total = send_value(&total, Symbol::intern("*"), &[n], None)?;
+                    }
+                    RubyValue::Float(x) if x.is_infinite() => return Ok(RubyValue::Float(x)),
+                    _ => return Ok(RubyValue::Nil),
+                }
+            }
+            Ok(total)
+        }
         // Computed from the quadruple, never walked -- which is the only way
         // an endless sequence can answer at all.
-        EnumSource::ArithSeq { .. } => arith_size(&core.source).unwrap_or(RubyValue::Nil),
+        EnumSource::ArithSeq { .. } => arith_size(&core.source),
+    }
+}
+
+fn is_integer(v: &RubyValue) -> bool {
+    matches!(v, RubyValue::Int(_) | RubyValue::BigInt(_))
+}
+
+/// The size of a method's own blockless enumerator.
+fn method_size(
+    recv: &RubyValue,
+    meth: &str,
+    args: &[RubyValue],
+    sized: bool,
+) -> Result<RubyValue, Signal> {
+    // A `to_enum`/`enum_for` enumerator supplies no size function, so it has
+    // no size at all unless a block was given for one.
+    if !sized {
+        return Ok(RubyValue::Nil);
+    }
+    let int_arg = || match args.first() {
+        Some(v) => crate::builtins::convert::to_index(v),
+        None => Ok(0),
+    };
+    match meth {
+        "reverse_each" if matches!(recv, RubyValue::Range(_)) => {
+            crate::builtins::range::reverse_size(recv)
+        }
+        "each" | "each_entry" | "map" | "collect" | "select" | "filter" | "find_all"
+        | "filter_map" | "reject" | "sort_by" | "min_by" | "max_by" | "minmax_by" | "group_by"
+        | "partition" | "flat_map" | "collect_concat" | "each_with_index" | "each_with_object"
+        | "with_index" | "with_object" | "reverse_each" | "chunk" | "each_char" | "each_key"
+        | "each_value" | "each_pair" | "each_index" | "map!" | "collect!" | "select!"
+        | "filter!" | "reject!" | "keep_if" | "delete_if" | "sort_by!" | "transform_keys"
+        | "transform_values" | "transform_keys!" | "transform_values!" | "classify" | "divide" => {
+            receiver_size(recv)
+        }
+        "times" => Ok(recv.clone()),
+        // `then`/`yield_self` yields the receiver exactly once.
+        "then" | "yield_self" => Ok(RubyValue::Int(1)),
+        // `cycle` repeats the receiver forever, or `n` times: `n * size`,
+        // and 0 for an empty receiver or a non-positive count.
+        "cycle" => {
+            let size = receiver_size(recv)?;
+            if matches!(size, RubyValue::Nil | RubyValue::Int(0)) {
+                return Ok(size);
+            }
+            if matches!(args.first(), None | Some(RubyValue::Nil)) {
+                return Ok(RubyValue::Float(f64::INFINITY));
+            }
+            let n = RubyValue::Int(int_arg()?.max(0));
+            send_value(&size, Symbol::intern("*"), &[n], None)
+        }
+        "upto" | "downto" => {
+            let by = RubyValue::Int(if meth == "upto" { 1 } else { -1 });
+            crate::builtins::numeric::step_size(recv, args.first(), &by, false)
+        }
+        "step" => crate::builtins::numeric::numeric_step_size(recv, args),
+        "each_slice" | "each_cons" => {
+            let size = receiver_size(recv)?;
+            let n = int_arg()?;
+            Ok(match size {
+                RubyValue::Int(size) if n > 0 && meth == "each_slice" => {
+                    RubyValue::Int(size / n + i64::from(size % n != 0))
+                }
+                RubyValue::Int(size) if n > 0 => RubyValue::Int((size - n + 1).max(0)),
+                RubyValue::Float(x) if x.is_infinite() => size,
+                _ => RubyValue::Nil,
+            })
+        }
+        "combination" | "permutation" | "repeated_combination" | "repeated_permutation" => {
+            let RubyValue::Array(a) = recv else {
+                return Ok(RubyValue::Nil);
+            };
+            let n = crate::array_len(a);
+            let k = match args.first() {
+                None | Some(RubyValue::Nil) => n,
+                Some(_) => int_arg()?,
+            };
+            Ok(crate::builtins::array::tuple_count(meth, n, k))
+        }
+        _ => Ok(RubyValue::Nil),
     }
 }
 
@@ -1057,51 +1180,14 @@ fn arith_size(source: &EnumSource) -> Result<RubyValue, Signal> {
     crate::builtins::numeric::step_size(begin, end, step, *exclude_end)
 }
 
-/// Fold the sources' sizes with `f`, propagating nil (unknown) and
-/// Float::INFINITY (endless) rather than folding them numerically.
-fn fold_sizes(sources: &[RubyValue], identity: i64, f: impl Fn(i64, i64) -> i64) -> RubyValue {
-    let mut acc = identity;
-    for src in sources {
-        match receiver_size(src) {
-            RubyValue::Int(n) => acc = f(acc, n),
-            RubyValue::Float(x) if x.is_infinite() => return RubyValue::Float(x),
-            _ => return RubyValue::Nil,
-        }
+/// What the receiver says its own size is: CRuby's `enum_size`, which asks
+/// anything that answers `size` and takes silence for "unknown".
+fn receiver_size(recv: &RubyValue) -> Result<RubyValue, Signal> {
+    if let RubyValue::Enumerator(inner) = recv {
+        return enum_size(inner);
     }
-    RubyValue::Int(acc)
-}
-
-fn receiver_size(recv: &RubyValue) -> RubyValue {
-    match recv {
-        RubyValue::Array(_) | RubyValue::Hash(_) | RubyValue::Str(_) | RubyValue::Range(..) => {
-            send_value(recv, Symbol::intern("size"), &[], None).unwrap_or(RubyValue::Nil)
-        }
-        RubyValue::Enumerator(inner) => enum_size(inner),
-        RubyValue::Object(o) if crate::builtins::env::is_env_obj(o) => {
-            RubyValue::Int(crate::builtins::env::size())
-        }
-        _ => RubyValue::Nil,
-    }
-}
-
-/// `n.upto(m)` / `n.downto(m)` element counts, over Integer/Bignum endpoints
-/// (a Float or other endpoint answers nil). Computed as BigInt so a bignum
-/// range (`(2**100).downto(2**100 - 2).size`) answers its true small count.
-fn int_span(recv: &RubyValue, to: Option<&RubyValue>, ascending: bool) -> RubyValue {
-    use num_bigint::BigInt;
-    let big = |v: &RubyValue| -> Option<BigInt> {
-        match v {
-            RubyValue::Int(n) => Some(BigInt::from(*n)),
-            RubyValue::BigInt(b) => Some((**b).clone()),
-            _ => None,
-        }
-    };
-    let (Some(a), Some(b)) = (big(recv), to.and_then(big)) else {
-        return RubyValue::Nil;
-    };
-    let one = BigInt::from(1);
-    let span = if ascending { b - a + one } else { a - b + one };
-    crate::builtins::integer::int_value(span.max(BigInt::from(0)))
+    let size = crate::dispatch::check_send(recv, Symbol::intern("size"), &[])?;
+    Ok(size.unwrap_or(RubyValue::Nil))
 }
 
 /// `with_index(offset)`/`each_with_index`'s driver: re-runs the internal
@@ -1170,12 +1256,17 @@ ruby_class! {
     // `Enumerator.produce([initial]) { |prev| ... }` -- an endless generator
     // (#2483). With `initial`, that value is yielded first; then each block
     // result is yielded, forever (bounded by the consumer, e.g. `take`/`first`).
-    def self."produce"(_recv, arg?, &block) {
+    // `size:` says how many there will be, for `#size` alone.
+    ruby def self."produce" arity -1 (_recv, arg?, size:?, &block) {
         let Some(RubyValue::Proc(generator)) = block else {
-            return Err(arg_error!("tried to create Producer without a block"));
+            return Err(arg_error!("no block given"));
+        };
+        let size = match &size {
+            None => RubyValue::Float(f64::INFINITY),
+            Some(v) => feasible_size(v)?,
         };
         let producer = RubyValue::Enumerator(Arc::new(EnumeratorData::new(
-            EnumSource::Produce { initial: arg.cloned(), block: generator },
+            EnumSource::Produce { initial: arg.cloned(), block: generator, size },
             None,
         )));
         Ok(enumerator_over(producer, None))
@@ -1184,10 +1275,7 @@ ruby_class! {
     // `Enumerator.product(*enums)` -- every combination as an Array, rightmost
     // source varying fastest (#2484). No args yields one empty combination.
     def self."product"(_recv, *args, &block) {
-        let product = RubyValue::Enumerator(Arc::new(EnumeratorData::new(
-            EnumSource::Product { sources: args.to_vec() },
-            None,
-        )));
+        let product = product_of(args)?;
         // With a block, ruby RUNS it over each tuple and answers nil; the
         // enumerator is only what a blockless call gets.
         let Some(RubyValue::Proc(p)) = block else {
@@ -1210,30 +1298,40 @@ ruby_class! {
         // has captured args to extend; every other source raises the same
         // way CRuby's underlying call would on surplus arguments.
         if !args.is_empty() {
-            let src = match e.source() {
+            let (recv, meth, mut all) = match e.source() {
                 EnumSource::Method {
                     recv,
                     meth,
                     args: captured,
-                    sized,
-                } => {
-                    let mut all = captured;
-                    all.extend(args.iter().cloned());
-                    EnumSource::Method {
-                        recv,
-                        meth,
-                        args: all,
-                        sized,
+                    ..
+                } => (recv, meth, captured),
+                EnumSource::Chain { sources } => {
+                    let Some(block) = block else {
+                        return Ok(enumerator_for_with_size(recv, "each", args, None));
+                    };
+                    for src in &sources {
+                        send_value(src, crate::symbol::wk::each(), args, Some(block.clone()))?;
                     }
+                    return Ok(recv.clone());
                 }
                 _ => {
                     return Err(crate::builtins::arity_err(args.len(), 0, Some(0)));
                 }
             };
+            all.extend(args.iter().cloned());
             return match block {
-                Some(b) => internal_each(&src, b),
-                None => Ok(recv.clone()),
+                Some(b) => send_value(&recv, Symbol::intern(&meth), &all, Some(b)),
+                // The size the original knew is not the new call's.
+                None => Ok(enumerator_for_with_size(&recv, &meth, &all, None)),
             };
+        }
+        // A chain and a product answer themselves; anything else, whatever the
+        // underlying method does.
+        if let (EnumSource::Chain { .. } | EnumSource::Product { .. }, Some(b)) =
+            (&e.source(), &block)
+        {
+            internal_each(&e.source(), b.clone())?;
+            return Ok(recv.clone());
         }
         match block {
             // Re-invoke the captured method with the caller's block; the
@@ -1323,28 +1421,16 @@ ruby_class! {
             return crate::builtins::lazy::lazy_rewind(recv);
         }
         let e = recv_enum(recv);
-        let mut st = e.state.lock();
-        if let Some(id) = st.fiber.take() {
-            // Disposed through the Terminate protocol, never by DROPPING the
-            // coroutine: corosensei's drop force-UNWINDS the suspended stack,
-            // and a compiled frame cannot support native unwinding (the abort
-            // reads "failed to initiate panic"). A fiber pinned to ANOTHER
-            // thread can't be removed from here; it is disposed when that
-            // thread's table drops (documented leak-until-thread-exit).
-            if st.owner == Some(std::thread::current().id())
-                && let Some(coro) = ENUM_FIBERS.with(|f| f.borrow_mut().remove(&id))
-            {
-                drop(st);
-                crate::fiber::terminate_coro(coro);
-                st = e.state.lock();
+        check_reinit_frozen(e)?;
+        match e.source() {
+            EnumSource::Method { recv: source, .. } => rewind_source(&source)?,
+            EnumSource::Chain { sources } => {
+                sources.iter().rev().try_for_each(rewind_source)?;
             }
+            EnumSource::Product { sources } => sources.iter().try_for_each(rewind_source)?,
+            _ => {}
         }
-        st.owner = None;
-        st.lookahead = None;
-        st.done = None;
-        st.saved_ec = crate::ec::Ec::default();
-        // CRuby also calls the source object's own `rewind` hook when it
-        // responds; this row does not.
+        end_iteration(e);
         Ok(recv.clone())
     }
 
@@ -1353,7 +1439,7 @@ ruby_class! {
             return crate::builtins::lazy::lazy_size(recv);
         }
         live_enum(recv)?;
-        Ok(enum_size(recv_enum(recv)))
+        enum_size(recv_enum(recv))
     }
 
     def "inspect"(recv) {
@@ -1376,18 +1462,18 @@ ruby_class! {
 
     def "with_index"(recv, offset?, &block) {
         let e = recv_enum(recv);
+        // Blockless: a wrapping enumerator over SELF -- iterating it
+        // re-dispatches this very row with a block, offset check included.
+        let Some(b) = block else {
+            return Ok(enumerator_for(recv, "with_index", __args));
+        };
         let offset = match offset {
             // An explicit nil offset is accepted as absent (oracle:
             // `with_index(nil)` starts at 0).
             None | Some(RubyValue::Nil) => 0,
             Some(other) => crate::builtins::convert::to_index(other)?,
         };
-        match block {
-            Some(b) => drive_with_index(e, b, offset),
-            // Blockless: a wrapping enumerator over SELF -- iterating it
-            // re-dispatches this very row with a block.
-            None => Ok(enumerator_for(recv, "with_index", __args)),
-        }
+        drive_with_index(e, b, offset)
     }
 
     def "each_with_index"(recv, &block) {
@@ -1494,7 +1580,7 @@ ruby_class! {
     }
 
     class Product = zeo_abi::ENUMERATOR_PRODUCT_CLASS < zeo_abi::ENUMERATOR_CLASS {
-        def "each" arity 0 (recv, *_args, &block) {
+        def "each"(recv, &block) {
             inherited_row!(enumerator, "each", recv, __args, block)
         }
         def "inspect"(recv) { inherited_row!(enumerator, "inspect", recv, __args, None) }
@@ -1503,17 +1589,14 @@ ruby_class! {
         // `Enumerator::Product.new(a, b)` -- its own constructor, for the same
         // reason `Chain` needs one.
         def self."new" allocs cfunc inherits (_recv, *args, &_block) {
-            Ok(RubyValue::Enumerator(Arc::new(EnumeratorData::new(
-                EnumSource::Product { sources: args.to_vec() },
-                None,
-            ))))
+            product_of(args)
         }
         // Re-init: the receiver becomes the product of the given axes.
         private def "initialize" cfunc (recv, *args) {
             let e = recv_enum(recv);
             check_reinit_frozen(e)?;
             replace_core(e, EnumCore {
-                source: EnumSource::Product { sources: args.to_vec() },
+                source: EnumSource::Product { sources: product_sources(args)? },
                 size_hint: None,
             });
             Ok(recv.clone())
