@@ -483,6 +483,11 @@ pub fn overlay_ancestors(id: ClassId) -> Option<&'static [ClassId]> {
         .or_else(|| chain(id))
 }
 
+/// The address an unnamed run-time class is shown with.
+pub fn overlay_class_address(id: ClassId) -> Option<usize> {
+    maps().classes.read().unwrap().get(&id.0).map(|e| e.addr)
+}
+
 /// A runtime class's Ruby-visible name (or the anonymous `#<Class:ID>` form).
 pub fn overlay_class_name(id: ClassId) -> Option<String> {
     // Everything this needs from the entry, taken under one guard which then

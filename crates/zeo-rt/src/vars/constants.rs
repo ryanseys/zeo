@@ -494,11 +494,19 @@ pub fn const_remove(owner_class_id: u32, name: &str) -> Option<RubyValue> {
 /// the top replaces it, there and in everything below.
 pub fn name_bound_class(owner_class_id: u32, name: &str, cid: crate::ClassId) {
     let owner = crate::ClassId(owner_class_id);
+    let singleton = crate::runtime_meta::singleton_owner_value(owner).is_some();
     let path = match crate::dispatch::class_name(owner) {
+        // What is under a singleton class has a temporary name, with the
+        // address of the class and not the object it belongs to.
+        Some(_) if singleton => {
+            let addr = crate::runtime_meta::overlay_class_address(owner).unwrap_or(0);
+            format!("#<Class:0x{addr:016x}>::{name}")
+        }
         Some(owner) if owner_class_id != 0 => format!("{owner}::{name}"),
         _ => name.to_string(),
     };
-    let lasting = owner_class_id == 0 || !crate::runtime_meta::class_name_is_temporary(owner);
+    let lasting =
+        owner_class_id == 0 || !(singleton || crate::runtime_meta::class_name_is_temporary(owner));
     let renamed = if lasting {
         crate::runtime_meta::name_runtime_class_if_anonymous(cid, &path)
     } else {
