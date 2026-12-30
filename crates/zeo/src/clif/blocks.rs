@@ -762,6 +762,7 @@ fn define_block_fn(
         super::frames::emit_frame_enter(
             &mut bfx,
             &[file_ptr, file_len, label_ptr, label_len, line_v, line_v],
+            None,
         );
     } else {
         bfx.check_ints();
@@ -1018,7 +1019,7 @@ fn define_block_fn(
     if is_lambda {
         // `return` inside a lambda terminates the LAMBDA call (a closure
         // boundary, like a method).
-        bfx.ret = Some((out, ret_ok));
+        bfx.ret = Some((super::operand::Dest::Mem(out), ret_ok));
     }
     super::stmt::lower_value_body_into(&mut bfx, &body, out)?;
     bfx.b.ins().jump(ret_ok, &[]);
@@ -1032,7 +1033,7 @@ fn define_block_fn(
                     let addr = bfx.slot_addr(ss, 0);
                     bfx.call("zeo_rt_release", &[addr]);
                 }
-                Local::Cell { owned: false, .. } => {}
+                Local::Cell { owned: false, .. } | Local::Borrowed(_) | Local::Int(_) => {}
                 Local::Cell { ss, owned: true } => {
                     let ptr = bfx.cell_ptr(ss);
                     bfx.call("zeo_rt_cell_release", &[ptr]);

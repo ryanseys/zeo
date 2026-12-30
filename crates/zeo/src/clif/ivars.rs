@@ -3,9 +3,12 @@
 
 use super::ctx::Fx;
 use super::ownership;
+use crate::compiler::ClassId;
 use crate::diagnostics::clif::CResult;
 use crate::hir::NodeId;
-use cranelift_codegen::ir::InstBuilder;
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
+use zeo_abi::abi as a;
 
 /// The receiver for a NAME-KEYED ivar access: `self`, or the `main`
 /// object at the toplevel.
@@ -39,9 +42,20 @@ pub(crate) fn ivar_read_op(fx: &mut Fx, name: &str) -> CResult<super::operand::O
     let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
-    {
+    let ask = |fx: &mut Fx| {
         let slot_v = fx.b.ins().iconst(fx.em.ptr, slot as i64);
         fx.call("zeo_rt_ivar_get_slot", &[self_ptr, slot_v, out]);
+    };
+    match inline_self(fx, self_ptr) {
+        None => ask(fx),
+        Some(at) => {
+            let cont = fx.b.create_block();
+            read_slot(fx, &at, slot, out, cont);
+            fx.b.switch_to_block(at.miss);
+            ask(fx);
+            fx.b.ins().jump(cont, &[]);
+            fx.b.switch_to_block(cont);
+        }
     }
     fx.owned_created += 1;
     Ok(Operand::Slot {
@@ -93,15 +107,167 @@ pub(crate) fn ivar_write_op(fx: &mut Fx, name: &str, op: super::operand::Operand
         return Ok(());
     }
     let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
-    {
-        let slot = slot.expect("the slotless case took the name-keyed path");
-        let ptr = ownership::move_ptr(fx, &op);
+    let slot = slot.expect("the slotless case took the name-keyed path");
+    let ptr = ownership::move_ptr(fx, &op);
+    let ask = |fx: &mut Fx| {
         let slot_v = fx.b.ins().iconst(fx.em.ptr, slot as i64);
         let status = fx.call_status("zeo_rt_ivar_set_slot", &[self_ptr, slot_v, ptr]);
         fx.fallible(status);
-    }
+    };
+    let at = match op.tag().heap() {
+        Some(true) => None,
+        _ => inline_self(fx, self_ptr),
+    };
+    let Some(at) = at else {
+        ask(fx);
+        return Ok(());
+    };
+    let cont = fx.b.create_block();
+    write_slot(fx, &at, slot, ptr, op.tag(), cont);
+    fx.b.switch_to_block(at.miss);
+    ask(fx);
+    fx.b.ins().jump(cont, &[]);
+    fx.b.switch_to_block(cont);
     Ok(())
 }
+
+/// [`inline_object`] for this body's own `self`.
+fn inline_self(fx: &mut Fx, self_ptr: ir::Value) -> Option<SlotAt> {
+    let class = fx.method_class?;
+    inline_object(fx, self_ptr, class)
+}
+
+/// Where a compiled ivar slot lives, once [`inline_object`]'s test passed.
+pub(super) struct SlotAt {
+    /// The value's payload word, which the `OBJ_*` offsets count from.
+    pub obj: ir::Value,
+    /// The first slot's own offset from it.
+    slots: usize,
+    /// Reached when the test failed, with nothing done yet: the runtime call
+    /// goes here.
+    pub miss: ir::Block,
+}
+
+impl SlotAt {
+    fn value(&self, slot: usize) -> usize {
+        self.slots + slot * a::VALUE_SIZE
+    }
+}
+
+/// Test that the Object at `ptr` keeps its ivars inline, laid out as an
+/// instance of `class`, with no lock in front of them; continue where it
+/// does. `None` when no test could say yes: a class too wide for inline
+/// slots, or a body that never fetched the thread header.
+///
+/// The one compare is against the shape an instance of THIS class has. A
+/// subclass with more ivars is laid out at another size, so its instances
+/// miss and take the call -- slower, never wrong, since the slots a parent
+/// declared are at the same index in every subclass.
+pub(super) fn inline_object(fx: &mut Fx, ptr: ir::Value, class: ClassId) -> Option<SlotAt> {
+    let hot = fx.frame_hot?;
+    let class = fx.an.compiler.class(class);
+    let rung = a::ivar_rung(class.hidden_ivars.len() + class.ivars.len())?;
+    let fl = MemFlagsData::trusted();
+    let shape = fx
+        .b
+        .ins()
+        .load(fx.em.ptr, fl, ptr, 2 * a::PAYLOAD_OFFSET as i32);
+    let want = fx.b.ins().load(
+        fx.em.ptr,
+        fl,
+        hot,
+        (a::FRAMEHOT_IVAR_SHAPES + rung * size_of::<u64>()) as i32,
+    );
+    let same = fx.b.ins().icmp(IntCC::Equal, shape, want);
+    let hit = fx.b.create_block();
+    let miss = fx.b.create_block();
+    fx.b.set_cold_block(miss);
+    fx.b.ins().brif(same, hit, &[], miss, &[]);
+    fx.b.switch_to_block(hit);
+    let obj = fx
+        .b
+        .ins()
+        .load(fx.em.ptr, fl, ptr, a::PAYLOAD_OFFSET as i32);
+    Some(SlotAt {
+        obj,
+        slots: a::obj_ivar_slots(rung),
+        miss,
+    })
+}
+
+/// Slot `slot` of the object at `at`, copied out to `out` with a count of
+/// its own, then on to `cont`.
+pub(super) fn read_slot(fx: &mut Fx, at: &SlotAt, slot: usize, out: ir::Value, cont: ir::Block) {
+    let addr = fx.b.ins().iadd_imm_u(at.obj, at.value(slot) as i64);
+    ownership::store_bits(
+        fx,
+        &super::operand::Operand::Ptr {
+            addr,
+            owned: false,
+            tag: super::operand::TagInfo::Unknown,
+        },
+        out,
+    );
+    ownership::retain_if_heap(fx, out);
+    fx.b.ins().jump(cont, &[]);
+}
+
+/// Store the value at `src` into slot `slot` of the object at `at` and go on
+/// to `cont`, or leave for `at.miss` with nothing done.
+///
+/// Only an uncounted value over an uncounted value is stored here: any other
+/// write has a count to take or give up, which is a call either way. The slot
+/// has to have been assigned before, since the first assignment stamps its
+/// order, and the object must not be frozen.
+pub(super) fn write_slot(
+    fx: &mut Fx,
+    at: &SlotAt,
+    slot: usize,
+    src: ir::Value,
+    tag: super::operand::TagInfo,
+    cont: ir::Block,
+) {
+    let fl = MemFlagsData::trusted();
+    let byte = |fx: &mut Fx, base, off: usize| {
+        let v = fx.b.ins().load(types::I8, fl, base, off as i32);
+        fx.b.ins().uextend(types::I32, v)
+    };
+    let and_then = |fx: &mut Fx, ok| {
+        let next = fx.b.create_block();
+        fx.b.ins().brif(ok, next, &[], at.miss, &[]);
+        fx.b.switch_to_block(next);
+    };
+    let stamp = byte(fx, at.obj, a::OBJ_IVAR_STAMPS + slot);
+    and_then(fx, stamp);
+    let frozen = byte(fx, at.obj, a::OBJ_FROZEN);
+    let thawed = fx.b.ins().icmp_imm_u(IntCC::Equal, frozen, 0);
+    and_then(fx, thawed);
+    // One compare for both tags: a heap tag is the only kind with a bit at
+    // or above `FIRST_HEAP_TAG`, a power of two.
+    let mut tags = byte(fx, at.obj, at.value(slot) + a::TAG_OFFSET);
+    if tag.heap().is_none() {
+        let new = byte(fx, src, a::TAG_OFFSET);
+        tags = fx.b.ins().bor(tags, new);
+    }
+    let plain = fx
+        .b
+        .ins()
+        .icmp_imm_u(IntCC::UnsignedLessThan, tags, i64::from(a::FIRST_HEAP_TAG));
+    and_then(fx, plain);
+    let dst = fx.b.ins().iadd_imm_u(at.obj, at.value(slot) as i64);
+    ownership::store_bits(
+        fx,
+        &super::operand::Operand::Ptr {
+            addr: src,
+            owned: false,
+            tag,
+        },
+        dst,
+    );
+    fx.b.ins().jump(cont, &[]);
+}
+
+const _: () = assert!(a::FIRST_HEAP_TAG.is_power_of_two());
 
 /// `@name = value`: evaluate then write (see [`ivar_write_op`]).
 pub(super) fn lower_ivar_write(fx: &mut Fx, name: &str, value: NodeId) -> CResult<()> {

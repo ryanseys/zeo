@@ -58,7 +58,9 @@ fn len_of(s: &crate::frames::FrameHot) -> usize {
     unsafe { s.pool_top.get().offset_from(base) as usize }
 }
 
-/// Release the values above `mark`, leaving `pool_top` at it.
+/// Release the values above `mark`, leaving `pool_top` at it. A mark is the
+/// distance from the base in 8-byte words (`POOL_MARK_SHIFT`), the form
+/// emitted code computes without a division.
 ///
 /// The trio is RE-READ every iteration: a release can run arbitrary code
 /// (a finalizer) that pools new values and even GROWS the buffer, and the
@@ -71,8 +73,9 @@ fn drain_to(s: &crate::frames::FrameHot, mark: usize) {
             return;
         }
         let top = s.pool_top.get();
-        // SAFETY: `mark <= len`, so `base + mark` stays in the buffer.
-        let floor = unsafe { base.add(mark) };
+        // SAFETY: a mark never exceeds the live range it was taken from, so
+        // `base + mark` words stays in the buffer.
+        let floor = unsafe { base.byte_add(mark << zeo_abi::abi::POOL_MARK_SHIFT) };
         if top <= floor {
             return;
         }
@@ -162,7 +165,11 @@ pub(crate) fn push(v: RubyValue) {
 /// The current watermark -- a loop head captures it for its latch's
 /// reset, and a frame push stamps it into the frame.
 pub(crate) fn mark() -> usize {
-    STACK.try_with(len_of).unwrap_or(0)
+    STACK
+        .try_with(|s| {
+            (len_of(s) * zeo_abi::abi::VALUE_SIZE) >> zeo_abi::abi::POOL_MARK_SHIFT
+        })
+        .unwrap_or(0)
 }
 
 /// Release everything pooled above `mark` (a loop latch, a frame pop, or
