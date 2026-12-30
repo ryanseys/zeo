@@ -748,24 +748,7 @@ fn walk_class_body(
     // inline any decidable-guard `if` wrapping a nested definition (a
     // target-version / feature-probe compat gate) into its taken branch.
     let body = splice_dead_rescues(compiler, body);
-    let body = splice_decidable_ifs(compiler, &body, &child_cref, box_id);
-    // Whatever `if` is LEFT has a condition no compile-time fold can decide, so
-    // both branches survive to run at this site -- and a directive in one has no
-    // expression form of its own. Rewrite the directives INSIDE those, to the
-    // runtime self-sends this body serves. Only inside them: a directive written
-    // straight in the class body is registered at compile time, and rewriting it
-    // here would throw that away.
-    let body: Vec<NodeId> = body
-        .iter()
-        .map(|&stmt| match &compiler.hir[stmt] {
-            HirNode::If { .. } => {
-                crate::lower::defs::transform_conditional_class_body(&mut compiler.hir, &[stmt])
-                    .pop()
-                    .expect("one statement in, one out")
-            }
-            _ => stmt,
-        })
-        .collect();
+    let mut body = splice_decidable_ifs(compiler, &body, &child_cref, box_id);
     // A class-body `extend M` is a compile-time ancestry edit applied at class
     // registration, so it runs before line 1. Ruby runs it where it is written,
     // and the difference is observable the moment the same body ALSO edits the
@@ -784,7 +767,32 @@ fn walk_class_body(
     // Whether the `attr_*` statement being walked gave way to a macro call --
     // its remaining accessors go with it.
     let mut attr_put_back = false;
-    for (pos, &stmt) in body.iter().enumerate() {
+    let mut pos = 0;
+    while pos < body.len() {
+        let mut stmt = body[pos];
+        if matches!(compiler.hir[stmt], HirNode::If { .. }) {
+            // Asked again now that everything above it is registered: a guard
+            // on a constant this body assigns (`JRUBY = false; if JRUBY; class
+            // Pool < A; end; else class Pool < B; end; end`) had no value to
+            // fold when the body was first expanded.
+            let live = splice_decidable_ifs(compiler, &[stmt], &child_cref, box_id);
+            if live != [stmt] {
+                body.splice(pos..=pos, live);
+                continue;
+            }
+            // An `if` that is LEFT has a condition no compile-time fold can
+            // decide, so both branches survive to run at this site -- and a
+            // directive in one has no expression form of its own. Rewrite the
+            // directives INSIDE it, to the runtime self-sends this body serves.
+            // Only inside it: a directive written straight in the class body is
+            // registered at compile time, and rewriting it here would throw
+            // that away.
+            stmt = crate::lower::defs::transform_conditional_class_body(&mut compiler.hir, &[stmt])
+                .pop()
+                .expect("one statement in, one out");
+            body[pos] = stmt;
+        }
+        pos += 1;
         // A `define_method(:x) { module M; end }` body is a block, so the
         // `module` keyword in it is legal and lands in THIS body's cref.
         // Registered up front, exactly as the `_` arm below registers one
@@ -1045,7 +1053,7 @@ fn walk_class_body(
                 // stays positional and runs if and when the unit loads. So
                 // does one a later `def` in this body brings back: retired
                 // from program start, it would hide the new row too.
-                let redefined_later = body[pos + 1..].iter().any(|&later| {
+                let redefined_later = body[pos..].iter().any(|&later| {
                     matches!(&compiler.hir[later], HirNode::DefMethod {
                         name,
                         is_class_method: false,
