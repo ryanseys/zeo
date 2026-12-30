@@ -16,7 +16,12 @@ static FROZEN_CLASSES: std::sync::LazyLock<parking_lot::Mutex<FSet<u32>>> =
 
 /// `Foo.frozen?`'s storage half -- see `FROZEN_CLASSES`.
 pub fn class_frozen(id: ClassId) -> bool {
-    FROZEN_CLASSES.lock().contains(&id.0)
+    if FROZEN_CLASSES.lock().contains(&id.0) {
+        return true;
+    }
+    // An object's singleton class freezes with the object.
+    crate::runtime_meta::is_live()
+        && crate::runtime_meta::singleton_owner_value(id).is_some_and(|owner| owner.is_frozen())
 }
 
 /// The `FrozenError` every mutation of a frozen class/module raises --
@@ -24,13 +29,18 @@ pub fn class_frozen(id: ClassId) -> bool {
 /// `can't modify frozen Module: Bar`, oracle-verified): the receiver's own
 /// class kind, then the frozen class's name (its inspect).
 pub fn frozen_class_error(id: ClassId) -> Signal {
+    // A singleton class is reported as the object it belongs to.
+    if let Some(owner) = crate::runtime_meta::singleton_owner_value(id) {
+        return crate::builtins::frozen_receiver(&owner);
+    }
     let kind = if class_is_module(id).unwrap_or(false) {
         "Module"
     } else {
         "Class"
     };
-    let name = class_name(id).unwrap_or_else(|| format!("#<Class:{}>", id.0));
-    frozen_error!("can't modify frozen {kind}: {name}")
+    let class = RubyValue::Class(id);
+    let message = format!("can't modify frozen {kind}: {}", class.inspect_string());
+    raise_error_details("FrozenError", message, &[("receiver", class)])
 }
 
 /// A REOPEN of a class the program has since frozen -- `Fz.freeze; class Fz;

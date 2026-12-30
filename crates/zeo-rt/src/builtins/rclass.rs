@@ -159,6 +159,9 @@ ruby_class! {
         if crate::runtime_meta::class_is_uninitialized(cid) {
             return Err(type_error!("can't instantiate uninitialized class"));
         }
+        if crate::runtime_meta::singleton_owner_value(cid).is_some() {
+            return Err(type_error!("can't create instance of singleton class"));
+        }
         // `Class.new(superclass) { body }` -- `recv` is `Class`
         // itself, so its `.new` mints a fresh ANONYMOUS class rather than an
         // instance. The block is the class body, run with `self` bound to the
@@ -243,6 +246,9 @@ ruby_class! {
         let cid = recv_cid(recv);
         if crate::runtime_meta::class_is_uninitialized(cid) {
             return Err(type_error!("can't instantiate uninitialized class"));
+        }
+        if crate::runtime_meta::singleton_owner_value(cid).is_some() {
+            return Err(type_error!("can't create instance of singleton class"));
         }
         // Ruby UNDEFINES the name on these, so the refusal is a missing METHOD
         // rather than a missing allocator -- a different class and a different

@@ -2081,6 +2081,13 @@ pub fn runtime_define_singleton_from_method(
     }
 }
 
+/// Whether the program froze the singleton class `recv` already has.
+fn singleton_class_frozen(recv: &RubyValue) -> bool {
+    let id = super::singleton_class_key(recv)
+        .and_then(|key| maps().singleton_classes.read().unwrap().get(&key).copied());
+    id.is_some_and(crate::dispatch::class_frozen)
+}
+
 /// `recv.define_singleton_method(name) { body }` -- a per-object singleton when
 /// `recv` is an ordinary object, or a class/singleton method when `recv` is a
 /// `Class`. A singleton on an immediate (Integer/Symbol/nil/...) is a
@@ -2093,6 +2100,9 @@ pub fn runtime_define_singleton_method(
     refuse_shared_singleton(recv)?;
     match recv {
         RubyValue::Class(cid) => {
+            if singleton_class_frozen(recv) {
+                return Err(crate::builtins::frozen_receiver(recv));
+            }
             if crate::dispatch::class_frozen(*cid) {
                 return Err(crate::dispatch::frozen_class_error(*cid));
             }
@@ -2129,6 +2139,9 @@ pub fn runtime_define_singleton_method(
             // CRuby's rb_check_frozen on the singleton's attachee: a frozen
             // object refuses new singleton methods.
             crate::builtins::check_frozen(recv)?;
+            if singleton_class_frozen(recv) {
+                return Err(crate::builtins::frozen_receiver(recv));
+            }
             let key = pin_identity(&RubyValue::Object(o.clone()))
                 .expect("an Object always has an identity");
             crate::method_meta::record_singleton_params(key, name, &body);
