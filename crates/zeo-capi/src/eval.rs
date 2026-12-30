@@ -797,7 +797,7 @@ fn catch_with(tag: RubyValue, f: Option<BlockFunc>, arg: Value) -> Result<Value,
 /// The current frame's method name as an `ID`, or 0 at top level.
 fn frame_name() -> Id {
     match zeo_rt::frames::current_frame_method() {
-        Some(name) if !name.is_empty() && name != "<main>" => Symbol::intern(name).to_u32() as Id,
+        Some(name) if !name.is_empty() && name != "<main>" => super::symbol::intern(name),
         _ => 0,
     }
 }

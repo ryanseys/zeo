@@ -525,7 +525,7 @@ crate::cext_fn! {
         for name in names {
             let val = zeo_rt::dispatch::instance_variable_get(&recv, &name)?;
             let RubyValue::Symbol(s) = &name else { continue };
-            let (id, val) = ((*s).to_u32() as Id, to_value(&val)?);
+            let (id, val) = (super::symbol::id_of(*s), to_value(&val)?);
             let go = super::unwind::protect(|| unsafe { f(id, val, arg) })?;
             if go != 0 {
                 break;
@@ -708,7 +708,7 @@ crate::cext_fn! {
     fn rb_to_id(v: Value) -> Id {
         let recv = unsafe { value_of(v) };
         match must_convert(&recv, "to_sym", "Symbol")? {
-            RubyValue::Symbol(s) => Ok(s.to_u32() as Id),
+            RubyValue::Symbol(s) => Ok(super::symbol::id_of(s)),
             other => Err(wrong_arg_type(&other, "Symbol")),
         }
     }
@@ -733,7 +733,7 @@ crate::cext_fn! {
         match Symbol::interned(&name) {
             Some(sym) => {
                 unsafe { slot.write(to_value(&RubyValue::Symbol(sym))?) };
-                Ok(sym.to_u32() as Id)
+                Ok(super::symbol::id_of(sym))
             }
             None => Ok(0),
         }
@@ -762,7 +762,7 @@ crate::cext_fn! {
     fn rb_check_id_cstr(p: *const c_char, len: c_long, _enc: *const std::ffi::c_void) -> Id {
         let bytes = unsafe { super::string::borrow_bytes(p, len) };
         let name = String::from_utf8_lossy(&bytes).into_owned();
-        Ok(Symbol::interned(&name).map_or(0, |s| s.to_u32() as Id))
+        Ok(Symbol::interned(&name).map_or(0, super::symbol::id_of))
     }
 
     fn rb_check_symbol_cstr(p: *const c_char, len: c_long, enc: *const std::ffi::c_void) -> Value {

@@ -756,7 +756,7 @@ crate::cext_fn! {
     /// name for.
     fn rb_id_attrset(id: Id) -> Id {
         let name = symbol_of(id).name_str();
-        Ok(Symbol::intern(&format!("{name}=")).to_u32() as Id)
+        Ok(super::symbol::intern(&format!("{name}=")))
     }
 
     fn rb_sym_all_symbols() -> Value {
@@ -910,7 +910,7 @@ fn register_slot(
 pub(super) fn slot_get(name: &str) -> Option<Value> {
     with_slots(|s| {
         let row = s.get(name)?;
-        let id = Symbol::intern(name).to_u32() as Id;
+        let id = super::symbol::intern(name);
         if let Some(get) = row.get {
             // SAFETY: the extension's own getter, on its own slot.
             return Some(unsafe { get(id, row.addr as *mut Value) });
@@ -940,7 +940,7 @@ pub(super) fn slot_set(name: &str, v: Value) -> Result<bool, Signal> {
             "{name} is a read-only variable"
         ));
     }
-    let id = Symbol::intern(name).to_u32() as Id;
+    let id = super::symbol::intern(name);
     if let Some(set) = set {
         // SAFETY: the extension's own setter, on its own slot.
         unsafe { set(v, id, addr as *mut Value) };

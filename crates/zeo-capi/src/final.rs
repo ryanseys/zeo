@@ -1204,7 +1204,7 @@ fn collect_constants(m: Value, data: *mut c_void, own_only: bool) -> Result<*mut
         for name in a.lock().iter() {
             let RubyValue::Symbol(s) = name else { continue };
             // SAFETY: a table this function owns or the caller passed in.
-            unsafe { super::st::rb_st_insert(tbl, s.to_u32() as usize, 0) };
+            unsafe { super::st::rb_st_insert(tbl, super::symbol::id_of(*s), 0) };
         }
     }
     Ok(tbl.cast())

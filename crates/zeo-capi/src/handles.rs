@@ -193,7 +193,9 @@ fn builtin_type(v: &RubyValue) -> Option<usize> {
         // Oracle-checked: a Range is a `T_STRUCT` in CRuby, not a T_OBJECT
         // and not a T_DATA.
         V::Range(_) => t::STRUCT,
-        V::BigInt(_) => t::BIGNUM,
+        // An `Int` past the 63-bit Fixnum range is a Bignum in MRI. One inside it
+        // is an immediate and never reaches here.
+        V::BigInt(_) | V::Int(_) => t::BIGNUM,
         V::MatchData(_) => t::MATCH,
         V::Complex(_) => t::COMPLEX,
         V::Rational(_) => t::RATIONAL,
