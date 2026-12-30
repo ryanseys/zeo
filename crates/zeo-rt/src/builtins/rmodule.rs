@@ -1125,10 +1125,12 @@ ruby_class! {
     // never the reverse. Routing back through `Module#include` would be an
     // infinite regress the moment a module overrides one and calls `super`.
     private def "append_features" (recv, arg) {
+        check_feature_target(arg)?;
         crate::runtime_meta::splice_mixin(arg, recv, false)?;
         Ok(recv.clone())
     }
     private def "prepend_features" (recv, arg) {
+        check_feature_target(arg)?;
         crate::runtime_meta::splice_mixin(arg, recv, true)?;
         Ok(recv.clone())
     }
@@ -1527,6 +1529,11 @@ ruby_class! {
         let Some(RubyValue::Proc(b)) = &block else {
             return Err(crate::builtins::arg_error!("no block given"));
         };
+        if !b.is_literal_block() {
+            return Err(crate::builtins::arg_error!(
+                "can't pass a Proc as a block to Module#refine"
+            ));
+        }
         crate::runtime_meta::runtime_refine(recv_cid(recv), *target_id, b)
     }
     // Private `Module#using` reached at RUNTIME. zeo resolves `using` at
@@ -1585,6 +1592,17 @@ ruby_class! {
     // and `instance_methods(false)` agree and there is still only one body.
     def "=="(recv, _other) { inherited_row!(basic_object, "==", recv, __args, None) }
     def "freeze"(recv) { inherited_row!(kernel, "freeze", recv, __args, None) }
+}
+
+/// `append_features`/`prepend_features` take the class or module to add to.
+fn check_feature_target(target: &RubyValue) -> Result<(), crate::Signal> {
+    match target {
+        RubyValue::Class(_) => Ok(()),
+        _ => Err(type_error!(
+            "wrong argument type {} (expected Class)",
+            crate::builtins::check_type_name(target)
+        )),
+    }
 }
 
 /// Shared body of `Module`'s `<`/`<=`/`>`/`>=`: a non-class/module argument

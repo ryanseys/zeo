@@ -114,6 +114,26 @@ fn undefine_builtin_methods(registry: &mut ClassRegistry) {
     for name in COMPLEX_UNDEF {
         registry.mark_undefined(zeo_abi::COMPLEX_CLASS, crate::Symbol::intern(name));
     }
+    // `Class` is a `Module`, but no class can be mixed in or refine another,
+    // and neither can a `refine` block's own module.
+    const MIXED_IN: &[&str] = &["append_features", "prepend_features", "extend_object"];
+    const EXTERNAL_NEXT: &[&str] = &["next", "next_values", "peek", "peek_values", "feed"];
+    const COPY: &[&str] = &["initialize_copy"];
+    for (class, names) in [
+        (zeo_abi::CLASS_CLASS, MIXED_IN),
+        (zeo_abi::CLASS_CLASS, &["refine", "module_function"]),
+        (zeo_abi::REFINEMENT_CLASS, MIXED_IN),
+        // Neither can be driven one element at a time.
+        (zeo_abi::ENUMERATOR_CHAIN_CLASS, EXTERNAL_NEXT),
+        (zeo_abi::ENUMERATOR_PRODUCT_CLASS, EXTERNAL_NEXT),
+        // Copying either would share or lose the threads waiting on it.
+        (zeo_abi::QUEUE_CLASS, COPY),
+        (zeo_abi::CONDITION_VARIABLE_CLASS, COPY),
+    ] {
+        for name in names {
+            registry.mark_undefined(class, crate::Symbol::intern(name));
+        }
+    }
 }
 
 impl ClassRegistry {

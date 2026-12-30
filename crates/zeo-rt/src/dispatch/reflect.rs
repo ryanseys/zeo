@@ -1101,6 +1101,14 @@ pub fn instance_method_names(class: ClassId, filter: VisFilter, inherit: bool) -
                 }
             }
         }
+        // A name this class undefines, `Class#append_features` or a program's
+        // own `undef`, hides the ancestors' rows below it.
+        if let Some(r) = reg
+            && let Some(e) = r.entries.get(&anc.0)
+        {
+            let gone = e.undefined_methods.iter();
+            seen.extend(gone.filter(|&&n| !r.defines_own(anc, n)));
+        }
         if let Some(r) = reg {
             // `inherit=false` restricts the user-method set to this class's own
             // definitions (materialization otherwise flattens inherited in).

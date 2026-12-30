@@ -1113,9 +1113,9 @@ pub fn runtime_refine(
 
 /// `Refinement#import_methods(*modules)` -- CRuby copies each module's OWN
 /// method entries into the refinement, re-compiled under the refinement's
-/// cref (eval.c:1863), refusing methods not defined in Ruby. zeo's bodies
+/// cref (eval.c:1863), refusing a method not defined in Ruby. zeo's bodies
 /// are Rust fns with no cref to re-bind, so the copy is the resolved body
-/// itself and every method qualifies; the module doc records that copied
+/// itself; the module doc records that copied
 /// bodies do not see the refinement's own refinements. Ancestors are NOT
 /// imported, with CRuby's warning.
 pub fn refinement_import_methods(
@@ -1162,9 +1162,16 @@ pub fn refinement_import_methods(
         )
         .into_iter()
         .collect();
+        let native = crate::builtins::class_table(*mid);
         for name in
             crate::dispatch::instance_method_names(*mid, crate::dispatch::VisFilter::All, false)
         {
+            if native.is_some_and(|table| table(name.name_str()).is_some()) {
+                return Err(crate::builtins::arg_error!(
+                    "Can't import method which is not defined with Ruby code: {}#{name}",
+                    m.try_display_string()?
+                ));
+            }
             let Some(body) = snapshot_instance_method(*mid, name) else {
                 continue;
             };
