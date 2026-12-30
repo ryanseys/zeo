@@ -275,9 +275,11 @@ pub trait RubyObject: Any + Send + Sync {
     /// `analyze::mro` lays every class's slots out parent-first. This pair is
     /// what lets such a body keep indexing instead of falling back to the
     /// name scan. Out-of-range answers `nil` rather than panicking, matching
-    /// the named accessors' totality.
-    fn ivar_slot_get(&self, _slot: usize) -> RubyValue {
-        RubyValue::Nil
+    /// the named accessors' totality. `None` when the object has no slot
+    /// storage at all -- [`has_ivar_slots`](Self::has_ivar_slots)' answer in
+    /// the same virtual call, since every compiled `@x` read asks both.
+    fn ivar_slot_get(&self, _slot: usize) -> Option<RubyValue> {
+        None
     }
 
     /// Whether this object HAS slot storage. False for the runtime's
@@ -292,11 +294,11 @@ pub trait RubyObject: Any + Send + Sync {
 
     /// Write one ivar BY SLOT -- `ivar_slot_get`'s counterpart. The caller
     /// has already checked frozenness, exactly as the by-name path's own
-    /// guard does at its call site. Answers whether the write LANDED; the
-    /// default has nowhere to put it and says so, and the caller routes the
-    /// value to the name-keyed store instead of dropping it.
-    fn ivar_slot_set(&self, _slot: usize, _value: RubyValue) -> bool {
-        false
+    /// guard does at its call site. The default has nowhere to
+    /// put the value and hands it BACK, and the caller routes it to the
+    /// name-keyed store instead of dropping it.
+    fn ivar_slot_set(&self, _slot: usize, value: RubyValue) -> Result<(), RubyValue> {
+        Err(value)
     }
 
     /// Move every ivar holding another OBJECT into `out`, leaving `nil` behind.

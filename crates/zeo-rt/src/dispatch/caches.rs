@@ -89,12 +89,17 @@ fn call_cached(
         // The block, if any, is dropped -- an accessor ignores it, exactly
         // as the trampoline released it.
         (Cached::IvarRead(slot), RubyValue::Object(o)) if args.is_empty() => {
-            Ok(o.ivar_slot_get(*slot as usize))
+            match o.ivar_slot_get(*slot as usize) {
+                Some(v) => Ok(v),
+                None => send_value_in(box_id, recv, name, args, block),
+            }
         }
         (Cached::IvarWrite(slot), RubyValue::Object(o)) if args.len() == 1 => {
             crate::builtins::check_frozen(recv)?;
-            o.ivar_slot_set(*slot as usize, args[0].clone());
-            Ok(args[0].clone())
+            match o.ivar_slot_set(*slot as usize, args[0].clone()) {
+                Ok(()) => Ok(args[0].clone()),
+                Err(_) => send_value_in(box_id, recv, name, args, block),
+            }
         }
         (Cached::Row(m), RubyValue::Object(o)) => m.call(o, args, block),
         // A class id cannot be both shapes (and a wrong-arity accessor call

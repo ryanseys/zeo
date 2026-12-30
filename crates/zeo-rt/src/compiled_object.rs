@@ -205,22 +205,22 @@ macro_rules! compiled_object_impl {
                 true
             }
 
-            fn ivar_slot_get(&self, slot: usize) -> RubyValue {
+            fn ivar_slot_get(&self, slot: usize) -> Option<RubyValue> {
                 if slot >= self.layout.slots() {
-                    return RubyValue::Nil;
+                    return Some(RubyValue::Nil);
                 }
-                self.ivars.get(slot)
+                Some(self.ivars.get(slot))
             }
 
             fn has_ivar_slots(&self) -> bool {
                 true
             }
 
-            fn ivar_slot_set(&self, slot: usize, value: RubyValue) -> bool {
+            fn ivar_slot_set(&self, slot: usize, value: RubyValue) -> Result<(), RubyValue> {
                 if slot < self.layout.slots() {
                     self.ivars.set(slot, value);
                 }
-                true
+                Ok(())
             }
 
             fn take_linked_ivars(&self, out: &mut Vec<RubyValue>) {
