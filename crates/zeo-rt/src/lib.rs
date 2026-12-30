@@ -105,7 +105,6 @@ pub use builtins::exception::{
     pattern_match_error_bare, register_exception_subclass, register_exceptions, report_uncaught,
     set_backtrace_lines, set_explicit_cause,
 };
-pub use builtins::format::sprintf;
 pub use builtins::kernel::{
     kernel_abort, kernel_array, kernel_complex, kernel_exit, kernel_exit_bang, kernel_float,
     kernel_format, kernel_hash, kernel_integer, kernel_p, kernel_pp, kernel_print, kernel_printf,
@@ -599,21 +598,21 @@ macro_rules! ruby_class {
             // body's slot index spans the hidden slots too, because a compiled
             // `Struct` and a subclass of it agree on where a member lives even
             // though one calls it a member and the other an ivar.
-            fn ivar_slot_get(&self, slot: usize) -> $crate::RubyValue {
-                if slot < Self::__IVAR_BASE + Self::__IVAR_NAMES.len() {
+            fn ivar_slot_get(&self, slot: usize) -> Option<$crate::RubyValue> {
+                Some(if slot < Self::__IVAR_BASE + Self::__IVAR_NAMES.len() {
                     self.__ivars.get(slot)
                 } else {
                     $crate::RubyValue::Nil
-                }
+                })
             }
             fn has_ivar_slots(&self) -> bool {
                 true
             }
-            fn ivar_slot_set(&self, slot: usize, value: $crate::RubyValue) -> bool {
+            fn ivar_slot_set(&self, slot: usize, value: $crate::RubyValue) -> Result<(), $crate::RubyValue> {
                 if slot < Self::__IVAR_BASE + Self::__IVAR_NAMES.len() {
                     self.__ivars.set(slot, value);
                 }
-                true
+                Ok(())
             }
             fn gc_visit(&self, out: &mut Vec<$crate::RubyValue>, take: bool) {
                 self.__ivars.gc_visit(out, take);

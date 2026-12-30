@@ -112,12 +112,18 @@ pub fn last_match_group(n: usize) -> RubyValue {
 /// `` $` `` -- the text BEFORE the match (`""` when the match started at 0,
 /// `nil` when there was no match at all).
 pub fn last_match_pre() -> RubyValue {
-    with_slot(|slot| slot.as_ref().map_or(RubyValue::Nil, crate::regexp::matchdata_pre_match))
+    with_slot(|slot| {
+        slot.as_ref()
+            .map_or(RubyValue::Nil, crate::regexp::matchdata_pre_match)
+    })
 }
 
 /// `$'` -- the text AFTER the match.
 pub fn last_match_post() -> RubyValue {
-    with_slot(|slot| slot.as_ref().map_or(RubyValue::Nil, crate::regexp::matchdata_post_match))
+    with_slot(|slot| {
+        slot.as_ref()
+            .map_or(RubyValue::Nil, crate::regexp::matchdata_post_match)
+    })
 }
 
 /// `$+` -- the text of the highest-numbered group that actually PARTICIPATED

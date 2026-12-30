@@ -228,7 +228,7 @@ pub(super) fn runtime_def(
         }
         let tag =
             fx.b.ins()
-                .iconst(types::I8, i64::from(ValueTag::Class as u8));
+                .iconst(types::I64, i64::from(ValueTag::Class as u8));
         fx.b.ins().store(fl, tag, cref, TAG_OFFSET as i32);
         let cid = fx.cid_value(cref_cid.0);
         fx.b.ins()

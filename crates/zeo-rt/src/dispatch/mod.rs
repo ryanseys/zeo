@@ -22,6 +22,7 @@ mod invoke;
 pub(crate) mod ivars;
 mod kwargs;
 pub(crate) mod lookup;
+mod method_table;
 pub(crate) mod names;
 mod object;
 mod reflect;
@@ -55,6 +56,7 @@ pub use define::{
     eval_define, eval_definee, validate_alias_source, value_class,
 };
 use define::{builtin_class_row, builtin_row, builtin_row_in_chain};
+pub(crate) use errors::{MethodNameError, method_name_error};
 pub use errors::{
     MissingReason, arity_error, coerce_raise_arg, coerce_raise_arg_with_message,
     construct_exception_value, describe_receiver, make_name_error, raise_error,
@@ -92,11 +94,12 @@ pub use reflect::{
     class_method_owner_after, class_method_owner_reported, guard_public_class_method,
     has_notimplement_row, instance_method_names, instance_method_visibility, method_defined,
     method_defined_inherit, method_owner, method_owner_after, object_singleton_visibility,
+    owns_method,
     public_class_method_names, responds_to, responds_to_or_missing, responds_to_value,
     singleton_chain_index_of, undefined_method_names,
 };
 pub(crate) use reflect::{
-    class_method_fn, frozen_ancestors, is_universal_tail, obj_dig, reachable_chain,
+    body_owner, class_method_fn, frozen_ancestors, is_universal_tail, obj_dig, reachable_chain,
 };
 use reflect::{class_receiver_responds, extended_class_method_body};
 pub(crate) use registry::has_display_reopen;
@@ -274,9 +277,11 @@ pub trait RubyObject: Any + Send + Sync {
     /// `analyze::mro` lays every class's slots out parent-first. This pair is
     /// what lets such a body keep indexing instead of falling back to the
     /// name scan. Out-of-range answers `nil` rather than panicking, matching
-    /// the named accessors' totality.
-    fn ivar_slot_get(&self, _slot: usize) -> RubyValue {
-        RubyValue::Nil
+    /// the named accessors' totality. `None` when the object has no slot
+    /// storage at all -- [`has_ivar_slots`](Self::has_ivar_slots)' answer in
+    /// the same virtual call, since every compiled `@x` read asks both.
+    fn ivar_slot_get(&self, _slot: usize) -> Option<RubyValue> {
+        None
     }
 
     /// Whether this object HAS slot storage. False for the runtime's
@@ -291,11 +296,11 @@ pub trait RubyObject: Any + Send + Sync {
 
     /// Write one ivar BY SLOT -- `ivar_slot_get`'s counterpart. The caller
     /// has already checked frozenness, exactly as the by-name path's own
-    /// guard does at its call site. Answers whether the write LANDED; the
-    /// default has nowhere to put it and says so, and the caller routes the
-    /// value to the name-keyed store instead of dropping it.
-    fn ivar_slot_set(&self, _slot: usize, _value: RubyValue) -> bool {
-        false
+    /// guard does at its call site. The default has nowhere to
+    /// put the value and hands it BACK, and the caller routes it to the
+    /// name-keyed store instead of dropping it.
+    fn ivar_slot_set(&self, _slot: usize, value: RubyValue) -> Result<(), RubyValue> {
+        Err(value)
     }
 
     /// Move every ivar holding another OBJECT into `out`, leaving `nil` behind.

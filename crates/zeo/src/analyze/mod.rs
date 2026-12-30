@@ -1101,7 +1101,10 @@ mod tests {
         // A constant set to a plain value earlier, named with where it was set.
         let raised = analyze_raise("TOP = 1\nclass TOP\nend\n");
         assert!(raised.contains("TOP is not a class\n"), "{raised}");
-        assert!(raised.contains(":1: previous definition of TOP was here"), "{raised}");
+        assert!(
+            raised.contains(":1: previous definition of TOP was here"),
+            "{raised}"
+        );
     }
 
     /// A reopen may RESTATE the original superclass (real Ruby allows it).

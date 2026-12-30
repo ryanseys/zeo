@@ -404,7 +404,7 @@ fn a_second_class_misses_and_the_first_fill_stays() {
         1
     );
     // Filled ONCE and never replaced: the second class still answers
-    // correctly (through the uncached route) and the fill is untouched.
+    // correctly (through the method table) and the fill is untouched.
     assert_eq!(
         int_of(send_value_cached(
             &SITE,
@@ -683,4 +683,125 @@ fn the_boot_singleton_leaves_array_calls_cached() {
         Ok(RubyValue::Nil)
     ));
     assert!(send_value(&plain, feature_path, &asked, None).is_err());
+}
+
+/// A site filled by one class answers every other one from the program-wide
+/// table, which holds one entry per pair.
+#[test]
+fn a_site_that_sees_many_classes_finds_them_in_the_method_table() {
+    let ping = Symbol::intern("ping");
+    let ids: Vec<ClassId> = (0..6).map(|i| ClassId(500_001 + i)).collect();
+    install_core_with(|r| {
+        for (i, id) in ids.iter().enumerate() {
+            user_class(r, id.0, "K", &[]);
+            r.define_method(*id, ping, if i % 2 == 0 { row_1 } else { row_2 });
+        }
+    });
+    static SITE: CallSite = CallSite::new(FCALL);
+    for _ in 0..2 {
+        for (i, id) in ids.iter().enumerate() {
+            let got = send_value_cached(&SITE, 0, &instance_of(*id), ping, &[], None);
+            assert_eq!(int_of(got), 1 + (i % 2) as i64);
+        }
+    }
+    for id in &ids {
+        assert!(method_table::remembered(*id, ping));
+    }
+}
+
+/// The table holds the caller-independent half of the visibility question, so
+/// a private method recorded by a bare call still refuses an explicit one.
+#[test]
+fn the_method_table_keeps_a_private_method_private() {
+    let a = ClassId(500_001);
+    let vault = ClassId(500_002);
+    let secret = Symbol::intern("secret");
+    install_core_with(|r| {
+        user_class(r, a.0, "A", &[]);
+        user_class(r, vault.0, "Vault", &[]);
+        r.define_method(a, secret, row_1);
+        r.define_method(vault, secret, row_7);
+        r.mark_private(vault, secret);
+    });
+    static BARE: CallSite = CallSite::new(FCALL);
+    static EXPLICIT: CallSite = CallSite::new(0);
+    for site in [&BARE, &EXPLICIT] {
+        let first = send_value_cached(site, 0, &instance_of(a), secret, &[], None);
+        assert_eq!(int_of(first), 1);
+    }
+    let recv = instance_of(vault);
+    assert_eq!(
+        int_of(send_value_cached(&BARE, 0, &recv, secret, &[], None)),
+        7
+    );
+    assert!(method_table::remembered(vault, secret));
+    let (class, _) = raised(send_value_cached(&EXPLICIT, 0, &recv, secret, &[], None));
+    assert_eq!(class, zeo_abi::NO_METHOD_ERROR_CLASS);
+}
+
+/// The table is asked only about a class nothing has redefined.
+#[test]
+fn a_redefinition_turns_the_method_table_off_for_its_class() {
+    let a = ClassId(500_001);
+    let b = ClassId(500_002);
+    let ping = Symbol::intern("ping");
+    install_core_with(|r| {
+        user_class(r, a.0, "A", &[]);
+        user_class(r, b.0, "B", &[]);
+        r.define_method(a, ping, row_1);
+        r.define_method(b, ping, row_2);
+    });
+    static SITE: CallSite = CallSite::new(FCALL);
+    let send = |id| {
+        int_of(send_value_cached(
+            &SITE,
+            0,
+            &instance_of(id),
+            ping,
+            &[],
+            None,
+        ))
+    };
+    assert_eq!((send(a), send(b)), (1, 2));
+    crate::runtime_meta::runtime_define_method(
+        b,
+        ping,
+        RProc::with_meta(|_| Ok(RubyValue::Int(3)), 0, false),
+    )
+    .unwrap();
+    assert_eq!((send(a), send(b)), (1, 3));
+}
+
+/// `when Widget` asks the class for `===`. Once the walk has shown that the
+/// class has none of its own, `Module#===` answers in one probe -- until
+/// anything is defined at run time.
+#[test]
+fn a_class_receiver_remembers_that_module_answers() {
+    let widget = ClassId(500_001);
+    let eqq = crate::symbol::wk::case_eq();
+    install_core_with(|r| {
+        user_class(r, widget.0, "Widget", &[]);
+    });
+    let class = RubyValue::Class(widget);
+    let ask = |x: RubyValue| match send_value(&class, eqq, &[x], None) {
+        Ok(v) => v,
+        Err(_) => panic!("=== raised"),
+    };
+    let known = || {
+        let g = crate::runtime_meta::gates();
+        method_table::class_fallthrough(g, 0, widget, eqq).is_some()
+    };
+    assert!(!known());
+    assert!(ask(instance_of(widget)).truthy());
+    assert!(known());
+    assert!(!ask(RubyValue::Int(1)).truthy());
+
+    crate::runtime_meta::runtime_define_singleton_method(
+        &class,
+        eqq,
+        RProc::with_meta(|_| Ok(RubyValue::Int(9)), 1, false),
+    )
+    .unwrap();
+    assert!(!known());
+    assert!(matches!(ask(RubyValue::Int(1)), RubyValue::Int(9)));
 }

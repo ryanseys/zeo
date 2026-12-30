@@ -201,7 +201,8 @@ pub(super) fn apply(
                 }
             }
             b'[' if top.ignore_case && split_folding_class(b, i, top.mode)?.is_some() => {
-                let (text, end) = split_folding_class(b, i, top.mode)?.expect("checked by the guard");
+                let (text, end) =
+                    split_folding_class(b, i, top.mode)?.expect("checked by the guard");
                 touched = true;
                 out.extend_from_slice(text.as_bytes());
                 i = end;
@@ -373,7 +374,11 @@ struct Operand {
 /// past the class, or `None` to leave the class to the ordinary walk: nothing
 /// in it is ASCII-range, or its shape is one this does not split (a negated
 /// nested class holding one, an operand mixing both kinds).
-fn split_folding_class(b: &[u8], start: usize, mode: Mode) -> Result<Option<(String, usize)>, &'static str> {
+fn split_folding_class(
+    b: &[u8],
+    start: usize,
+    mode: Mode,
+) -> Result<Option<(String, usize)>, &'static str> {
     let end = class_end(b, start);
     if b.get(end - 1) != Some(&b']') || end - 1 <= start {
         return Ok(None);
@@ -444,7 +449,11 @@ fn split_folding_class(b: &[u8], start: usize, mode: Mode) -> Result<Option<(Str
 /// wherever the body is placed.
 fn class_text(rest: &[u8]) -> String {
     let text = String::from_utf8_lossy(rest).into_owned();
-    if text.starts_with('^') { format!("\\{text}") } else { text }
+    if text.starts_with('^') {
+        format!("\\{text}")
+    } else {
+        text
+    }
 }
 
 /// Sorts the members of `b[from..to]` into `operands`, a new operand at each
@@ -475,7 +484,10 @@ fn collect_members(
                 } else {
                     let mut j = i + 2;
                     if matches!(e, b'p' | b'P' | b'x' | b'u') && b.get(j) == Some(&b'{') {
-                        j = b[j..to].iter().position(|&x| x == b'}').map_or(to, |p| j + p + 1);
+                        j = b[j..to]
+                            .iter()
+                            .position(|&x| x == b'}')
+                            .map_or(to, |p| j + p + 1);
                     }
                     op.rest.extend_from_slice(&b[i..j]);
                     i = j;
@@ -484,7 +496,8 @@ fn collect_members(
             b'[' if b.get(i + 1) == Some(&b':') && find_posix_end(b, i).is_some() => {
                 let pend = find_posix_end(b, i).expect("checked by the guard");
                 let inverted = b[i + 2] == b'^';
-                let name = std::str::from_utf8(&b[if inverted { i + 3 } else { i + 2 }..pend]).unwrap_or("");
+                let name = std::str::from_utf8(&b[if inverted { i + 3 } else { i + 2 }..pend])
+                    .unwrap_or("");
                 match posix_ascii_body(name).filter(|_| mode == Mode::Ascii) {
                     Some(body) => {
                         check_range_position(b, i, pend + 2)?;

@@ -47,6 +47,9 @@ const C_COMPILING_CRATES: &[&str] = &[
     "openssl-src",
     "openssl-sys",
     "ruby-prism-sys",
+    // Dev-only, through datatest-stable, and only on DragonFly BSD: `cc` is a
+    // build dependency of that target alone.
+    "walkdir",
     // The `csrc/*.c` rows above; leaves with them.
     "zeo-capi",
 ];

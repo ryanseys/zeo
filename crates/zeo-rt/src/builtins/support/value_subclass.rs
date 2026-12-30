@@ -367,9 +367,13 @@ pub fn recv_honouring_root(class_id: ClassId) -> Option<ClassId> {
     if class_id == zeo_abi::PROCESS_WAITER_CLASS {
         return None;
     }
-    [zeo_abi::DATE_CLASS, zeo_abi::PROC_CLASS, zeo_abi::THREAD_CLASS]
-        .into_iter()
-        .find(|&root| class_id != root && ancestors_of_value(class_id).contains(&root))
+    [
+        zeo_abi::DATE_CLASS,
+        zeo_abi::PROC_CLASS,
+        zeo_abi::THREAD_CLASS,
+    ]
+    .into_iter()
+    .find(|&root| class_id != root && ancestors_of_value(class_id).contains(&root))
 }
 
 /// Register a user subclass of a receiver-honouring root -- today

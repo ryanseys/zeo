@@ -25,7 +25,6 @@ use zeo_abi::ffi::CScalar;
 use crate::hir::{FfiCall, FfiLib, FfiType, NodeId};
 
 use super::ctx::Fx;
-use super::expr::lower_expr;
 use super::operand::{Operand, TagInfo};
 use super::ownership;
 
@@ -216,7 +215,7 @@ pub(super) fn build_argv(fx: &mut Fx, ids: &[NodeId]) -> CResult<cranelift_codeg
         3,
     ));
     for (i, id) in ids.iter().enumerate() {
-        let op = lower_expr(fx, *id)?;
+        let op = crate::clif::expr::lower_arg(fx, *id, &ids[i + 1..])?;
         if op.owned() {
             let tag = op.tag();
             let addr = ownership::addr_of(fx, &op);

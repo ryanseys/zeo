@@ -524,6 +524,81 @@ pub fn report_uncaught(exc_value: &RubyValue) {
     report_exception(exc_value, None);
 }
 
+/// What an exception that ends the process does to its exit status
+/// (`exiting_split`).
+#[derive(Clone, Copy)]
+pub(crate) struct Ending {
+    pub status: Option<i32>,
+    /// The process dies BY this signal. A broken pipe on standard output is a
+    /// `SIGPIPE` that arrived as an errno.
+    pub signal: Option<i32>,
+    /// Whether the exception is reported. A plain `SignalException` says
+    /// nothing; a subclass -- `Interrupt` -- prints its trace.
+    pub reported: bool,
+}
+
+pub(crate) fn ending(exc_value: &RubyValue) -> Ending {
+    if let Some(code) = crate::system_exit_status(exc_value) {
+        return Ending {
+            status: Some(code),
+            signal: None,
+            reported: false,
+        };
+    }
+    if let RubyValue::Object(o) = exc_value
+        && let Some(e) = downcast_robj::<RubyException>(o)
+        && let Some(RubyValue::Int(signo)) = e.detail_opt("signo")
+    {
+        let class = o.class_id();
+        let subclass = class != zeo_abi::SIGNAL_EXCEPTION_CLASS
+            && crate::dispatch::is_a(class, zeo_abi::SIGNAL_EXCEPTION_CLASS);
+        return Ending {
+            status: None,
+            signal: Some(signo as i32),
+            reported: subclass || signo == i64::from(libc::SIGSEGV),
+        };
+    }
+    Ending {
+        status: Some(1),
+        signal: None,
+        reported: true,
+    }
+}
+
+/// Exceptions already reported as somebody's cause, by identity.
+#[derive(Default)]
+pub(crate) struct ShownCauses(Vec<RObj>);
+
+impl ShownCauses {
+    /// Note `exc`; whether it is new here.
+    pub(crate) fn add(&mut self, exc: &RubyValue) -> bool {
+        let RubyValue::Object(o) = exc else {
+            return false;
+        };
+        let new = !self.0.iter().any(|seen| Arc::ptr_eq(seen, o));
+        if new {
+            self.0.push(o.clone());
+        }
+        new
+    }
+}
+
+/// [`report_uncaught`] for one of several exceptions reported in a row:
+/// a cause in `shown` has been printed already and is not printed again.
+pub(crate) fn report_among(exc_value: &RubyValue, shown: &mut ShownCauses) {
+    use std::io::IsTerminal;
+    let mut out = String::new();
+    write_exception(
+        exc_value,
+        None,
+        std::io::stderr().is_terminal(),
+        false,
+        shown,
+        &mut out,
+    );
+    eprint!("{out}");
+}
+
 /// [`report_uncaught`]'s body, with an optional line printed ahead of it --
 /// what `Thread`'s at-termination report puts there
 /// (`#<Thread:0x… f.rb:4 run> terminated with exception (...)`). Emitting the
@@ -1520,54 +1595,45 @@ fn exc_detailed_message(
 }
 
 /// `SignalException.new(signo)` / `.new(signo, message)` / `.new(name)` --
-/// resolve the signal and set the hidden `signo` slot plus the message. An
-/// Integer first argument is a signal number (an optional second argument is the
-/// message, else `"SIG<name>"`); a String/Symbol first argument is a signal
-/// NAME and must be the only one (a second argument is `ArgumentError`, as in
-/// CRuby). An unknown name/number is `ArgumentError`.
+/// `esignal_init`. Whether the first argument converts with `to_int` decides
+/// which form this is, and so how many arguments it takes: a number may bring
+/// its own message, a NAME is the message.
 fn signal_exception_initialize(
     recv: &RObj,
     args: &[RubyValue],
     _blk: Option<RubyValue>,
 ) -> Result<RubyValue, Signal> {
+    use crate::builtins::signal::{name_from_signo, signo_from_value};
     let e = exc(recv);
     guard_frozen(recv, &e)?;
-    let (signo, message) = match args.first() {
-        Some(RubyValue::Int(i)) => {
-            let signo = *i as i32;
-            let msg = match args.get(1) {
-                Some(m) => m.clone(),
-                None => {
-                    let name = crate::builtins::signal::name_from_signo(signo)
-                        .ok_or_else(|| arg_error!("invalid signal number ({signo})"))?;
-                    RubyValue::Str(string_new(format!("SIG{name}")))
-                }
-            };
-            (*i, msg)
-        }
-        Some(name @ (RubyValue::Str(_) | RubyValue::Symbol(_))) => {
-            if args.len() > 1 {
-                return Err(crate::builtins::arity_err(args.len(), 1, Some(1)));
+    let number = match args.first() {
+        Some(v) => crate::builtins::convert::check_to_int(v)?,
+        None => None,
+    };
+    let max = if number.is_some() { 2 } else { 1 };
+    crate::builtins::check_arity(args.len(), 1, Some(max))?;
+    let (signo, message) = match number {
+        Some(n) => {
+            let signo = crate::builtins::convert::to_index(&n)?;
+            if !(0..=64).contains(&signo) {
+                return Err(arg_error!("invalid signal number ({signo})"));
             }
-            let spelled = match name {
-                RubyValue::Str(s) => s.lock().to_utf8_lossy().into_owned(),
-                RubyValue::Symbol(s) => s.name(),
-                _ => unreachable!("the arm pattern binds Str and Symbol only"),
-            };
-            let signo = crate::builtins::signal::signo_from_name(&spelled).ok_or_else(|| {
-                let bare = spelled.strip_prefix("SIG").unwrap_or(&spelled);
-                arg_error!("unsupported signal 'SIG{bare}'")
-            })?;
-            let canonical = crate::builtins::signal::name_from_signo(signo).unwrap_or(&spelled);
-            (
-                signo as i64,
-                RubyValue::Str(string_new(format!("SIG{canonical}"))),
-            )
+            let message = args.get(1).cloned().unwrap_or_else(|| {
+                RubyValue::Str(string_new(match name_from_signo(signo as i32) {
+                    Some(name) => format!("SIG{name}"),
+                    None => format!("SIG{signo}"),
+                }))
+            });
+            (signo, message)
         }
-        _ => {
-            return Err(arg_error!(
-                "wrong number of arguments (given 0, expected 1+)"
-            ));
+        None => {
+            let signo = signo_from_value(&args[0], false, false)?;
+            let spelled = args[0].to_display_string();
+            let bare = spelled.strip_prefix("SIG").unwrap_or(&spelled);
+            (
+                signo.into(),
+                RubyValue::Str(string_new(format!("SIG{bare}"))),
+            )
         }
     };
     *e.mesg.lock() = message.clone();
@@ -1722,13 +1788,13 @@ fn print_backtrace(exc_value: &RubyValue, reverse: bool, out: &mut String) {
 
 /// CRuby's `show_cause` (`eval_error.c:290`): every exception in the `cause`
 /// chain is rendered after (or, in `:bottom` order, before) the one it caused.
-/// `set_explicit_cause` already refuses a circular chain, so the walk
-/// terminates without a seen-set.
+/// One in `shown` is left out.
 fn show_cause(
     exc_value: &RubyValue,
     at: Option<&str>,
     highlight: bool,
     reverse: bool,
+    shown: &mut ShownCauses,
     out: &mut String,
 ) {
     let RubyValue::Object(o) = exc_value else {
@@ -1738,10 +1804,10 @@ fn show_cause(
         return;
     };
     let cause = e.cause.lock().clone();
-    if !matches!(cause, RubyValue::Object(_)) {
+    if !shown.add(&cause) {
         return;
     }
-    write_exception(&cause, at, highlight, reverse, out);
+    write_exception(&cause, at, highlight, reverse, shown, out);
 }
 
 /// CRuby's `rb_error_write0` (`eval_error.c:323`) -- the one renderer behind
@@ -1762,7 +1828,8 @@ fn render_exception(
             "Traceback (most recent call last):\n".to_string()
         });
     }
-    write_exception(exc_value, at, highlight, reverse, out);
+    let mut shown = ShownCauses::default();
+    write_exception(exc_value, at, highlight, reverse, &mut shown, out);
 }
 
 /// The banner-less body, which is also what each `cause` recurses into -- one
@@ -1772,16 +1839,17 @@ fn write_exception(
     at: Option<&str>,
     highlight: bool,
     reverse: bool,
+    shown: &mut ShownCauses,
     out: &mut String,
 ) {
     if reverse {
-        show_cause(exc_value, at, highlight, reverse, out);
+        show_cause(exc_value, at, highlight, reverse, shown, out);
         print_backtrace(exc_value, true, out);
         print_errinfo(exc_value, at, highlight, out);
     } else {
         print_errinfo(exc_value, at, highlight, out);
         print_backtrace(exc_value, false, out);
-        show_cause(exc_value, at, highlight, reverse, out);
+        show_cause(exc_value, at, highlight, reverse, shown, out);
     }
 }
 

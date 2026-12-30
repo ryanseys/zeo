@@ -254,7 +254,14 @@ pub fn build_out_of_tree(
         build_extension(&ext_dir, jobs())?;
     }
     if std::fs::rename(&scratch, &dir).is_err() {
-        // The winner's directory is already there; ours is redundant.
+        // A directory without its products is not a winner's: a restored CI
+        // cache keeps `target/`'s directories and drops their files. It
+        // would block this rename for good, so it is replaced.
+        if products_in(&dir).is_none() {
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::rename(&scratch, &dir);
+        }
+        // Otherwise a winner's directory is there and ours is redundant.
         let _ = std::fs::remove_dir_all(&scratch);
     }
     products_in(&dir).ok_or_else(|| {

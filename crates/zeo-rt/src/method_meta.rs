@@ -784,11 +784,10 @@ pub(crate) fn alias_origin(
     }
     let origin = match lookup(class, kind, name) {
         Some(meta) => meta.original_name.map(|o| born_as(class, kind, &meta, o)),
-        None => crate::dispatch::alias_target(class, name)
-            .or_else(|| {
-                let (owner, kind) = resolved_home(owner_of(class, kind, name).unwrap_or(class), kind);
-                crate::core_aliases::alias_of(owner, kind, name.name_str()).map(Symbol::intern)
-            }),
+        None => crate::dispatch::alias_target(class, name).or_else(|| {
+            let (owner, kind) = resolved_home(owner_of(class, kind, name).unwrap_or(class), kind);
+            crate::core_aliases::alias_of(owner, kind, name.name_str()).map(Symbol::intern)
+        }),
     };
     origin.filter(|&origin| origin != name)
 }
@@ -871,6 +870,7 @@ pub(crate) fn definition(
     let Some(source) = meta.and_then(|m| m.source) else {
         // A builtin, or a user's alias of one.
         let owner = match origin == name {
+            true if kind == MethodKind::Instance => crate::dispatch::body_owner(owner, name),
             true => owner,
             false => owner_of(owner, kind, origin).unwrap_or(owner),
         };

@@ -29,6 +29,7 @@ impl TagInfo {
 }
 
 /// One lowered expression's value.
+#[derive(Clone, Copy)]
 pub(crate) enum Operand {
     /// `nil` -- no payload.
     Nil,
@@ -51,6 +52,27 @@ pub(crate) enum Operand {
         owned: bool,
         tag: TagInfo,
     },
+    /// A value whose first two words are in registers, for a result that is
+    /// nearly always a number. `tag` and `payload` always hold them. When
+    /// `tag` says heap, the whole value is also in `ss`, which is what owns
+    /// or borrows it; when it does not, `ss` holds nothing yet, and
+    /// `ownership::addr_of` writes the pair there for a reader that wants an
+    /// address.
+    Regs {
+        tag: ir::Value,
+        payload: ir::Value,
+        ss: ir::StackSlot,
+        owned: bool,
+    },
+}
+
+/// Where a body's value goes.
+#[derive(Clone, Copy)]
+pub(crate) enum Dest {
+    /// Moved into fresh storage at this address.
+    Mem(ir::Value),
+    /// Into the registers an int lane answers in (`int_lane::answer`).
+    Lane,
 }
 
 impl Operand {
@@ -61,6 +83,7 @@ impl Operand {
             Operand::Float(_) => TagInfo::Known(ValueTag::Float as u8),
             Operand::Bool(_) => TagInfo::Known(ValueTag::Bool as u8),
             Operand::Slot { tag, .. } | Operand::Ptr { tag, .. } => *tag,
+            Operand::Regs { .. } => TagInfo::Unknown,
         }
     }
 
@@ -76,7 +99,9 @@ impl Operand {
     pub fn owned(&self) -> bool {
         match self {
             Operand::Nil | Operand::Int(_) | Operand::Float(_) | Operand::Bool(_) => false,
-            Operand::Slot { owned, .. } | Operand::Ptr { owned, .. } => *owned,
+            Operand::Slot { owned, .. }
+            | Operand::Ptr { owned, .. }
+            | Operand::Regs { owned, .. } => *owned,
         }
     }
 }

@@ -20,21 +20,27 @@ use crate::{RubyValue, Signal};
 use parking_lot::Mutex as PlMutex;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 // ---------------------------------------------------------------------------
 // Mutex
 // ---------------------------------------------------------------------------
 
-struct MutexInner {
-    /// The [`execution_id`] of the holder, zero while free.
-    owner: u64,
-    waiters: WaitList,
-}
-
+/// Taking a free lock and freeing one nobody waits for are one atomic
+/// operation each. A thread that has to wait first spins for about as long as
+/// a short critical section takes, because parking costs a hundred of those.
+///
+/// `parked` is what lets an unlock skip the list. It says somebody is on the
+/// list AND nobody has been woken off it since: a woken waiter that has not
+/// run yet will take the lock or find it taken, and waking a second one
+/// meanwhile only adds a context switch. Whoever leaves the list sets it
+/// again for the ones still there.
 pub struct MutexData {
-    inner: PlMutex<MutexInner>,
+    /// The [`execution_id`] of the holder, zero while free.
+    owner: AtomicU64,
+    parked: AtomicBool,
+    waiters: PlMutex<WaitList>,
     /// `.frozen?` state -- flag-only (CRuby allows locking a frozen Mutex,
     /// oracle-verified).
     frozen: AtomicBool,
@@ -56,10 +62,9 @@ impl MutexData {
 
 pub fn mutex_new() -> RubyValue {
     RubyValue::Mutex(Arc::new(MutexData {
-        inner: PlMutex::new(MutexInner {
-            owner: 0,
-            waiters: WaitList::default(),
-        }),
+        owner: AtomicU64::new(0),
+        parked: AtomicBool::new(false),
+        waiters: PlMutex::new(WaitList::default()),
         frozen: AtomicBool::new(false),
     }))
 }
@@ -106,48 +111,102 @@ fn mutex_relock(m: &RMutex) {
     let _ = lock_loop(m, execution_id(), false);
 }
 
+fn take(m: &RMutex, me: u64) -> bool {
+    m.owner
+        .compare_exchange(0, me, Ordering::SeqCst, Ordering::Relaxed)
+        .is_ok()
+}
+
 fn lock_loop(m: &RMutex, me: u64, interruptible: bool) -> Result<(), WaitFailure> {
-    let mut inner = m.inner.lock();
-    // The uncontended path is straight-line: a lock that is free must not
-    // pay for a wait it never enters.
-    if inner.owner == 0 {
-        inner.owner = me;
+    if take(m, me) {
         return Ok(());
     }
-    if inner.owner == me {
-        return Err(WaitFailure::Thread("deadlock; recursive locking"));
-    }
+    let mut first = true;
     loop {
-        if inner.owner == 0 || !note_contended(m, inner.owner) {
-            inner.owner = me;
+        if spin(m, me) {
             return Ok(());
         }
-        if interruptible && same_thread(inner.owner, me) && !super::thread::ignore_deadlock() {
+        let owner = m.owner.load(Ordering::SeqCst);
+        if owner == me {
+            return Err(WaitFailure::Thread("deadlock; recursive locking"));
+        }
+        if owner != 0 && !note_contended(m, owner) {
+            // Its thread ended without freeing it.
+            let _ = m
+                .owner
+                .compare_exchange(owner, 0, Ordering::SeqCst, Ordering::Relaxed);
+            continue;
+        }
+        if interruptible && same_thread(owner, me) && !super::thread::ignore_deadlock() {
             return Err(WaitFailure::Thread(
                 "deadlock; lock already owned by another fiber belonging to the same thread",
             ));
         }
-        let w = inner.waiters.enter();
-        drop(inner);
+        let w = super::wait::Waiter::here();
+        {
+            let mut waiters = m.waiters.lock();
+            // One that was woken and lost the race keeps its place.
+            match std::mem::take(&mut first) {
+                true => waiters.add(w.clone()),
+                false => waiters.add_first(w.clone()),
+            }
+            m.parked.store(true, Ordering::SeqCst);
+        }
+        // An unlock before that store did not see this waiter.
+        if take(m, me) {
+            leave(m, &w);
+            return Ok(());
+        }
         let parked = match interruptible {
             true => park(&w, None, WaitKind::OnThreads),
             false => super::thread::masked(|| park(&w, None, WaitKind::OnThreads)),
         };
-        inner = m.inner.lock();
-        inner.waiters.leave(&w);
-        if parked == Parked::Interrupted {
-            drop(inner);
-            let delivered = check_interrupt();
-            inner = m.inner.lock();
-            if let Err(sig) = delivered {
-                // An unlock may have woken this waiter before it was
-                // interrupted; pass that on.
-                if w.was_woken() && inner.owner == 0 {
-                    inner.waiters.wake_one();
-                }
-                return Err(WaitFailure::Interrupted(sig));
+        leave(m, &w);
+        if parked == Parked::Interrupted
+            && let Err(sig) = check_interrupt()
+        {
+            // An unlock may have woken this waiter before it was interrupted;
+            // pass that on.
+            if m.owner.load(Ordering::SeqCst) == 0 {
+                wake_next(m);
             }
+            return Err(WaitFailure::Interrupted(sig));
         }
+    }
+}
+
+/// Watch a held lock for a moment, and take it if it frees up. Not while the
+/// GVL is armed: its holder cannot run until this thread lets go.
+fn spin(m: &RMutex, me: u64) -> bool {
+    if super::gvl::process_gvl().is_armed() {
+        return take(m, me);
+    }
+    for round in 0..10u32 {
+        match m.owner.load(Ordering::Relaxed) {
+            0 if take(m, me) => return true,
+            owner if owner == me => return false,
+            _ => {}
+        }
+        match round {
+            0..4 => (0..1u32 << (round + 2)).for_each(|_| std::hint::spin_loop()),
+            _ => std::thread::yield_now(),
+        }
+    }
+    false
+}
+
+fn leave(m: &RMutex, w: &Arc<super::wait::Waiter>) {
+    let mut waiters = m.waiters.lock();
+    waiters.leave(w);
+    m.parked.store(waiters.len() > 0, Ordering::SeqCst);
+}
+
+/// The waiter an unlock wakes, if one is due it.
+fn wake_next(m: &RMutex) {
+    if m.parked.load(Ordering::SeqCst) {
+        let mut waiters = m.waiters.lock();
+        m.parked.store(false, Ordering::SeqCst);
+        waiters.wake_one();
     }
 }
 
@@ -158,29 +217,33 @@ fn same_thread(a: u64, b: u64) -> bool {
 
 /// Free `m` on behalf of a thread that has finished.
 pub(super) fn mutex_abandon(m: &RMutex, thread: u64) {
-    let mut inner = m.inner.lock();
-    if inner.owner >> 32 == thread {
-        inner.owner = 0;
-        inner.waiters.wake_one();
+    let owner = m.owner.load(Ordering::SeqCst);
+    if owner >> 32 == thread
+        && m.owner
+            .compare_exchange(owner, 0, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
+    {
+        wake_next(m);
     }
 }
 
 pub fn mutex_unlock(m: &RMutex) -> Result<(), &'static str> {
-    let mut inner = m.inner.lock();
-    match inner.owner {
+    // Only the holder writes over its own id, so the check and the store need
+    // not be one operation.
+    match m.owner.load(Ordering::Relaxed) {
         0 => return Err("Attempt to unlock a mutex which is not locked"),
         o if o != execution_id() => {
             return Err("Attempt to unlock a mutex which is locked by another thread/fiber");
         }
         _ => {}
     }
-    inner.owner = 0;
-    inner.waiters.wake_one();
+    m.owner.store(0, Ordering::SeqCst);
+    wake_next(m);
     Ok(())
 }
 
 pub fn mutex_locked(m: &RMutex) -> bool {
-    let owner = m.inner.lock().owner;
+    let owner = m.owner.load(Ordering::SeqCst);
     owner != 0 && note_contended(m, owner)
 }
 
@@ -188,16 +251,20 @@ pub fn mutex_locked(m: &RMutex) -> bool {
 /// and is now ours; `false` if it was already held (by anyone, including
 /// ourselves -- CRuby never deadlocks on a recursive `try_lock`).
 pub fn mutex_try_lock(m: &RMutex) -> bool {
-    let mut inner = m.inner.lock();
-    let free = inner.owner == 0 || !note_contended(m, inner.owner);
-    if free {
-        inner.owner = execution_id();
+    let me = execution_id();
+    if take(m, me) {
+        return true;
     }
-    free
+    let owner = m.owner.load(Ordering::SeqCst);
+    owner != 0
+        && !note_contended(m, owner)
+        && m.owner
+            .compare_exchange(owner, me, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
 }
 
 pub fn mutex_owned(m: &RMutex) -> bool {
-    m.inner.lock().owner == execution_id()
+    m.owner.load(Ordering::Relaxed) == execution_id()
 }
 
 /// `Mutex#sleep`, and the wait inside `ConditionVariable#wait`: free the

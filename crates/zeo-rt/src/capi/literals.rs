@@ -576,7 +576,9 @@ static ONCE_SITES: std::sync::OnceLock<std::sync::Mutex<crate::FMap<u32, crate::
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_regexp_once_get(site: u32, out: *mut RubyValue) -> i8 {
     let sites = ONCE_SITES.get_or_init(Default::default);
-    let Some(re) = sites.lock().unwrap().get(&site).cloned() else { return 0 };
+    let Some(re) = sites.lock().unwrap().get(&site).cloned() else {
+        return 0;
+    };
     let v = RubyValue::Regexp(re);
     super::leakcheck::created(&v);
     // SAFETY: `out` is the literal's own result slot, which the emitter
@@ -595,7 +597,11 @@ pub unsafe extern "C" fn zeo_rt_regexp_once_put(site: u32, re: *const RubyValue)
         panic!("regexp_once_put on a non-regexp")
     };
     let sites = ONCE_SITES.get_or_init(Default::default);
-    sites.lock().unwrap().entry(site).or_insert_with(|| re.clone());
+    sites
+        .lock()
+        .unwrap()
+        .entry(site)
+        .or_insert_with(|| re.clone());
 }
 
 /// The `RegexpError` raise both wrappers share: construct + stamp the

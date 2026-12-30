@@ -132,7 +132,11 @@ fn an_ancestor_defines(
 ) -> bool {
     let ci = compiler.class(cid);
     let holds = |c: ClassId, class_side: bool| {
-        let bodies = compiler.classes[c.0 as usize]
+        let ci = compiler.class(c);
+        if !reopen && !class_side {
+            return ci.own_method_at.contains_key(name);
+        }
+        let bodies = ci
             .method_history
             .iter()
             .filter(|(m, s, _, _)| *s == class_side && m == name)

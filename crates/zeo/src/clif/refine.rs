@@ -297,7 +297,7 @@ fn lower(
     let argv = if splatted {
         super::call::build_array(fx, args)?
     } else {
-        super::call::build_argv(fx, site, args)?
+        super::call::build_argv_before(fx, site, args, kwargs)?
     };
     let kw = if kwargs.is_empty() {
         fx.b.ins().iconst(fx.em.ptr, 0)

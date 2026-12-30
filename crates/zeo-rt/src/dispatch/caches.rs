@@ -8,7 +8,7 @@ use super::*;
 /// What one call site remembered: the receiver class, and the method that
 /// class resolved to in whichever of the two dispatch shapes served it.
 #[derive(Clone, Copy)]
-enum Cached {
+pub(super) enum Cached {
     /// A generated object -- resolved through the registry's own method table.
     Obj(MethodFn),
     /// A Cranelift-compiled object method (`MethodImpl::CValue`) -- the
@@ -26,6 +26,86 @@ enum Cached {
     IvarRead(u32),
     /// The writer twin: frozen check, slot store, the value answered.
     IvarWrite(u32),
+    /// A registered row no bare `fn` pointer can represent -- a user
+    /// MODULE's bridged method (`MethodImpl::Dynamic`). The registry is
+    /// never dropped, so the row is borrowed rather than cloned.
+    Row(&'static MethodImpl),
+}
+
+/// What `(class, name)` resolves to where resolution is a pure function of
+/// the receiver's class -- the caller has checked [`cacheable_class`]. The
+/// probe order is `send_in_reason`'s for an object and
+/// `send_value_in_reason`'s for anything else, with every probe the quiet
+/// gates rule out left out. `None` = the ordinary route has to answer.
+pub(super) fn resolve_cached(id: ClassId, name: Symbol, recv: &RubyValue) -> Option<Cached> {
+    let registry = REGISTRY.get()?;
+    let builtin_row = || {
+        let hit = registry.flat_value_hit(id, name)??;
+        Some(Cached::Value(hit.f, hit.frame_label))
+    };
+    let RubyValue::Object(o) = recv else {
+        return match crate::runtime_meta::is_boot_singleton(name) {
+            true => None,
+            false => builtin_row(),
+        };
+    };
+    // `ENV` is an ordinary object whose class IS `Object`, and its own
+    // methods are probed by identity ahead of the registry.
+    if id == zeo_abi::OBJECT_CLASS {
+        return None;
+    }
+    Some(match registry.lookup_mro(id, name) {
+        Some(MethodImpl::Static(f)) => Cached::Obj(*f),
+        Some(MethodImpl::CValue(f)) => match registry.accessor_slot(id, name) {
+            Some((slot, true)) => Cached::IvarWrite(slot),
+            Some((slot, false)) => Cached::IvarRead(slot),
+            None => Cached::CObj(*f),
+        },
+        Some(row @ MethodImpl::Dynamic(_)) => Cached::Row(row),
+        // Kernel's methods on an ordinary object. A value subclass runs its
+        // builtin rows against a payload, which is the full send's work.
+        None if o.builtin_root().is_none() => builtin_row()?,
+        None => return None,
+    })
+}
+
+/// Call what a cache remembered. The class matched, so the receiver has the
+/// shape the entry was resolved for.
+#[inline(always)]
+fn call_cached(
+    target: &Cached,
+    box_id: u32,
+    recv: &RubyValue,
+    name: Symbol,
+    args: &[RubyValue],
+    block: Option<RubyValue>,
+) -> Result<RubyValue, Signal> {
+    match (target, recv) {
+        (Cached::Obj(f), RubyValue::Object(o)) => f(o, args, block),
+        (Cached::CObj(f), RubyValue::Object(_)) => {
+            crate::capi::dispatch::call_value_fn(*f, recv, args, block)
+        }
+        (Cached::Value(f, label), _) => with_c_frame(*label, || f.call(recv, args, block)),
+        // The block, if any, is dropped -- an accessor ignores it, exactly
+        // as the trampoline released it.
+        (Cached::IvarRead(slot), RubyValue::Object(o)) if args.is_empty() => {
+            match o.ivar_slot_get(*slot as usize) {
+                Some(v) => Ok(v),
+                None => send_value_in(box_id, recv, name, args, block),
+            }
+        }
+        (Cached::IvarWrite(slot), RubyValue::Object(o)) if args.len() == 1 => {
+            crate::builtins::check_frozen(recv)?;
+            match o.ivar_slot_set(*slot as usize, args[0].clone()) {
+                Ok(()) => Ok(args[0].clone()),
+                Err(_) => send_value_in(box_id, recv, name, args, block),
+            }
+        }
+        (Cached::Row(m), RubyValue::Object(o)) => m.call(o, args, block),
+        // A class id cannot be both shapes (and a wrong-arity accessor call
+        // needs the real ArgumentError), so fall through to the full send.
+        _ => send_value_in(box_id, recv, name, args, block),
+    }
 }
 
 /// One dynamic call site's monomorphic inline cache.
@@ -36,14 +116,10 @@ enum Cached {
 /// probes per call, and that was a third of `bm_rbtree`. A site that keeps
 /// seeing one receiver class remembers the answer and compares a `u32`.
 ///
-/// Filled ONCE and never replaced. A site that sees a second class simply
-/// misses forever and pays what it paid before, which is the trade that keeps
-/// this a plain `OnceLock` -- no tearing to reason about, no `unsafe`, and no
-/// write traffic on the hot path.
-/// Two plain function pointers and a class id, so one site costs 24 bytes of
-/// BSS. A `MethodImpl::Dynamic` -- the `Arc<dyn Fn>` a user MODULE's bridged
-/// method registers as -- is deliberately not cacheable: storing one would put
-/// a fat pointer in every site in the program to serve a minority of them.
+/// Filled ONCE and never replaced, which keeps this a plain `OnceLock` -- no
+/// tearing to reason about, no `unsafe`, and no write traffic on the hot path.
+/// Every other class the site sees is answered by the program-wide
+/// [`method_table`], one probe away.
 pub struct CallSite {
     hit: std::sync::OnceLock<(u32, Cached)>,
     /// The class whose body this site sits in -- [`FCALL`] where ruby asks no
@@ -124,14 +200,6 @@ pub fn send_value_vcall_cached(
     })
 }
 
-/// Fill a site, unless a `def` of `name` still waits for its own line: a site
-/// is filled once and for good, and that `def` may be the answer from there on.
-fn remember<T>(hit: &std::sync::OnceLock<T>, name: Symbol, found: T) {
-    if !super::concealed::name_is_pending(name) {
-        let _ = hit.set(found);
-    }
-}
-
 /// The receiver class a value cache may answer for, or `None` for a receiver
 /// this site must send the slow way.
 ///
@@ -206,90 +274,32 @@ fn cached_send_core_inner(
     // Sending the whole call down the slow route while a hook runs puts that
     // question where it is already asked (`send_in_reason`).
     if let Some(id) = cacheable_class(box_id, recv, gates) {
-        if let Some((cached, target)) = site.hit.get() {
-            if *cached == id.0 {
-                note_dispatch_gated(gates, name);
-                return match (target, recv) {
-                    (Cached::Obj(f), RubyValue::Object(o)) => f(o, args, block),
-                    (Cached::CObj(f), RubyValue::Object(_)) => {
-                        crate::capi::dispatch::call_value_fn(*f, recv, args, block)
-                    }
-                    (Cached::Value(f, label), _) => {
-                        with_c_frame(*label, || f.call(recv, args, block))
-                    }
-                    // The block, if any, is dropped -- an accessor ignores
-                    // it, exactly as the trampoline released it.
-                    (Cached::IvarRead(slot), RubyValue::Object(o)) if args.is_empty() => {
-                        Ok(o.ivar_slot_get(*slot as usize))
-                    }
-                    (Cached::IvarWrite(slot), RubyValue::Object(o)) if args.len() == 1 => {
-                        crate::builtins::check_frozen(recv)?;
-                        o.ivar_slot_set(*slot as usize, args[0].clone());
-                        Ok(args[0].clone())
-                    }
-                    // A class id cannot be both shapes (and a wrong-arity
-                    // accessor call needs the real ArgumentError), so fall
-                    // through to the full send.
-                    _ => send_value_in(box_id, recv, name, args, block),
-                };
-            }
-        } else {
-            // Empty. Resolve once and remember, BEFORE the call, so a
-            // recursive method hits its own site on the way down rather than
-            // only after the outermost frame returns -- which is the shape
-            // `bm_rbtree` and `bm_splay` actually have. The site is vetted
-            // before it fills, so every later hit on it is vetted too.
-            if let Some(reason) = explicit_call_barrier(recv, name, site.caller_class) {
+        let first = site.hit.get();
+        if let Some((cached, target)) = first
+            && *cached == id.0
+        {
+            note_dispatch_gated(gates, name);
+            return call_cached(target, box_id, recv, name, args, block);
+        }
+        // Resolved and remembered BEFORE the call, so a recursive method hits
+        // its own site on the way down rather than only after the outermost
+        // frame returns -- the shape `bm_rbtree` and `bm_splay` have.
+        if let Some(entry) = method_table::entry(id, name, recv)
+            && let Some(target) = &entry.target
+        {
+            // The site is vetted before it fills, so a hit on it is too.
+            if let Some(reason) = vet_denies(entry.vet, site.caller_class) {
                 return missing_or_raise(recv, name, args, block, reason);
             }
-            match recv {
-                RubyValue::Object(o) if id != zeo_abi::OBJECT_CLASS => {
-                    match REGISTRY.get().and_then(|r| r.lookup_mro(id, name)) {
-                        Some(MethodImpl::Static(f)) => {
-                            note_dispatch_gated(gates, name);
-                            remember(&site.hit, name, (id.0, Cached::Obj(*f)));
-                            return f(o, args, block);
-                        }
-                        // A CValue hit that only fell through would make
-                        // every compiled-object call uncached.
-                        Some(MethodImpl::CValue(f)) => {
-                            note_dispatch_gated(gates, name);
-                            // A generated accessor of exactly this class
-                            // caches its SLOT; the first call still runs
-                            // the trampoline (arity truth), hits ride the
-                            // slot from then on.
-                            let cached =
-                                match REGISTRY.get().and_then(|r| r.accessor_slot(id, name)) {
-                                    Some((slot, true)) => Cached::IvarWrite(slot),
-                                    Some((slot, false)) => Cached::IvarRead(slot),
-                                    None => Cached::CObj(*f),
-                                };
-                            remember(&site.hit, name, (id.0, cached));
-                            return crate::capi::dispatch::call_value_fn(*f, recv, args, block);
-                        }
-                        Some(MethodImpl::Dynamic(_)) | None => {}
-                    }
-                }
-                RubyValue::Object(_) => {}
-                _ => {
-                    if !crate::runtime_meta::is_boot_singleton(name)
-                        && let Some(Some(hit)) =
-                            REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
-                    {
-                        note_dispatch_gated(gates, name);
-                        remember(
-                            &site.hit,
-                            name,
-                            (id.0, Cached::Value(hit.f, hit.frame_label)),
-                        );
-                        return with_c_frame(hit.frame_label, || hit.f.call(recv, args, block));
-                    }
-                }
+            if first.is_none() {
+                let _ = site.hit.set((id.0, *target));
             }
+            note_dispatch_gated(gates, name);
+            return call_cached(target, box_id, recv, name, args, block);
         }
     }
-    // Every route the cache did not serve -- a `Class` receiver, a box, a live
-    // overlay, a site that has already seen another class -- still has to ask.
+    // Every route the caches did not serve -- a `Class` receiver, a box, a
+    // patched class, a name only `method_missing` answers -- still has to ask.
     miss(block)
 }
 
@@ -632,7 +642,7 @@ pub fn defined_call(recv: &RubyValue, name: Symbol, caller_class: u32) -> Result
 /// asks is a function of the `(receiver class, name)` pair the cache is
 /// keyed by, so it is answered once, at fill.
 #[derive(Clone, Copy)]
-enum Vet {
+pub(super) enum Vet {
     /// No visibility question at all -- the overwhelmingly common case; a
     /// hit does zero extra work.
     Public,
@@ -646,7 +656,7 @@ enum Vet {
 /// The [`Vet`] for `(class, name)`: [`explicit_call_barrier`]'s instance
 /// walk, split at the caller-dependent step. Only asked for a non-`Class`
 /// receiver -- the class-method half of the barrier never reaches a cache.
-fn method_vet(class: ClassId, name: Symbol) -> Vet {
+pub(super) fn method_vet(class: ClassId, name: Symbol) -> Vet {
     match instance_method_visibility(class, name) {
         None | Some(MethodVisibility::Public) => Vet::Public,
         Some(MethodVisibility::Private) => Vet::Private,
@@ -780,8 +790,10 @@ pub fn class_new_cached(
             // Resolve BEFORE the call fills anything (`CallSite`'s rule),
             // so a recursive constructor hits its own site on the way down.
             None => match resolve_new_hit(class) {
+                // A reopen further down may still bring another `initialize`.
+                Some(_) if super::concealed::name_is_pending(Symbol::intern("initialize")) => None,
                 Some(h) => {
-                    remember(&site.hit, Symbol::intern("initialize"), h);
+                    let _ = site.hit.set(h);
                     site.hit.get()
                 }
                 None => None,
@@ -890,64 +902,22 @@ pub fn send_value_dyn_cached(
         return Err(crate::ractor::moved_object_error());
     }
     if let Some(id) = cacheable_class(box_id, recv, gates) {
-        if let Some((cached, vet, target)) = site.hit.get() {
-            if *cached == id.0 {
-                if let Some(reason) = vet_denies(*vet, caller_class) {
-                    return missing_or_raise(recv, name, args, block, reason);
-                }
-                note_dispatch_gated(gates, name);
-                return match (target, recv) {
-                    (Cached::Obj(f), RubyValue::Object(o)) => f(o, args, block),
-                    (Cached::CObj(f), RubyValue::Object(_)) => {
-                        crate::capi::dispatch::call_value_fn(*f, recv, args, block)
-                    }
-                    (Cached::Value(f, label), _) => {
-                        with_c_frame(*label, || f.call(recv, args, block))
-                    }
-                    _ => send_value_in(box_id, recv, name, args, block),
-                };
-            }
-        } else {
-            // The vet is computed BEFORE the resolution it guards, exactly
-            // as `send_value_cached` runs the barrier before it fills -- and
-            // a denied call fills nothing, so the deny is re-asked (and
-            // re-raised) on every call, the shape the uncached path has.
-            let vet = method_vet(id, name);
+        let first = site.hit.get();
+        let found = match first {
+            Some((cached, vet, target)) if *cached == id.0 => Some((*vet, target)),
+            _ => method_table::entry(id, name, recv)
+                .and_then(|e| e.target.as_ref().map(|target| (e.vet, target))),
+        };
+        if let Some((vet, target)) = found {
+            // Asked before the site fills: a denied call fills nothing.
             if let Some(reason) = vet_denies(vet, caller_class) {
                 return missing_or_raise(recv, name, args, block, reason);
             }
-            match recv {
-                RubyValue::Object(o) if id != zeo_abi::OBJECT_CLASS => {
-                    match REGISTRY.get().and_then(|r| r.lookup_mro(id, name)) {
-                        Some(MethodImpl::Static(f)) => {
-                            note_dispatch_gated(gates, name);
-                            remember(&site.hit, name, (id.0, vet, Cached::Obj(*f)));
-                            return f(o, args, block);
-                        }
-                        Some(MethodImpl::CValue(f)) => {
-                            note_dispatch_gated(gates, name);
-                            remember(&site.hit, name, (id.0, vet, Cached::CObj(*f)));
-                            return crate::capi::dispatch::call_value_fn(*f, recv, args, block);
-                        }
-                        Some(MethodImpl::Dynamic(_)) | None => {}
-                    }
-                }
-                RubyValue::Object(_) => {}
-                _ => {
-                    if !crate::runtime_meta::is_boot_singleton(name)
-                        && let Some(Some(hit)) =
-                            REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
-                    {
-                        note_dispatch_gated(gates, name);
-                        remember(
-                            &site.hit,
-                            name,
-                            (id.0, vet, Cached::Value(hit.f, hit.frame_label)),
-                        );
-                        return with_c_frame(hit.frame_label, || hit.f.call(recv, args, block));
-                    }
-                }
+            if first.is_none() {
+                let _ = site.hit.set((id.0, vet, *target));
             }
+            note_dispatch_gated(gates, name);
+            return call_cached(target, box_id, recv, name, args, block);
         }
     }
     send_value_explicit_in(box_id, recv, name, args, block, caller_class)

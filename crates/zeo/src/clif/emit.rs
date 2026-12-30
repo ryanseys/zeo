@@ -977,8 +977,7 @@ fn emit_program(em: &mut Emitter, analyzed: &Analyzed) -> CResult<FuncId> {
                 &m.name,
                 &m.hir_params,
                 m.node,
-                m.node
-                    .and_then(|n| analyzed.compiler.hir.alias_origin(n)),
+                m.node.and_then(|n| analyzed.compiler.hir.alias_origin(n)),
             )
         })
         .collect();
@@ -1304,50 +1303,54 @@ pub(super) fn main_installs(
     // source resolving nowhere): every row of a class with no body of its
     // own, plus a toplevel-written alias on a class that has one. A row a
     // body site's own `alias` wrote validates at that body's end instead.
-    let unclaimed: Vec<(u32, String)> = analyzed
-        .compiler
-        .classes
-        .iter()
-        .enumerate()
-        .filter(|(i, c)| {
-            !c.builtin_aliases.is_empty()
-                && !((c.is_builtin || c.is_bootstrap)
-                    && !analyzed
-                        .compiler
-                        .builtin_is_reachable(zeo_abi::ClassId(*i as u32)))
-        })
-        .flat_map(|(i, c)| {
-            let mut claimed: Vec<String> = analyzed
-                .compiler
-                .class_body_sites
-                .iter()
-                .filter(|site| site.class.0 as usize == i)
-                .flat_map(|site| super::collect::site_alias_checks(&analyzed.compiler, site))
-                .collect();
-            // A top-level `alias` checks where it stands.
-            if i == 0 {
-                claimed.extend(analyzed.compiler.top_level_aliases.iter().filter_map(|&node| {
-                    let crate::hir::HirNode::AliasMethod { new_name, .. } = &analyzed.compiler.hir[node]
-                    else {
-                        return None;
-                    };
-                    c.builtin_aliases
-                        .iter()
-                        .find(|(new, _, _)| new == new_name)
-                        .map(|(_, terminal, _)| terminal.clone())
-                }));
-            }
-            let mut olds: Vec<String> = c
-                .builtin_aliases
-                .iter()
-                .map(|(_, terminal, _)| terminal.clone())
-                .filter(|old| !claimed.contains(old))
-                .collect();
-            olds.sort_unstable();
-            olds.dedup();
-            olds.into_iter().map(move |old| (i as u32, old))
-        })
-        .collect();
+    let unclaimed: Vec<(u32, String)> =
+        analyzed
+            .compiler
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(i, c)| {
+                !c.builtin_aliases.is_empty()
+                    && !((c.is_builtin || c.is_bootstrap)
+                        && !analyzed
+                            .compiler
+                            .builtin_is_reachable(zeo_abi::ClassId(*i as u32)))
+            })
+            .flat_map(|(i, c)| {
+                let mut claimed: Vec<String> = analyzed
+                    .compiler
+                    .class_body_sites
+                    .iter()
+                    .filter(|site| site.class.0 as usize == i)
+                    .flat_map(|site| super::collect::site_alias_checks(&analyzed.compiler, site))
+                    .collect();
+                // A top-level `alias` checks where it stands.
+                if i == 0 {
+                    claimed.extend(analyzed.compiler.top_level_aliases.iter().filter_map(
+                        |&node| {
+                            let crate::hir::HirNode::AliasMethod { new_name, .. } =
+                                &analyzed.compiler.hir[node]
+                            else {
+                                return None;
+                            };
+                            c.builtin_aliases
+                                .iter()
+                                .find(|(new, _, _)| new == new_name)
+                                .map(|(_, terminal, _)| terminal.clone())
+                        },
+                    ));
+                }
+                let mut olds: Vec<String> = c
+                    .builtin_aliases
+                    .iter()
+                    .map(|(_, terminal, _)| terminal.clone())
+                    .filter(|old| !claimed.contains(old))
+                    .collect();
+                olds.sort_unstable();
+                olds.dedup();
+                olds.into_iter().map(move |old| (i as u32, old))
+            })
+            .collect();
     for (id, old) in unclaimed {
         let cid = fx.cid_value(id);
         let (nptr, nlen) = super::expr::rodata_name(fx, &old);

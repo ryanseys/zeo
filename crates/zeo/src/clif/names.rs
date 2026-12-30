@@ -97,6 +97,15 @@ pub fn trampoline_symbol(owner: &str, name: &str) -> String {
     )
 }
 
+/// The int lane beside `Owner#name`'s body (`int_lane.rs`).
+pub fn int_lane_symbol(owner: &str, name: &str) -> String {
+    format!(
+        "zeo_mi_{}_{}",
+        owner_fragment(owner),
+        crate::names::ident_fragment(name)
+    )
+}
+
 /// The compiled body symbol for class method `Owner.name`.
 pub fn class_method_symbol(owner: &str, name: &str) -> String {
     format!(
