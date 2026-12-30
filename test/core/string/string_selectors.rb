@@ -31,6 +31,10 @@ show { "日本語".encode("EUC-JP").tr("日".encode("EUC-JP"), "x").encode("UTF-
 show { "a\xffb".count("a") }
 show { "a\xffb".delete("b") }
 show { "é".count("é".encode("ISO-8859-1")) }
+
+# A Hash can stand for both of tr's arguments since 4.1.
+p "".method(:tr).arity, "".method(:tr_s).arity
+
 __END__
 ["l", 3, "héo wörd-^\\ aabb", "hélo wörld-^\\ aabb"]
 ["a-z", 12, "é ö-^\\ ", "hélo wörld-^\\ ab"]
@@ -64,3 +68,5 @@ ArgumentError: wrong number of arguments (given 0, expected 1+)
 ArgumentError: invalid byte sequence in UTF-8
 ArgumentError: invalid byte sequence in UTF-8
 Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+-1
+2
