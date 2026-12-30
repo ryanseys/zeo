@@ -4,6 +4,7 @@
 //! queries what lives here.
 
 use super::*;
+use crate::builtins::Side;
 
 pub(super) struct ClassEntry {
     /// The Ruby-visible, fully-qualified name (`"Store::Item"`) -- what
@@ -201,9 +202,10 @@ pub(super) struct ClassEntry {
     /// frozen registry and is consulted only while `runtime_meta` is dormant
     /// and the caller is box 0, so there is NOTHING to invalidate:
     /// post-install definitions all go through the overlay, whose `is_live`
-    /// gate is probed ahead of this on every tier. A GATED ancestry is the one
-    /// thing that could go stale here, and [`flattenable`] keeps it out.
-    pub(super) flat_value: OnceLock<crate::FMap<Symbol, FlatHit>>,
+    /// gate is probed ahead of this on every tier. A GATED name is the one
+    /// thing that could go stale here; it is mapped to `None`, which sends the
+    /// caller to the ordinary walk (see [`gated_names`]).
+    pub(super) flat_value: OnceLock<crate::FMap<Symbol, Option<FlatHit>>>,
     /// The class-receiver twin (`File.read`, `Math.sqrt`): the frozen
     /// `class_methods` rows over the builtin class-method table, flattened.
     /// Frozen-layer-only like `flat_value`, and BOX 0's rows only: it is
@@ -211,8 +213,9 @@ pub(super) struct ClassEntry {
     /// (a boxed caller takes the ordinary walk instead). The runtime overlay
     /// is still probed ahead of it when live. The label rides along for BUILTIN rows
     /// (`'File.read'` -- see [`FlatHit::frame_label`]); user `def self.x`
-    /// rows push their own compiled frames and carry `None`.
-    pub(super) flat_class: OnceLock<crate::FMap<Symbol, (ValueImpl, Option<&'static str>)>>,
+    /// rows push their own compiled frames and carry `None`. A gated name maps
+    /// to an outer `None`, exactly as in `flat_value`.
+    pub(super) flat_class: OnceLock<crate::FMap<Symbol, Option<FlatClassHit>>>,
 }
 
 /// Which box's rows answer for `id`, asked by a caller running in `box_id`.
@@ -233,17 +236,29 @@ fn effective_box(id: ClassId, box_id: u32) -> u32 {
     }
 }
 
-/// Whether a chain may be flattened into a fill-once map.
+/// The names `ancestors` declare behind a `gated` marker on `side`: the ones
+/// a fill-once map must leave to the ordinary walk.
 ///
-/// A class with `gated` rows grows its table part-way through the program --
-/// `require "io/console"` adds 34 rows to `IO`. The flat map is a `OnceLock`
-/// filled by the first dynamic send, so a program that touched an IO before
-/// the require froze the pre-require row set and `echo?` stayed undefined for
-/// the rest of the run, at every call site. Those chains take the ordinary
-/// walk, which reads the gate on each send.
-fn flattenable(ancestors: &[ClassId]) -> bool {
-    !ancestors.iter().any(|&a| crate::builtins::gate::gated(a))
+/// A class with gated rows grows its table part-way through the program --
+/// `require "io/console"` adds 34 rows to `IO` -- while the flat map is a
+/// `OnceLock` filled by the first dynamic send, so a row absent at that moment
+/// would stay undefined at every call site for the rest of the run. Only the
+/// gated NAMES can change, though, and only they are held back. `Kernel` is
+/// gated for the one row `BigDecimal`, and every class inherits `Kernel`:
+/// refusing the whole chain would leave no value method flattened, and so none
+/// cached at its call site.
+///
+/// A name is held back whichever ancestor answers it today, because an arming
+/// gate on a more-derived ancestor shadows a row further up.
+fn gated_names(ancestors: &[ClassId], side: Side) -> impl Iterator<Item = Symbol> {
+    ancestors
+        .iter()
+        .flat_map(move |&a| crate::builtins::gate::gated_rows(a, side))
+        .map(Symbol::intern)
 }
+
+/// `File.read`'s flattened answer: the function and its backtrace label.
+pub(super) type FlatClassHit = (ValueImpl, Option<&'static str>);
 
 /// One flattened dispatch answer: the function, which ancestor supplied it,
 /// and whether it came from a builtin table (a value-subclass payload
@@ -493,12 +508,14 @@ impl ClassRegistry {
     /// entry at all -- the caller must run the ordinary walk; inner `None`
     /// is a genuine miss (proceed to the alias/method_missing tail).
     ///
-    /// A gated ancestry never flattens -- see [`flattenable`].
+    /// A gated name answers the outer `None` too -- see [`gated_names`].
     pub(super) fn flat_value_hit(&self, id: ClassId, name: Symbol) -> Option<Option<FlatHit>> {
         let entry = self.entries.get(&id.0)?;
-        flattenable(&entry.ancestors).then_some(())?;
         let map = entry.flat_value.get_or_init(|| {
-            let mut map = crate::FMap::default();
+            let mut map: crate::FMap<Symbol, Option<FlatHit>> =
+                gated_names(&entry.ancestors, Side::Instance)
+                    .map(|n| (n, None))
+                    .collect();
             // A name `undef`'d part-way up the chain must not be flattened in
             // from ABOVE that point -- `Complex` undefines `positive?`, so the
             // `Numeric` row behind it may never reach this table. Collected as
@@ -513,12 +530,12 @@ impl ClassRegistry {
                     blocked.extend(anc_entry.undefined_methods.iter().copied());
                     for (&(b, sym), &f) in &anc_entry.value_methods {
                         if b == 0 && !blocked.contains(&sym) {
-                            map.entry(sym).or_insert(FlatHit {
+                            map.entry(sym).or_insert(Some(FlatHit {
                                 f,
                                 owner: anc,
                                 builtin: false,
                                 frame_label: None,
-                            });
+                            }));
                         }
                     }
                 }
@@ -529,19 +546,19 @@ impl ClassRegistry {
                             continue;
                         }
                         if let Some(f) = lookup(n) {
-                            map.entry(sym).or_insert(FlatHit {
+                            map.entry(sym).or_insert(Some(FlatHit {
                                 f: ValueImpl::Rust(f),
                                 owner: anc,
                                 builtin: true,
                                 frame_label: c_frame_label(anc, sym, '#'),
-                            });
+                            }));
                         }
                     }
                 }
             }
             map
         });
-        let hit = map.get(&name).copied();
+        let hit = map.get(&name).copied().map_or(Some(None), |h| h.map(Some))?;
         // The flattened winner may be a row whose UNIT has not run. The map
         // is fill-once, so it cannot be filtered as it is built -- answering
         // "cannot say" instead sends the caller down the real walk, which
@@ -562,16 +579,18 @@ impl ClassRegistry {
         &self,
         id: ClassId,
         name: Symbol,
-    ) -> Option<(ValueImpl, Option<&'static str>)> {
+    ) -> Option<FlatClassHit> {
         let entry = self.entries.get(&id.0)?;
-        flattenable(std::slice::from_ref(&id)).then_some(())?;
         // See `flat_value_hit`: this map is keyed on `id` alone, so one
         // question answers for the whole of it.
         if super::concealed::is_concealed(id.0, name, true) {
             return None;
         }
         let map = entry.flat_class.get_or_init(|| {
-            let mut map = crate::FMap::default();
+            let mut map: crate::FMap<Symbol, Option<FlatClassHit>> =
+                gated_names(std::slice::from_ref(&id), Side::Class)
+                    .map(|n| (n, None))
+                    .collect();
             // The rows every caller may see: the shared ones, plus -- when
             // the CLASS itself belongs to a box -- that box's, which for such
             // a class are the only ones it has. `box::Thrower.go` called from
@@ -585,7 +604,7 @@ impl ClassRegistry {
             let owner_box = crate::boxes::class_box(id);
             for (&(bx, sym), &f) in &entry.class_methods {
                 if bx == 0 || bx == owner_box {
-                    map.entry(sym).or_insert((f, None));
+                    map.entry(sym).or_insert(Some((f, None)));
                 }
             }
             if let Some(lookup) = crate::builtins::class_method_table(id) {
@@ -593,13 +612,13 @@ impl ClassRegistry {
                     if let Some(f) = lookup(n) {
                         let sym = Symbol::intern(n);
                         map.entry(sym)
-                            .or_insert((ValueImpl::Rust(f), c_frame_label(id, sym, '.')));
+                            .or_insert(Some((ValueImpl::Rust(f), c_frame_label(id, sym, '.'))));
                     }
                 }
             }
             map
         });
-        map.get(&name).copied()
+        map.get(&name).copied().flatten()
     }
 
     /// Registers the no-`initialize` allocator backing `Class#allocate` --

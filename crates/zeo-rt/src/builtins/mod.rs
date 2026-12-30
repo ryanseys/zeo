@@ -1396,6 +1396,19 @@ pub(crate) mod gate {
             || super::side_of(id, super::Side::Class).is_some_and(|m| m.has_gated)
     }
 
+    /// The names `id` declares behind a gate on `side`, open or not.
+    pub(crate) fn gated_rows(id: ClassId, side: super::Side) -> impl Iterator<Item = &'static str> {
+        super::side_of(id, side)
+            .filter(|m| m.has_gated)
+            .into_iter()
+            .flat_map(|m| {
+                (m.names)()
+                    .iter()
+                    .copied()
+                    .filter(|n| (m.gate)(n).is_some())
+            })
+    }
+
     /// One gated class's six filtered fn-pointer views: the class's own
     /// table with the rows the gate hides taken out.
     pub(crate) struct Views {
