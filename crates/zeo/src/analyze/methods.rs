@@ -900,6 +900,9 @@ pub(super) fn record_activation(
     ) else {
         return false;
     };
+    if super::usings::refines_at_run_time(compiler, module) {
+        return false;
+    }
     compiler.activations.push(crate::compiler::Activation {
         marker: stmt,
         module,

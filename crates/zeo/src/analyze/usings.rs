@@ -7,8 +7,8 @@
 //! meet in one file, the compile-time ones take slots too, filled before the
 //! first statement, so that one covered call has one ordered list to ask.
 
-use crate::compiler::{Compiler, EvalActivation, FSet, UsingSlots};
-use crate::hir::{ArrayElem, HirNode, NodeId, StrPart};
+use crate::compiler::{ClassId, Compiler, EvalActivation, FSet, UsingSlots};
+use crate::hir::{ArrayElem, Hir, HirNode, NodeId, Span, StrPart};
 use crate::lower::defs::send_using_at_run_time;
 
 /// Turn every `using` inside an undecided `if` into the call it is.
@@ -31,6 +31,37 @@ pub(super) fn send_guarded_usings(compiler: &mut Compiler, stmt: NodeId) {
         }
         _ => {}
     }
+}
+
+/// Every `refine` that is a real call, and where it is written.
+fn run_time_refines(hir: &Hir) -> Vec<(NodeId, Span)> {
+    hir.iter_with_ids()
+        .filter(|(_, node)| {
+            matches!(node, HirNode::Call { receiver: None, name, block, block_arg, .. }
+                if name == "refine" && (block.is_some() || block_arg.is_some()))
+        })
+        .filter_map(|(id, _)| Some((id, hir.span(id)?.known()?)))
+        .collect()
+}
+
+/// Whether the body of `module` calls `refine` as it runs, so that only the run
+/// time knows its refinements.
+pub(super) fn refines_at_run_time(compiler: &mut Compiler, module: ClassId) -> bool {
+    let hir = &compiler.hir;
+    let calls = compiler
+        .run_time_refines
+        .get_or_insert_with(|| run_time_refines(hir));
+    !calls.is_empty()
+        && compiler
+            .class_body_sites
+            .iter()
+            .filter(|site| site.class == module)
+            .filter_map(|site| hir.span(site.def_node?)?.known())
+            .any(|body| {
+                calls
+                    .iter()
+                    .any(|(_, c)| c.file == body.file && body.start <= c.start && c.end <= body.end)
+            })
 }
 
 /// Give every run-time `using` its slots, in source order.
@@ -58,6 +89,25 @@ pub(super) fn resolve(compiler: &mut Compiler) {
                     module: None,
                 });
             }
+        }
+    }
+    // A refinement is active in the block that writes it. A package has no
+    // slots: its own `using` of such a module is refused already.
+    if compiler.hir.pkg_build.is_none() {
+        for (node, span) in run_time_refines(&compiler.hir) {
+            let HirNode::Call { block: Some(_), .. } = &compiler.hir[node] else {
+                continue;
+            };
+            dynamic.insert(span.file);
+            compiler.eval_activations.push(EvalActivation {
+                marker: node,
+                file: span.file,
+                // Past the call itself, whose method is `Module`'s.
+                start: span.start + 1,
+                end: span.end,
+                main: false,
+                module: None,
+            });
         }
     }
     if dynamic.is_empty() {
@@ -138,6 +188,8 @@ fn refinable_names(compiler: &Compiler) -> Option<FSet<String>> {
                 {
                     return None;
                 }
+                // A file the run time loads can refine anything.
+                "require" | "require_relative" | "load" if !args.is_empty() => return None,
                 _ => {}
             },
             _ => {}

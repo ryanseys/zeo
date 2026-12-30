@@ -702,6 +702,14 @@ fn syms_to_array(names: Vec<crate::Symbol>) -> RubyValue {
     ))
 }
 
+/// `Refinement` gave these two up: a refinement copies methods in instead.
+fn refuse_refinement(recv: &RubyValue, name: &str) -> Result<(), crate::Signal> {
+    if crate::dispatch::class_is_refinement(recv_cid(recv)) {
+        return Err(type_error!("Refinement#{name} has been removed"));
+    }
+    Ok(())
+}
+
 ruby_class! {
     Module = zeo_abi::MODULE_CLASS < zeo_abi::OBJECT_CLASS;
 
@@ -1139,9 +1147,11 @@ ruby_class! {
     // module's instance methods into the receiver's runtime ancestry. The plain
     // class-body form resolves statically; this serves the runtime shapes.
     def "include" (recv, *args, &_block) {
+        refuse_refinement(recv, "include")?;
         crate::runtime_meta::runtime_include(recv, args)
     }
     def "prepend" (recv, *args, &_block) {
+        refuse_refinement(recv, "prepend")?;
         crate::runtime_meta::runtime_prepend(recv, args)
     }
     // The PRIMITIVES `include`/`Object#extend` are defined in terms of, private

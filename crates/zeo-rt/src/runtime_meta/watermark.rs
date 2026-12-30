@@ -1127,6 +1127,7 @@ pub fn runtime_refine(
         );
     }
     mark_live();
+    crate::eval::refine_called(module);
     let val = RubyValue::Class(new_id);
     with_body_frame(new_id, || body.call_with_self(&val, &[]))?;
     Ok(val)
@@ -1195,7 +1196,9 @@ pub fn refinement_import_methods(
             // emits a value bridge per method, and it takes `self` as a plain
             // `RubyValue`, so it passes straight through.
             let value_body = crate::dispatch::value_method(*mid, 0, name)
-                .map(|f| RProc::with_self_and_block(f.into_fn(), RubyValue::Nil, -1, true));
+                .map(|f| RProc::with_self_and_block(f.into_fn(), RubyValue::Nil, -1, true))
+                // A module built at run time keeps its own.
+                .or_else(|| overlay_value_body(*mid, name));
             let mut w = maps().classes.write().unwrap();
             let e = w.entry(hid.0).or_insert_with(OverlayEntry::delta);
             e.methods.insert(name, body);

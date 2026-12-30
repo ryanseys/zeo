@@ -239,6 +239,12 @@ pub extern "C" fn zeo_rt_using_slots_ensure(n: u32) {
     crate::eval::ensure_using_slots(n);
 }
 
+/// The `refine` called next fills activation slot `slot` for its block.
+#[unsafe(no_mangle)]
+pub extern "C" fn zeo_rt_refine_slot_set(slot: u32) {
+    crate::eval::refine_slot_set(slot);
+}
+
 /// A slot whose activation the compiler decided, filled before the program's
 /// first statement.
 #[unsafe(no_mangle)]

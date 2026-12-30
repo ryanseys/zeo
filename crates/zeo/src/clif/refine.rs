@@ -46,6 +46,14 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
     else {
         return Ok(None);
     };
+    if name == "refine"
+        && let Some(slots) = fx.an.compiler.using_slots.get(&site).copied()
+    {
+        let slot = i64::from(fx.using_base + slots.module);
+        let slot = fx.b.ins().iconst(types::I32, slot);
+        fx.call("zeo_rt_refine_slot_set", &[slot]);
+        return Ok(None);
+    }
     if let Some(slots) = fx.an.compiler.using_slots.get(&site).copied()
         && let [ArrayElem::Single(module)] = args.as_slice()
     {

@@ -524,6 +524,8 @@ pub struct Compiler {
     pub(crate) eval_activations: Vec<EvalActivation>,
     /// The slots each run-time `using` call fills -- see `analyze::usings`.
     pub(crate) using_slots: FMap<NodeId, UsingSlots>,
+    /// Where every `refine` that is a real call is written, once asked for.
+    pub(crate) run_time_refines: Option<Vec<(NodeId, crate::hir::Span)>>,
     /// The names a run-time refinement can define, `None` for any name.
     pub(crate) refinable_names: Option<FSet<String>>,
     /// Block call sites whose receiver's STATIC type admits a native inline
@@ -765,6 +767,7 @@ impl Compiler {
             activations: Vec::new(),
             eval_activations: Vec::new(),
             using_slots: FMap::default(),
+            run_time_refines: None,
             refinable_names: None,
             inline_iter_sites: FMap::default(),
             accessor_sites: FMap::default(),

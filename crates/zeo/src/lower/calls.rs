@@ -297,7 +297,7 @@ pub(crate) fn try_lower(
 /// reaching a local of ours and the walk stops there. Over-reporting is the
 /// safe direction (the runtime path is correct, just less direct), so any
 /// scope-maker this misses costs optimization rather than correctness.
-fn closes_over_an_enclosing_local(block: &Node<'_>) -> bool {
+pub(super) fn closes_over_an_enclosing_local(block: &Node<'_>) -> bool {
     struct Free {
         nesting: u32,
         found: bool,

@@ -232,6 +232,7 @@ capi_symbols!(
     literals::zeo_rt_range_new,
     numeric::zeo_rt_rational_digits,
     objects::zeo_rt_record_const_location,
+    kernel::zeo_rt_refine_slot_set,
     dispatch::zeo_rt_refined_send_args_in,
     dispatch::zeo_rt_refined_send_in,
     dispatch::zeo_rt_refined_sym_proc,

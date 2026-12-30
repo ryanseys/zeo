@@ -337,6 +337,20 @@ pub(super) fn mixin(
     Ok(false)
 }
 
+/// Whether a `refine` block calls `include` or `prepend`, which ruby refuses as
+/// the block runs.
+fn mixes_in(block: &ruby_prism::BlockNode<'_>) -> bool {
+    let body = block.body();
+    let Some(body) = body.as_ref().and_then(Node::as_statements_node) else {
+        return false;
+    };
+    body.body().iter().any(|stmt| {
+        stmt.as_call_node().is_some_and(|c| {
+            c.receiver().is_none() && matches!(c.name().as_slice(), b"include" | b"prepend")
+        })
+    })
+}
+
 pub(super) fn refine(
     result: &ParseResult,
     hir: &mut Hir,
@@ -364,20 +378,21 @@ pub(super) fn refine(
     {
         let arg_list: Vec<_> = args.arguments().iter().collect();
         if let (1, Some(block)) = (arg_list.len(), block.as_block_node()) {
-            // A refinement is resolved and installed at COMPILE time, so
-            // its target has to be one zeo can name: a constant, a
-            // constant's `.singleton_class` (aixm refines
+            // Compile time installs a refinement of a target zeo can name: a
+            // constant, a constant's `.singleton_class` (aixm refines
             // `Range.singleton_class` -- class methods), or a constant's
             // `.class` (acpc_table_manager's `refine Time.class()`, which
-            // IS `refine Class`). A genuinely computed one is a real
-            // limitation rather than a syntax question, and saying so
-            // beats "expected a constant name or path", which reads as
-            // though the argument were misspelled.
-            let (target, singleton) = refine_target(&arg_list[0]).ok_or(
-                "`refine` needs a class or module zeo can name at compile time (a constant, \
-                     or a constant's `.singleton_class`), not a computed one -- refinements are \
-                     resolved and installed at compile time (zeo limitation)",
-            )?;
+            // IS `refine Class`). A computed target, and a block that reads
+            // a local of the module's body (sequel's `send include_meth,
+            // Mod`), are the run time's: `using` then activates what it finds.
+            let Some((target, singleton)) = refine_target(&arg_list[0]) else {
+                return Ok(false);
+            };
+            if crate::lower::calls::closes_over_an_enclosing_local(&block.as_node())
+                || mixes_in(&block)
+            {
+                return Ok(false);
+            }
             let holder = match singleton {
                 false => refinement_holder_name(&target),
                 // CRuby prints `#<refinement:#<Class:Range>>` for the

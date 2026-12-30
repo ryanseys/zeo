@@ -307,6 +307,8 @@ thread_local! {
     /// The slots of the `using` call being made, on a module and on `main`.
     static PENDING_USING: std::cell::Cell<Option<(u32, u32)>> =
         const { std::cell::Cell::new(None) };
+    /// The slot of the `refine` call being made: what its block sees.
+    static PENDING_REFINE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 /// Call `using` on `recv` the way ruby does. The method is an ordinary one, so
@@ -341,6 +343,19 @@ pub fn using_called(module: &RubyValue, on_main: bool) -> Result<bool, Signal> {
     };
     using_activate(if on_main { main_slot } else { module_slot }, module)?;
     Ok(true)
+}
+
+/// The next `refine` is the one written at `slot`'s site.
+pub fn refine_slot_set(slot: u32) {
+    PENDING_REFINE.set(Some(slot));
+}
+
+/// `module` has a new refinement, whose block is about to run: activate the
+/// module there.
+pub fn refine_called(module: zeo_abi::ClassId) {
+    if let Some(slot) = PENDING_REFINE.take() {
+        using_fill(slot, module);
+    }
 }
 
 /// Whether a frame label is that of a file or a class body, or of a block in
