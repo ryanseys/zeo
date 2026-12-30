@@ -470,7 +470,20 @@ impl RubyValue {
         self.display_with(&mut recursion::Visited::default())
     }
 
-    /// The builtin-reopen probe `display_with`/`inspect_with` share: a
+    /// Whether this one value -- not its class -- was given a method `name`:
+    /// `def obj.to_s`, an `extend`, or a class's own `def self.to_s`.
+    fn has_own_method(&self, name: Symbol) -> bool {
+        match self {
+            RubyValue::Class(cid) => crate::dispatch::class_method_owner(*cid, name).is_some(),
+            _ => {
+                crate::runtime_meta::singletons_may_answer(crate::runtime_meta::is_live(), self)
+                    && crate::runtime_meta::object_has_singleton_method(self, name)
+            }
+        }
+    }
+
+    /// The probe `display_with`/`inspect_with` share: a method of this value's
+    /// own wins ([`Self::has_own_method`]), and then a builtin reopen -- a
     /// reopened `to_s`/`inspect` on a non-`Object` receiver wins over the
     /// per-variant rendering (`Object` receivers keep their own registry
     /// probe inside the match arms). The result's payload is taken directly
@@ -483,6 +496,17 @@ impl RubyValue {
         name: Symbol,
         seen: &mut recursion::Visited,
     ) -> Option<Result<String, crate::Signal>> {
+        if self.has_own_method(name) {
+            let answer = match crate::dispatch::send_value(self, name, &[], None) {
+                Ok(answer) => answer,
+                Err(sig) => return Some(Err(sig)),
+            };
+            return Some(match answer {
+                RubyValue::Str(s) => Ok(s.lock().to_utf8_lossy().into_owned()),
+                _ if name == crate::symbol::wk::to_s() => Ok(any_to_s(self)),
+                other => other.display_with(seen),
+            });
+        }
         if matches!(self, RubyValue::Object(_))
             || !crate::dispatch::has_display_reopen(self.class_id())
         {
