@@ -971,7 +971,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_ractor_new",
-        params: &[Ptr, Ptr, Usize, Ptr, Ptr, Usize, Ptr],
+        params: &[Ptr, Ptr, Usize, Ptr, Ptr, Ptr, Usize, Ptr],
         ret: Some(I32),
     },
     CapiSig {

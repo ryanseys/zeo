@@ -448,7 +448,14 @@ pub(super) fn ractor_new(fx: &mut Fx, id: NodeId) -> CResult<Option<Operand>> {
             }
         }
     }
-    let argv = crate::clif::call::build_argv(fx, id, &args)?;
+    let null = fx.b.ins().iconst(fx.em.ptr, 0);
+    let splatted = args.iter().any(|a| matches!(a, ArrayElem::Splat(_)));
+    let (argv, argc, list) = if splatted {
+        (null, 0, crate::clif::call::build_array(fx, &args)?)
+    } else {
+        let argv = crate::clif::call::build_argv(fx, id, &args)?;
+        (argv, args.len() as i64, null)
+    };
     let name_ptr = match name_node {
         Some(v) => {
             let op = lower_expr(fx, v)?;
@@ -478,12 +485,12 @@ pub(super) fn ractor_new(fx: &mut Fx, id: NodeId) -> CResult<Option<Operand>> {
     let loc_len =
         fx.b.ins()
             .iconst(fx.em.ptr, if line == 0 { 0 } else { file.len() as i64 });
-    let argc = fx.b.ins().iconst(fx.em.ptr, args.len() as i64);
+    let argc = fx.b.ins().iconst(fx.em.ptr, argc);
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
     let status = fx.call_status(
         "zeo_rt_ractor_new",
-        &[blk, argv, argc, name_ptr, loc_ptr, loc_len, out],
+        &[blk, argv, argc, list, name_ptr, loc_ptr, loc_len, out],
     );
     crate::clif::blocks::catch_break(fx, status, out);
     fx.owned_created += 1;
