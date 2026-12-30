@@ -1070,8 +1070,9 @@ ruby_module! {
     module_function def "abort" cfunc (_recv, *_args) { Err(kernel_abort(__args)) }
     module_function def "exit!" cfunc (_recv, *_args) { Err(kernel_exit_bang(__args)) }
     module_function def "at_exit"(_recv, &block) {
-        let handler = crate::builtins::need_block!(block);
-        let handler = RubyValue::Proc(handler);
+        let Some(handler) = block else {
+            return Err(arg_error!("called without a block"));
+        };
         crate::exec::at_exit_register(handler.clone());
         Ok(handler)
     }
