@@ -246,12 +246,38 @@ pub(crate) fn bind_call_target_once(
     receiver: &Node<'_>,
     read_name: &str,
 ) -> PResult<(NodeId, NodeId, String)> {
-    let recv_expr = lower_node(result, hir, receiver)?;
-    let tmp = hir.gensym("__recv");
-    let bind = hir.push(HirNode::LocalWrite(tmp.clone(), recv_expr));
-    let read_recv = hir.push(HirNode::LocalRead(tmp.clone()));
+    let (bind, tmp) = bind_receiver_once(result, hir, receiver)?;
+    let read_recv = read_receiver(hir, &tmp);
     let read_call = hir.push(HirNode::Call {
         receiver: Some(read_recv),
+/// The name [`bind_receiver_once`] answers for a literal `self` receiver.
+/// `self` needs no binding, and must not get one: `self.count += 1` may call a
+/// PRIVATE `count`/`count=`, which a receiver read back out of a local may not.
+const SELF_RECEIVER: &str = "self";
+
+/// Evaluate a compound assignment's receiver once, answering the statement
+/// that does it and the name [`read_receiver`] reads it back by.
+fn bind_receiver_once(
+    result: &ParseResult,
+    hir: &mut Hir,
+    receiver: &Node<'_>,
+) -> PResult<(NodeId, String)> {
+    let recv = lower_node(result, hir, receiver)?;
+    if receiver.as_self_node().is_some() {
+        return Ok((recv, SELF_RECEIVER.to_string()));
+    }
+    let tmp = hir.gensym("__recv");
+    let bind = hir.push(HirNode::LocalWrite(tmp.clone(), recv));
+    Ok((bind, tmp))
+}
+
+fn read_receiver(hir: &mut Hir, name: &str) -> NodeId {
+    hir.push(match name {
+        SELF_RECEIVER => HirNode::SelfRef,
+        _ => HirNode::LocalRead(name.to_string()),
+    })
+}
+
         name: read_name.to_string(),
         args: Vec::new(),
         kwargs: Vec::new(),
@@ -270,7 +296,7 @@ pub(crate) fn build_call_target_write(
     write_name: &str,
     value: NodeId,
 ) -> NodeId {
-    let write_recv = hir.push(HirNode::LocalRead(tmp.to_string()));
+    let write_recv = read_receiver(hir, tmp);
     push_assignment_call(
         hir,
         HirNode::Call {
@@ -293,7 +319,7 @@ pub(crate) fn guard_safe_target(hir: &mut Hir, safe: bool, tmp: &str, body: Node
     if !safe {
         return body;
     }
-    let recv = hir.push(HirNode::LocalRead(tmp.to_string()));
+    let recv = read_receiver(hir, tmp);
     let cond = hir.push(HirNode::NotNil(recv));
     hir.push(HirNode::If {
         cond,
@@ -332,13 +358,12 @@ pub(crate) fn bind_index_target_once(
     receiver: &Node<'_>,
     index_args: &ruby_prism::ArgumentsNode<'_>,
 ) -> PResult<(Vec<NodeId>, NodeId, String, Vec<IdxTmp>)> {
-    let recv_expr = lower_node(result, hir, receiver)?;
-    let recv_tmp = hir.gensym("__recv");
-    let mut binds = vec![hir.push(HirNode::LocalWrite(recv_tmp.clone(), recv_expr))];
+    let (bind, recv_tmp) = bind_receiver_once(result, hir, receiver)?;
+    let mut binds = vec![bind];
     // EVERY index gets its own binding, for the same reason the receiver does:
     // `h[i(), j()] += 1` must call each index expression exactly once, not once
-    // per `[]`/`[]=` call. A splat index binds its INNER expression (the
-    // array) and re-splats it on both calls.
+    // per `[]`/`[]=` call. A splat index binds the ARRAY it converts to, so
+    // that the conversion happens once too, and re-splats that on both calls.
     let mut idx_tmps = Vec::new();
     for index_node in index_args.arguments().iter() {
         let (splat, idx_expr) = match index_node.as_splat_node() {
@@ -346,7 +371,9 @@ pub(crate) fn bind_index_target_once(
                 let inner = s
                     .expression()
                     .ok_or("a bare `*` has no index expression to bind")?;
-                (true, lower_node(result, hir, &inner)?)
+                let inner = lower_node(result, hir, &inner)?;
+                let all = hir.push(HirNode::ArrayLit(vec![ArrayElem::Splat(inner)]));
+                (true, all)
             }
             None => (false, lower_node(result, hir, &index_node)?),
         };
@@ -357,7 +384,7 @@ pub(crate) fn bind_index_target_once(
             splat,
         });
     }
-    let read_recv = hir.push(HirNode::LocalRead(recv_tmp.clone()));
+    let read_recv = read_receiver(hir, &recv_tmp);
     let args = idx_tmps.iter().map(|t| t.read(hir)).collect();
     let read_call = hir.push(HirNode::Call {
         receiver: Some(read_recv),
@@ -379,7 +406,7 @@ pub(crate) fn build_index_target_write(
     idx_tmps: &[IdxTmp],
     value: NodeId,
 ) -> NodeId {
-    let write_recv = hir.push(HirNode::LocalRead(recv_tmp.to_string()));
+    let write_recv = read_receiver(hir, recv_tmp);
     let mut args: Vec<ArrayElem> = idx_tmps.iter().map(|t| t.read(hir)).collect();
     args.push(ArrayElem::Single(value));
     push_assignment_call(
