@@ -148,7 +148,21 @@ pub unsafe fn method_proc(f: MethodPtr, argc: c_int) -> Result<RProc, Signal> {
             // C method's frame.
             let _block = super::call::BlockFrame::enter(block.clone());
             // `rb_call_super` reads the receiver from here.
-            let _frame = super::call::MethodFrame::enter(recv.clone());
+            // Keywords arrive as a marked Hash. The frame remembers them for
+            // `rb_keyword_given_p`, and the body gets a Hash like any other:
+            // passing it on makes it positional, as in MRI.
+            let keywords = matches!(args.last(), Some(RubyValue::Hash(h))
+                if zeo_rt::value::collections::hash_is_kwargs(h));
+            let _frame = super::call::MethodFrame::enter(recv.clone(), keywords);
+            let unmarked;
+            let args = if keywords {
+                let mut own = args.to_vec();
+                zeo_rt::value::collections::unmark_kwargs_tail(&mut own);
+                unmarked = own;
+                &unmarked[..]
+            } else {
+                args
+            };
             let this = to_value(recv)?;
             let raw: Vec<Value> = args.iter().map(to_value).collect::<Result<_, _>>()?;
 
@@ -477,14 +491,12 @@ crate::cext_fn! {
 
     fn rb_ivar_get(obj: Value, id: Id) -> Value {
         let recv = unsafe { value_of(obj) };
-        let name = RubyValue::Symbol(symbol_of(id));
-        to_value(&zeo_rt::dispatch::instance_variable_get(&recv, &name)?)
+        to_value(&super::object::ivar_read(&recv, symbol_of(id).name_str())?)
     }
 
     fn rb_ivar_set(obj: Value, id: Id, val: Value) -> Value {
         let recv = unsafe { value_of(obj) };
-        let name = RubyValue::Symbol(symbol_of(id));
-        zeo_rt::dispatch::instance_variable_set(&recv, &name, unsafe { value_of(val) })?;
+        super::object::ivar_write(&recv, symbol_of(id).name_str(), unsafe { value_of(val) })?;
         Ok(val)
     }
 }

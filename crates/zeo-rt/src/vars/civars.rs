@@ -261,6 +261,7 @@ pub fn class_ivar_names(class_id: u32) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
+    rows.retain(|(_, name)| !crate::value_ivars::hidden(name));
     rows.sort();
     rows.into_iter().map(|(_, name)| name).collect()
 }

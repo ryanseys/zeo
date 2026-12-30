@@ -208,8 +208,8 @@ crate::cext_fn! {
     /// warning `rb_ivar_get` can emit. Both answer nil for a missing one.
     fn rb_attr_get(obj: Value, id: Id) -> Value {
         let recv = unsafe { value_of(obj) };
-        let name = RubyValue::Symbol(symbol_of(id));
-        to_value(&zeo_rt::dispatch::instance_variable_get(&recv, &name).unwrap_or(RubyValue::Nil))
+        let read = super::object::ivar_read(&recv, symbol_of(id).name_str());
+        to_value(&read.unwrap_or(RubyValue::Nil))
     }
 
     /// `rb_set_class_path(klass, under, name)`: give an anonymous class a

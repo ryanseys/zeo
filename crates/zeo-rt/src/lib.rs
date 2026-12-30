@@ -89,7 +89,8 @@ pub mod signal;
 pub mod value;
 #[doc(hidden)]
 pub use value::collections;
-pub(crate) use value::{ivars, value_ivars};
+pub(crate) use value::ivars;
+pub use value::value_ivars;
 
 pub use arith::*;
 pub use bootstrap::{install_core_constants, install_data_section, register_builtins};

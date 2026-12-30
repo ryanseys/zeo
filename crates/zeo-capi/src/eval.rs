@@ -23,6 +23,7 @@
 //! answer the same thing -- an honest divergence rather than a guess, and it
 //! only shows through an aliased C method asking about itself.
 
+use super::call::{array_with_keywords, with_keywords};
 use super::convert::{to_value, value_of};
 use super::object::{args_of, cstr, send};
 use super::symbol::{Id, symbol_of};
@@ -75,9 +76,9 @@ crate::cext_fn! {
         argv: *const Value,
         f: Option<BlockFunc>,
         arg: Value,
-        _kw: c_int,
+        kw: c_int,
     ) -> Value {
-        unsafe { Ok(rb_block_call(recv, mid, argc, argv, f, arg)) }
+        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_block_call(recv, mid, argc, argv, f, arg))) }
     }
 
     /// `rb_iterate(body, barg, block, barg2)`: run `body`, and any `rb_yield`
@@ -130,16 +131,15 @@ crate::cext_fn! {
         mid: Id,
         argc: c_int,
         argv: *const Value,
-        _kw: c_int,
+        kw: c_int,
     ) -> Value {
-        unsafe { Ok(rb_funcall_passing_block(recv, mid, argc, argv)) }
+        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_funcall_passing_block(recv, mid, argc, argv))) }
     }
 
-    /// The `_kw` spellings. zeo peels a trailing keyword Hash from the
-    /// argument list itself, so the flag adds nothing -- and accepting it
-    /// rather than refusing is what lets a gem written for 3.x compile.
-    fn rb_funcallv_kw(recv: Value, mid: Id, argc: c_int, argv: *const Value, _kw: c_int) -> Value {
-        unsafe { Ok(super::call::rb_funcallv(recv, mid, argc, argv)) }
+    /// The `_kw` spellings: the flag says whether the last argument is the
+    /// call's keywords (see [`with_keywords`]).
+    fn rb_funcallv_kw(recv: Value, mid: Id, argc: c_int, argv: *const Value, kw: c_int) -> Value {
+        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(super::call::rb_funcallv(recv, mid, argc, argv))) }
     }
 
     fn rb_funcallv_public_kw(
@@ -147,9 +147,9 @@ crate::cext_fn! {
         mid: Id,
         argc: c_int,
         argv: *const Value,
-        _kw: c_int,
+        kw: c_int,
     ) -> Value {
-        unsafe { Ok(super::call::rb_funcallv_public(recv, mid, argc, argv)) }
+        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(super::call::rb_funcallv_public(recv, mid, argc, argv))) }
     }
 
     fn rb_funcall_with_block_kw(
@@ -158,9 +158,9 @@ crate::cext_fn! {
         argc: c_int,
         argv: *const Value,
         block: Value,
-        _kw: c_int,
+        kw: c_int,
     ) -> Value {
-        unsafe { Ok(super::call::rb_funcall_with_block(recv, mid, argc, argv, block)) }
+        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(super::call::rb_funcall_with_block(recv, mid, argc, argv, block))) }
     }
 
     /// `rb_check_funcall(recv, mid, argc, argv)`: call, or answer `Qundef`
@@ -181,9 +181,9 @@ crate::cext_fn! {
         mid: Id,
         argc: c_int,
         argv: *const Value,
-        _kw: c_int,
+        kw: c_int,
     ) -> Value {
-        unsafe { Ok(rb_check_funcall(recv, mid, argc, argv)) }
+        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_check_funcall(recv, mid, argc, argv))) }
     }
 
     /// `rb_call_super(argc, argv)`: MRI walks the frame stack for the method
@@ -200,15 +200,18 @@ crate::cext_fn! {
         to_value(&zeo_rt::runtime_meta::send_super_dynamic(&recv, &args, super::call::current_block())?)
     }
 
-    fn rb_call_super_kw(argc: c_int, argv: *const Value, _kw: c_int) -> Value {
-        unsafe { Ok(rb_call_super(argc, argv)) }
+    fn rb_call_super_kw(argc: c_int, argv: *const Value, kw: c_int) -> Value {
+        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_call_super(argc, argv))) }
     }
 
     // ---- yielding --------------------------------------------------------
 
-    fn rb_yield_values_kw(argc: c_int, argv: *const Value, _kw: c_int) -> Value {
-        let args = unsafe { args_of(argc, argv) };
-        to_value(&super::call::yield_to_block(&args)?)
+    fn rb_yield_values_kw(argc: c_int, argv: *const Value, kw: c_int) -> Value {
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(super::call::rb_yield_values2(argc, argv))
+            })
+        }
     }
 
     /// `rb_yield_splat(ary)`: yield the array's elements as separate
@@ -221,8 +224,8 @@ crate::cext_fn! {
         to_value(&super::call::yield_to_block(&args)?)
     }
 
-    fn rb_yield_splat_kw(ary: Value, _kw: c_int) -> Value {
-        unsafe { Ok(rb_yield_splat(ary)) }
+    fn rb_yield_splat_kw(ary: Value, kw: c_int) -> Value {
+        unsafe { Ok(rb_yield_splat(array_with_keywords(ary, kw)?)) }
     }
 
     /// `rb_yield_block(_, _, argc, argv, _)`: `rb_block_call_func_t`'s own
@@ -264,12 +267,10 @@ crate::cext_fn! {
         Ok(())
     }
 
-    /// `rb_keyword_given_p()`: did the call site write `k: v`? zeo peels a
-    /// trailing Hash into keywords at the call, so by the time a C body
-    /// runs, the distinction is gone. False is the answer that makes a
-    /// caller take the positional path, which is the one that works.
+    /// `rb_keyword_given_p()`: did the call site write `k: v`? `ruby.h`'s own
+    /// `rb_scan_args` asks this before it fills a `:` slot.
     fn rb_keyword_given_p() -> c_int {
-        Ok(0)
+        Ok(c_int::from(super::call::keywords_given()))
     }
 
     /// `rb_proc_new(f, arg)`: a `Proc` over a C function.
@@ -298,8 +299,8 @@ crate::cext_fn! {
         to_value(&zeo_rt::dispatch::send_value(&proc, Symbol::intern("call"), &list, None)?)
     }
 
-    fn rb_proc_call_kw(p: Value, args: Value, _kw: c_int) -> Value {
-        unsafe { Ok(rb_proc_call(p, args)) }
+    fn rb_proc_call_kw(p: Value, args: Value, kw: c_int) -> Value {
+        unsafe { Ok(rb_proc_call(p, array_with_keywords(args, kw)?)) }
     }
 
     fn rb_proc_call_with_block_kw(
@@ -307,9 +308,9 @@ crate::cext_fn! {
         argc: c_int,
         argv: *const Value,
         block: Value,
-        _kw: c_int,
+        kw: c_int,
     ) -> Value {
-        unsafe { Ok(super::misc::rb_proc_call_with_block(p, argc, argv, block)) }
+        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(super::misc::rb_proc_call_with_block(p, argc, argv, block))) }
     }
 
     // ---- Method objects --------------------------------------------------
@@ -320,8 +321,8 @@ crate::cext_fn! {
         to_value(&zeo_rt::dispatch::send_value(&meth, Symbol::intern("call"), &args, None)?)
     }
 
-    fn rb_method_call_kw(argc: c_int, argv: *const Value, m: Value, _kw: c_int) -> Value {
-        unsafe { Ok(rb_method_call(argc, argv, m)) }
+    fn rb_method_call_kw(argc: c_int, argv: *const Value, m: Value, kw: c_int) -> Value {
+        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_method_call(argc, argv, m))) }
     }
 
     fn rb_method_call_with_block(argc: c_int, argv: *const Value, m: Value, block: Value) -> Value {
@@ -339,9 +340,9 @@ crate::cext_fn! {
         argv: *const Value,
         m: Value,
         block: Value,
-        _kw: c_int,
+        kw: c_int,
     ) -> Value {
-        unsafe { Ok(rb_method_call_with_block(argc, argv, m, block)) }
+        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_method_call_with_block(argc, argv, m, block))) }
     }
 
     /// `rb_method_boundp(klass, id, ex)`: is the method defined? `ex` nonzero
@@ -434,8 +435,9 @@ crate::cext_fn! {
 
     /// `rb_eval_cmd_kw(cmd, arg, kw)`: run a String as code, or call a Proc.
     /// MRI accepts both, and which one it is decides everything.
-    fn rb_eval_cmd_kw(cmd: Value, arg: Value, _kw: c_int) -> Value {
+    fn rb_eval_cmd_kw(cmd: Value, arg: Value, kw: c_int) -> Value {
         let c = unsafe { value_of(cmd) };
+        let arg = unsafe { array_with_keywords(arg, kw)? };
         match &c {
             RubyValue::Str(s) => {
                 let text = s.lock().to_utf8_lossy().into_owned();
@@ -652,9 +654,13 @@ crate::cext_fn! {
         argc: c_int,
         argv: *const Value,
         _size: *const c_void,
-        _kw: c_int,
+        kw: c_int,
     ) -> Value {
-        enumeratorize(obj, meth, argc, argv)
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                enumeratorize(obj, meth, argc, argv)
+            })
+        }
     }
 
     /// `rb_enum_values_pack(argc, argv)`: one argument is itself, and

@@ -605,13 +605,19 @@ mod tests {
     }
 
     /// A value kind that has no handle refuses rather than answering a tag
-    /// that would make `RB_TYPE_P` lie. Nil and Int are immediates and never
-    /// reach a handle; the same `None` covers the kinds whose MRI tag zeo has
-    /// not established.
+    /// that would make `RB_TYPE_P` lie. Nil is an immediate and never reaches a
+    /// handle; the same `None` covers the kinds whose MRI tag zeo has not
+    /// established.
     #[test]
     fn an_unknown_kind_refuses_a_handle() {
         let _scope = super::super::scope::Scope::enter();
         assert!(builtin_type(&RubyValue::Nil).is_none());
-        assert!(builtin_type(&RubyValue::Int(0)).is_none());
+    }
+
+    /// An Integer reaches a handle only when it is past `FIXNUM_MAX`, and MRI
+    /// calls that a Bignum whatever zeo stores it as.
+    #[test]
+    fn an_integer_past_the_fixnum_range_is_a_bignum() {
+        assert_eq!(builtin_type(&RubyValue::Int(1 << 62)), Some(t::BIGNUM));
     }
 }
