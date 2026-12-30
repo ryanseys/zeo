@@ -211,6 +211,27 @@ pub(crate) fn push_assignment_call(hir: &mut Hir, mut call: HirNode) -> NodeId {
     hir.push(HirNode::Seq(vec![send, read]))
 }
 
+/// The bare setter call inside what [`push_assignment_call`] built, with the
+/// value back in its argument slot. `defined?(a.b = c)` asks about the METHOD
+/// `b=` and never runs it, so there is no assignment value to hand back.
+pub(crate) fn undo_assignment_call(hir: &mut Hir, node: NodeId) -> NodeId {
+    let HirNode::Seq(stmts) = &hir[node] else {
+        return node;
+    };
+    let send = stmts[0];
+    let HirNode::Call { args, .. } = &hir[send] else {
+        return node;
+    };
+    if let Some(&ArrayElem::Single(write)) = args.last()
+        && let HirNode::LocalWrite(_, value) = hir[write]
+        && let HirNode::Call { args, .. } = &mut hir[send]
+        && let Some(slot) = args.last_mut()
+    {
+        *slot = ArrayElem::Single(value);
+    }
+    send
+}
+
 /// At least one index argument. The COUNT is unrestricted: `[]`/`[]=` are
 /// ordinary methods, so `h[a, b] += 1` is just a two-argument `[]` paired with
 /// a three-argument `[]=`, and `Array#[]=` genuinely takes a `(start, length,
@@ -259,6 +280,25 @@ fn read_receiver(hir: &mut Hir, name: &str) -> NodeId {
     })
 }
 
+/// Binds `receiver` to a hidden local (a `HirNode::LocalWrite` statement)
+/// exactly ONCE, then builds `tmp.read_name` against that same binding --
+/// shared by every `obj.attr op= rhs`/`||=`/`&&=` desugar (see their own
+/// call sites in `lower_node`): a receiver expression may have side effects
+/// (`get_obj().attr += 1`), so re-lowering the SAME prism node twice (once
+/// per read/write call) would silently double-evaluate it. Returns `(bind
+/// statement, read call, hidden local's name)` -- the caller combines the
+/// read call with `rhs` however its own operator requires (see
+/// `build_call_target_write`'s docs for the matching write half).
+pub(crate) fn bind_call_target_once(
+    result: &ParseResult,
+    hir: &mut Hir,
+    receiver: &Node<'_>,
+    read_name: &str,
+) -> PResult<(NodeId, NodeId, String)> {
+    let (bind, tmp) = bind_receiver_once(result, hir, receiver)?;
+    let read_recv = read_receiver(hir, &tmp);
+    let read_call = hir.push(HirNode::Call {
+        receiver: Some(read_recv),
         name: read_name.to_string(),
         args: Vec::new(),
         kwargs: Vec::new(),
@@ -280,25 +320,6 @@ pub(crate) fn build_call_target_write(
     let write_recv = read_receiver(hir, tmp);
     push_assignment_call(
         hir,
-/// Binds `receiver` to a hidden local (a `HirNode::LocalWrite` statement)
-/// exactly ONCE, then builds `tmp.read_name` against that same binding --
-/// shared by every `obj.attr op= rhs`/`||=`/`&&=` desugar (see their own
-/// call sites in `lower_node`): a receiver expression may have side effects
-/// (`get_obj().attr += 1`), so re-lowering the SAME prism node twice (once
-/// per read/write call) would silently double-evaluate it. Returns `(bind
-/// statement, read call, hidden local's name)` -- the caller combines the
-/// read call with `rhs` however its own operator requires (see
-/// `build_call_target_write`'s docs for the matching write half).
-pub(crate) fn bind_call_target_once(
-    result: &ParseResult,
-    hir: &mut Hir,
-    receiver: &Node<'_>,
-    read_name: &str,
-) -> PResult<(NodeId, NodeId, String)> {
-    let (bind, tmp) = bind_receiver_once(result, hir, receiver)?;
-    let read_recv = read_receiver(hir, &tmp);
-    let read_call = hir.push(HirNode::Call {
-        receiver: Some(read_recv),
         HirNode::Call {
             receiver: Some(write_recv),
             name: write_name.to_string(),
@@ -427,10 +448,17 @@ pub(crate) fn build_index_target_write(
 /// `lefts`/`rest`/`rights` entry, or a `for`-loop's `index()`. See
 /// `MultiTarget`'s docs for the full shape this covers: local/ivar/cvar/
 /// global/bare-constant/`obj.attr`/`arr[i]`/nested-group targets.
+///
+/// `early` is where a multi-assignment collects the hidden bindings that make
+/// its receivers, index arguments and constant scopes evaluate BEFORE the
+/// right-hand side -- ruby's order for `a.x, b[i], C::D = rhs`, and visible
+/// whenever `rhs` reassigns one of them. `None` is the per-iteration target of
+/// a `for`, which evaluates them as each value arrives.
 pub(crate) fn lower_multi_target(
     result: &ParseResult,
     hir: &mut Hir,
     node: &Node<'_>,
+    mut early: Option<&mut Vec<NodeId>>,
 ) -> PResult<crate::hir::MultiTarget> {
     use crate::hir::MultiTarget;
 
@@ -448,17 +476,10 @@ pub(crate) fn lower_multi_target(
         return Ok(MultiTarget::Local(
             String::from_utf8_lossy(t.name().as_slice()).into_owned(),
         ));
-///
-/// `early` is where a multi-assignment collects the hidden bindings that make
-/// its receivers, index arguments and constant scopes evaluate BEFORE the
-/// right-hand side -- ruby's order for `a.x, b[i], C::D = rhs`, and visible
-/// whenever `rhs` reassigns one of them. `None` is the per-iteration target of
-/// a `for`, which evaluates them as each value arrives.
     }
     if let Some(t) = node.as_instance_variable_target_node() {
         let name = String::from_utf8_lossy(t.name().as_slice())
             .trim_start_matches('@')
-    mut early: Option<&mut Vec<NodeId>>,
             .to_string();
         return Ok(MultiTarget::Ivar(name));
     }
@@ -491,22 +512,6 @@ pub(crate) fn lower_multi_target(
         ));
     }
     if let Some(t) = node.as_constant_path_target_node() {
-        // Same parent-path + leaf split `ConstWrite`'s own `Foo::BAR = v`
-        // lowering uses.
-        let parent = match t.parent() {
-            Some(p) => constant_path_name(&p)?,
-            None => "Object".to_string(), // `::BAR` -- top-level anchored
-        };
-        let name = String::from_utf8_lossy(leaf.as_slice()).into_owned();
-        return Ok(MultiTarget::ScopedConst {
-            scope: parent,
-            name,
-        });
-    }
-    // `obj.attr, ... = ...` -- pre-builds the `attr=` write `Call` right now,
-    // with a synthetic hidden local (`tmp_name`) standing in for "the value
-    // this target receives" -- see `MultiTarget::Call`'s docs for why this
-    // lets codegen reuse the ordinary static/dynamic dispatch machinery with
         let leaf = t.name().expect("a constant path target always has a name");
         // `expr::NAME, ... = ...` -- the scope is a value, so the target is a
         // write of its own, evaluated once.
@@ -527,9 +532,26 @@ pub(crate) fn lower_multi_target(
                 tmp_name,
             });
         }
+        // Same parent-path + leaf split `ConstWrite`'s own `Foo::BAR = v`
+        // lowering uses.
+        let parent = match t.parent() {
+            Some(p) => constant_path_name(&p)?,
+            None => "Object".to_string(), // `::BAR` -- top-level anchored
+        };
+        let name = String::from_utf8_lossy(leaf.as_slice()).into_owned();
+        return Ok(MultiTarget::ScopedConst {
+            scope: parent,
+            name,
+        });
+    }
+    // `obj.attr, ... = ...` -- pre-builds the `attr=` write `Call` right now,
+    // with a synthetic hidden local (`tmp_name`) standing in for "the value
+    // this target receives" -- see `MultiTarget::Call`'s docs for why this
+    // lets codegen reuse the ordinary static/dynamic dispatch machinery with
     // no bespoke attr-write codegen of its own.
     if let Some(t) = node.as_call_target_node() {
         let receiver = lower_node(result, hir, &t.receiver())?;
+        let receiver = evaluate_early(hir, receiver, "__recv", early);
         // `CallTargetNode::name()` is ALREADY the setter name (`:x=`, not
         // `:x`) -- confirmed via `Prism.parse("b.x, b.y = ...")`; appending
         // another `=` here (a real bug, found via this session's own
@@ -551,7 +573,6 @@ pub(crate) fn lower_multi_target(
         });
         return Ok(MultiTarget::Call {
             write_call,
-        let receiver = evaluate_early(hir, receiver, "__recv", early);
             tmp_name,
         });
     }
@@ -559,6 +580,7 @@ pub(crate) fn lower_multi_target(
     // hidden-local trick, targeting `[]=` instead of `attr=`.
     if let Some(t) = node.as_index_target_node() {
         let receiver = lower_node(result, hir, &t.receiver())?;
+        let receiver = evaluate_early(hir, receiver, "__recv", early.as_deref_mut());
         let arg_list: Vec<_> = t
             .arguments()
             .map(|a| a.arguments().iter().collect())
@@ -584,7 +606,6 @@ pub(crate) fn lower_multi_target(
                     let idx = lower_node(result, hir, a)?;
                     ArrayElem::Single(evaluate_early(hir, idx, "__idx", early.as_deref_mut()))
                 }
-        let receiver = evaluate_early(hir, receiver, "__recv", early.as_deref_mut());
             });
         }
         let tmp_name = hir.gensym("__mval");
@@ -617,27 +638,6 @@ pub(crate) fn lower_multi_target(
     )
 }
 
-/// The `before`/`splat`/`after` shape shared by `MultiWriteNode` and a
-/// nested `MultiTargetNode` (both expose the identical `lefts()`/`rest()`/
-/// `rights()` grammar) -- see `MultiTargetGroup`'s docs. An anonymous `*`
-/// splat target (no name at all) is still a clean lowering error, unchanged
-/// from the pre-existing plain-local-only restriction.
-pub(crate) fn lower_multi_target_group(
-    result: &ParseResult,
-    hir: &mut Hir,
-    lefts: ruby_prism::NodeList<'_>,
-    rest: Option<Node<'_>>,
-    rights: ruby_prism::NodeList<'_>,
-) -> PResult<crate::hir::MultiTargetGroup> {
-    let before = lefts
-        .iter()
-        .map(|n| lower_multi_target(result, hir, &n, early.as_deref_mut()))
-        .collect::<PResult<Vec<_>>>()?;
-    let splat = match rest {
-        None => None,
-        // A PARAMETER-context group (`|(a, *r)|`) spells its splat as a
-        // `RestParameterNode` where an assignment-context one uses a
-        // `SplatNode` -- same meaning, and both allow the anonymous form
 /// Move `node`'s evaluation into `early` behind a hidden local, answering the
 /// read of it. A literal or `self` is the same whenever it is evaluated, and
 /// so is anything when there is no `early` to move it to.
@@ -663,6 +663,28 @@ fn evaluate_early(
     hir.push(HirNode::LocalRead(tmp))
 }
 
+/// The `before`/`splat`/`after` shape shared by `MultiWriteNode` and a
+/// nested `MultiTargetNode` (both expose the identical `lefts()`/`rest()`/
+/// `rights()` grammar) -- see `MultiTargetGroup`'s docs. An anonymous `*`
+/// splat target (no name at all) is still a clean lowering error, unchanged
+/// from the pre-existing plain-local-only restriction.
+pub(crate) fn lower_multi_target_group(
+    result: &ParseResult,
+    hir: &mut Hir,
+    lefts: ruby_prism::NodeList<'_>,
+    rest: Option<Node<'_>>,
+    rights: ruby_prism::NodeList<'_>,
+    mut early: Option<&mut Vec<NodeId>>,
+) -> PResult<crate::hir::MultiTargetGroup> {
+    let before = lefts
+        .iter()
+        .map(|n| lower_multi_target(result, hir, &n, early.as_deref_mut()))
+        .collect::<PResult<Vec<_>>>()?;
+    let splat = match rest {
+        None => None,
+        // A PARAMETER-context group (`|(a, *r)|`) spells its splat as a
+        // `RestParameterNode` where an assignment-context one uses a
+        // `SplatNode` -- same meaning, and both allow the anonymous form
         // (`Some(None)`: absorbs and discards the middle slice).
         Some(n) if n.as_rest_parameter_node().is_some() => {
             let r = n.as_rest_parameter_node().unwrap();
@@ -674,7 +696,6 @@ fn evaluate_early(
         }
         // A bare trailing comma with no splat -- `a, = rhs`, `a, b, = rhs` --
         // is prism's `ImplicitRestNode`: an anonymous rest that takes the
-    mut early: Option<&mut Vec<NodeId>>,
         // `before` elements and discards the tail. Identical meaning to a
         // written `a, *_ = rhs` / `a, * = rhs`, so it lowers to the same
         // anonymous-splat `Some(None)`.

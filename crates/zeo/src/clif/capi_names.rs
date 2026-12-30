@@ -349,7 +349,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_defined_method",
-        params: &[Ptr, U32, U8, Ptr],
+        params: &[Ptr, U32, U32, Ptr],
         ret: None,
     },
     CapiSig {

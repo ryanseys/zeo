@@ -38,7 +38,7 @@ pub(crate) use alloc::{
 };
 pub use alloc::{const_miss, construct_by_class_id, user_const_missing};
 pub use caches::{
-    CallSite, ClassMethodSite, ClassNewSite, DynCallerSite, FCALL, class_new_cached,
+    CallSite, ClassMethodSite, ClassNewSite, DynCallerSite, FCALL, class_new_cached, defined_call,
     send_class_cached, send_value_cached, send_value_dyn_cached, send_value_explicit_in,
     send_value_vcall_cached,
 };

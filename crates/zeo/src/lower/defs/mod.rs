@@ -108,7 +108,7 @@ fn bind_pruned_locals(
 /// forms. A `def`/`class`/block/lambda opens a scope of its own, so the walk
 /// stops there -- a name first assigned inside one never becomes a local out
 /// here. (`BTreeSet` so the emitted bindings come out in one order.)
-fn local_writes(node: &Node<'_>) -> std::collections::BTreeSet<String> {
+pub(crate) fn local_writes(node: &Node<'_>) -> std::collections::BTreeSet<String> {
     struct Collect(std::collections::BTreeSet<String>);
     impl<'pr> ruby_prism::Visit<'pr> for Collect {
         fn visit_def_node(&mut self, _: &ruby_prism::DefNode<'pr>) {}

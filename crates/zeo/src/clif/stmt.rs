@@ -1348,6 +1348,9 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
             ownership::discard(fx, op);
             Ok(())
         }
+        // Ruby compiles a `defined?` nobody reads to nothing at all: its
+        // receiver is not even evaluated.
+        HirNode::Defined(..) => Ok(()),
         // Anything else in statement position: try the expression lowering
         // and discard the value (it refuses on its own for shapes outside
         // the slice).
@@ -1395,7 +1398,6 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
         | HirNode::BoxHandle(_)
         | HirNode::LastMatchRef(..)
         | HirNode::SuperCall { .. }
-        | HirNode::Defined(..)
         | HirNode::Call { .. } => {
             let op = lower_expr(fx, stmt)?;
             ownership::discard(fx, op);
