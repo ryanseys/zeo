@@ -290,6 +290,10 @@ pub struct Compiler {
     /// KIND is known, so a shell is created on demand. A container absent from
     /// this map is genuinely undefined and still errors.
     pub shell_kinds: FMap<(u32, String), bool>,
+    /// The `(box, path)` of each class whose definition runs through `eval`
+    /// (`analyze::methods::define_at_run_time`). A later definition of the same
+    /// class has to run there too: this compile has no class to reopen.
+    pub(crate) run_time_classes: FSet<(u32, String)>,
     /// Every constant LEAF name the program assigns anywhere (`NAME = ...`,
     /// `Foo::NAME = ...`), from a read-only scan of the whole node arena --
     /// dead branches and nested scopes included, since it is only ever used to
@@ -719,6 +723,7 @@ impl Compiler {
             top_level_defs: Vec::new(),
             top_level_visibility: std::collections::HashMap::new(),
             shell_kinds: FMap::default(),
+            run_time_classes: FSet::default(),
             assigned_const_names: FSet::default(),
             top_level_const_aliases: FMap::default(),
             const_aliases: FMap::default(),

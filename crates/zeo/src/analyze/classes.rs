@@ -288,6 +288,22 @@ fn resolve_definition_target(
         def_node,
         ..
     } = reg;
+    let scope = cref
+        .last()
+        .map_or_else(String::new, |&c| format!("{}::", compiler.fq_name(c)));
+    let own_path = (
+        box_id,
+        match crate::constpath::ConstPath::parse(name).is_top_anchored() {
+            true => name.trim_start_matches("::").to_string(),
+            false => format!("{scope}{name}"),
+        },
+    );
+    if let Some(def_node) = def_node
+        && compiler.run_time_classes.contains(&own_path)
+        && define_at_run_time(compiler, def_node, own_path.clone())
+    {
+        return Ok(None);
+    }
     // A superclass naming a constant NOTHING in the program defines (irb's
     // `class CallTracer < ::CallTracer`, whose `require "tracer"` already
     // raised `LoadError`): real Ruby evaluates that expression when the
@@ -336,9 +352,11 @@ fn resolve_definition_target(
             superclass = s,
             unit_walk = compiler.unit_walk,
             at = ?crate::analyze::source::source_location(compiler, def_node),
-            "analyze: definition DROPPED -- superclass resolves to nothing"
+            "analyze: definition deferred -- superclass resolves to nothing"
         );
-        defer_unresolved_directive(compiler, def_node, s);
+        if !define_at_run_time(compiler, def_node, own_path) {
+            defer_unresolved_directive(compiler, def_node, s);
+        }
         return Ok(None);
     }
     let path = crate::constpath::ConstPath::parse(name);
@@ -370,7 +388,9 @@ fn resolve_definition_target(
                     )
                     .into());
                 }
-                defer_unresolved_directive(compiler, def_node, prefix);
+                if !define_at_run_time(compiler, def_node, own_path) {
+                    defer_unresolved_directive(compiler, def_node, prefix);
+                }
                 return Ok(None);
             }
             let parent = compiler
