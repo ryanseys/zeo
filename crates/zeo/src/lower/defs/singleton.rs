@@ -39,8 +39,7 @@ pub(crate) fn desugar_singleton_class_defs(
 /// singleton as its cref, answers every such question the way the class-body
 /// path already answers it for `class Foo` in a snippet.
 ///
-/// The lowered statements are never emitted; they exist so `eval_body_source`
-/// can slice the body's own text out of the snippet by their spans.
+/// The lowered statements are never emitted; the body's own text is what runs.
 pub(crate) fn eval_singleton_body(
     result: &ruby_prism::ParseResult,
     hir: &mut Hir,
@@ -59,6 +58,13 @@ pub(crate) fn eval_singleton_body(
         is_module: false,
     });
     hir.pop_span();
+    super::record_body_text(
+        hir,
+        def,
+        &singleton.expression(),
+        singleton.body(),
+        &singleton.end_keyword_loc(),
+    );
     Ok(Some(def))
 }
 

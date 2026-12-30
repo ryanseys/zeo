@@ -37,6 +37,14 @@ fn arm_if_stdio(target: &str) {
     }
 }
 
+/// Set once a program assigns `$/`. Until then `chomp` and `each_line` know
+/// what it holds and need not look it up on every call.
+static RECORD_SEPARATOR_ASSIGNED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn record_separator_assigned() -> bool {
+    RECORD_SEPARATOR_ASSIGNED.load(Ordering::Acquire)
+}
+
 /// `alias $new $old` -- alias name -> the name whose STORAGE it shares.
 ///
 /// A real alias, not a copy: the two names are one slot, and writing
@@ -325,6 +333,9 @@ pub fn global_assign(box_id: u32, name: &str, value: RubyValue) -> Result<(), cr
     match special_of(&target) {
         None => {
             arm_if_stdio(&target);
+            if target == "$/" {
+                RECORD_SEPARATOR_ASSIGNED.store(true, Ordering::Release);
+            }
             // `$VERBOSE` keeps only three states: ruby's setter passes `nil`
             // through and folds everything else to `true`/`false` by
             // truthiness, so `$VERBOSE = 1` reads back as `true`.
@@ -524,6 +535,17 @@ pub fn append_loaded_feature_in(box_id: u32, name: &str) {
     if let RubyValue::Array(a) = global_get(box_id, "$LOADED_FEATURES") {
         a.lock()
             .push(RubyValue::Str(crate::string_new(name.to_string())));
+    }
+}
+
+/// Whether box `box_id`'s `$LOADED_FEATURES` has `path`, spelled in full.
+pub(crate) fn loaded_feature_listed(box_id: u32, path: &str) -> bool {
+    match global_get(box_id, "$LOADED_FEATURES") {
+        RubyValue::Array(a) => a
+            .lock()
+            .iter()
+            .any(|f| matches!(f, RubyValue::Str(s) if s.lock().to_utf8_lossy() == path)),
+        _ => false,
     }
 }
 

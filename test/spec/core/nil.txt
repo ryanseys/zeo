@@ -1,0 +1,7 @@
+# The examples of ruby/spec's core/nil that zeo does not pass.
+# `cargo xtask spec --write core/nil` writes this file.
+singleton_method_spec.rb
+  NilClass#singleton_method raises regardless of whether NilClass defines the method
+to_s_spec.rb
+  NilClass#to_s always returns the same string
+  NilClass#to_s returns a frozen string

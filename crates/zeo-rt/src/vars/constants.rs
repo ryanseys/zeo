@@ -435,10 +435,17 @@ pub fn const_remove(owner_class_id: u32, name: &str) -> Option<RubyValue> {
     if let Some(m) = LOCATIONS.lock().get_mut(&owner_class_id) {
         m.remove(name);
     }
-    CONSTANTS
+    let removed = CONSTANTS
         .lock()
         .get_mut(&owner_class_id)
-        .and_then(|m| m.remove(name))
+        .and_then(|m| m.remove(name))?;
+    if let RubyValue::Class(cid) = &removed
+        && crate::dispatch::class_name(*cid)
+            .is_some_and(|full| full.rsplit("::").next() == Some(name))
+    {
+        crate::runtime_meta::set_name_bound(*cid, false);
+    }
+    Some(removed)
 }
 
 pub fn const_set(owner_class_id: u32, name: &str, value: RubyValue) {
@@ -457,6 +464,7 @@ pub fn const_set(owner_class_id: u32, name: &str, value: RubyValue) {
             _ => name.to_string(),
         };
         crate::runtime_meta::name_runtime_class_if_anonymous(*cid, &qualified);
+        crate::runtime_meta::set_name_bound(*cid, true);
     }
     CONSTANTS
         .lock()

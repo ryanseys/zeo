@@ -584,6 +584,25 @@ pub(crate) fn lower_using(
     Ok(None)
 }
 
+/// Records where the body of a `class`, `module` or `class << self` written in
+/// a run-time snippet starts and ends (see [`Hir::class_body_text`]).
+pub(crate) fn record_body_text(
+    hir: &mut Hir,
+    def: NodeId,
+    header: &Node<'_>,
+    body: Option<Node<'_>>,
+    end_keyword: &ruby_prism::Location<'_>,
+) {
+    if !hir.mode.is_eval() {
+        return;
+    }
+    let mut text = crate::lower::span_of(hir, header);
+    text.start = text.end;
+    text.end = end_keyword.start_offset() as u32;
+    let has_clauses = body.is_some_and(|b| b.as_begin_node().is_some());
+    hir.class_body_text.insert(def, (text, has_clauses));
+}
+
 pub(crate) fn lower_class_body(
     result: &ParseResult,
     hir: &mut Hir,
@@ -1713,6 +1732,7 @@ pub(crate) fn try_lower_definition(
                         hir.const_binding_in_scope(&n),
                         Some(crate::hir::ConstBinding::Values(_))
                     ) || superclass_is_const_set(hir, &n)
+                        || hir.rival_parent_classes.contains(&name)
                 }
             };
             if runtime_parent {
@@ -1761,12 +1781,15 @@ pub(crate) fn try_lower_definition(
             Some(&name),
         )?;
         hir.record_class_def(&name);
-        return Ok(Some(hir.push(HirNode::ClassDef {
+        let def = hir.push(HirNode::ClassDef {
             name,
             superclass,
             body,
             is_module: false,
-        })));
+        });
+        let header = class.superclass().unwrap_or_else(|| class.constant_path());
+        record_body_text(hir, def, &header, class.body(), &class.end_keyword_loc());
+        return Ok(Some(def));
     }
 
     // `module Name ... end` -- see `HirNode::ClassDef`'s docs for why this
@@ -1790,12 +1813,20 @@ pub(crate) fn try_lower_definition(
         }
         let body = lower_class_body(result, hir, module.body(), None, Some(&name))?;
         hir.record_class_def(&name);
-        return Ok(Some(hir.push(HirNode::ClassDef {
+        let def = hir.push(HirNode::ClassDef {
             name,
             superclass: None,
             body,
             is_module: true,
-        })));
+        });
+        record_body_text(
+            hir,
+            def,
+            &module.constant_path(),
+            module.body(),
+            &module.end_keyword_loc(),
+        );
+        return Ok(Some(def));
     }
 
     // `undef :a, :b` in EXPRESSION position -- reached when a class-body

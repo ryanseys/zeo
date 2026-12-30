@@ -811,14 +811,3 @@ fn push_ascii(out: &mut Vec<u8>, text: &str, to: EncodingId) {
     );
 }
 
-/// The byte length a UTF-8 sequence claims from its leading byte (1 for an
-/// ASCII or continuation/invalid byte, else 2..4).
-pub(crate) fn utf8_seq_len(lead: u8) -> usize {
-    match lead {
-        0x00..=0x7F => 1,
-        0xC0..=0xDF => 2,
-        0xE0..=0xEF => 3,
-        0xF0..=0xF7 => 4,
-        _ => 1,
-    }
-}

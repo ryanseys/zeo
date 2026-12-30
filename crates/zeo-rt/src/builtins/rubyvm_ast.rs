@@ -3793,7 +3793,7 @@ mod tests {
                 RubyValue::Nil => "nil".to_string(),
                 RubyValue::Bool(b) => b.to_string(),
                 RubyValue::Int(i) => i.to_string(),
-                RubyValue::Symbol(s) => crate::builtins::symbol::inspect_name(&s.name()),
+                RubyValue::Symbol(s) => crate::builtins::symbol::inspect(*s),
                 other => other.inspect_string(),
             };
         };

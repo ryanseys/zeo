@@ -1,0 +1,7 @@
+# The examples of ruby/spec's core/true that zeo does not pass.
+# `cargo xtask spec --write core/true` writes this file.
+singleton_method_spec.rb
+  TrueClass#singleton_method raises regardless of whether TrueClass defines the method
+to_s_spec.rb
+  TrueClass#to_s always returns the same string
+  TrueClass#to_s returns a frozen string

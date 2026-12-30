@@ -288,8 +288,13 @@ pub(crate) fn eval_class_def(fx: &mut Fx, stmt: NodeId) -> CResult<super::operan
     let (scope, leaf) = crate::hir::split_const_path(&name);
 
     // The owner of the bare name: the scope when one is written, else the
-    // snippet's own cref -- and the top level when it has none.
-    let owner = match scope.filter(|s| !s.is_empty()) {
+    // snippet's own cref -- and the top level when it has none. A leading `::`
+    // names the top level whatever the cref is.
+    let owner = match scope {
+        Some("") => {
+            let top = super::boxes::box_top(fx);
+            super::consts::class_immediate(fx, top)
+        }
         Some(s) => super::consts::const_path_read(fx, stmt, s)?,
         None => {
             // The snippet's own cref when it has one, else its TOP LEVEL --
@@ -380,31 +385,6 @@ fn eval_class_body(
     })
 }
 
-/// One past the end of a `class`/`module` HEADER that starts at `at` -- the
-/// first `\n` or `;` outside a quote, which is where the body begins.
-///
-/// A superclass expression cannot span a line here, so the first newline is
-/// the header's end; the quote tracking is for the `;` case, where
-/// `class X < Struct.new("a;b")` would otherwise cut the header in half.
-fn header_end(src: &str, at: usize) -> Option<usize> {
-    let bytes = src.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut i = at;
-    while i < bytes.len() {
-        let b = bytes[i];
-        match quote {
-            Some(_) if b == b'\\' => i += 1,
-            Some(q) if b == q => quote = None,
-            Some(_) => {}
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'\n' || b == b';' => return Some(i + 1),
-            None => {}
-        }
-        i += 1;
-    }
-    None
-}
-
 /// A node's variant name, for a refusal that has to say WHICH statement it
 /// could not place. `Debug` is derived on every variant, and the name runs to
 /// the first delimiter, so this needs no second table to drift out of step.
@@ -416,9 +396,9 @@ fn node_kind(node: &crate::hir::HirNode) -> String {
     format!("`{}`", &text[..end])
 }
 
-/// The SOURCE TEXT of a body written inside a snippet, sliced from the
-/// statements' own spans -- plus the file and first line they report, so a
-/// backtrace row raised inside it names the same place the snippet does.
+/// The SOURCE TEXT of a body written inside a snippet, plus the file and first
+/// line it reports, so a backtrace row raised inside it names the same place
+/// the snippet does.
 fn eval_body_source(fx: &Fx, stmt: NodeId, body: &[NodeId]) -> CResult<(String, String, u32)> {
     let hir = &fx.an.compiler.hir;
     // The refusal NAMES the class. A refusal that cannot say which body it
@@ -433,7 +413,7 @@ fn eval_body_source(fx: &Fx, stmt: NodeId, body: &[NodeId]) -> CResult<(String, 
     let Some((file, line)) = crate::analyze::source::source_location(&fx.an.compiler, stmt) else {
         return Err(named("a span-less `class`"));
     };
-    let (file, mut line) = (file.to_string(), line);
+    let (file, line) = (file.to_string(), line);
     let (Some(first), Some(last)) = (body.first(), body.last()) else {
         return Ok((String::new(), file, line));
     };
@@ -449,46 +429,25 @@ fn eval_body_source(fx: &Fx, stmt: NodeId, body: &[NodeId]) -> CResult<(String, 
         )));
     };
     // The body's TEXT is what runs -- a class body inside a snippet is one
-    // more `class_eval` of its own source -- so the usual case is one slice
-    // of the snippet between the first and last statement, which keeps every
-    // line number exactly where the snippet put it.
-    let own = hir
-        .span(stmt)
-        .and_then(|s| s.known())
-        .ok_or_else(|| named("a span-less `class`"))?;
-    if a.file == own.file && a.start >= own.start && b.end <= own.end {
+    // more `class_eval` of its own source -- so the usual case is the range the
+    // parser gave between the header and the `end`, which keeps every line
+    // number exactly where the snippet put it.
+    if let Some(&(text, has_clauses)) = hir.class_body_text.get(&stmt)
+        && text.known().is_some()
+        && a.file == text.file
+        && b.file == text.file
+    {
         let src = hir
             .files
-            .get(a.file.0 as usize)
+            .get(text.file.0 as usize)
             .ok_or_else(|| CodegenError::internal("a `class` body from an unknown file"))?;
-        // To the class's own `end`, not to the last STATEMENT's end. A
-        // `class << self` is not a statement -- `lower::defs` splices it into
-        // the enclosing body as a surrogate reopen plus the retagged `def`s --
-        // so the last statement stops short of the `end` that closes the
-        // singleton body, and prism then reports an unterminated `class`.
-        let closing = (own.end as usize)
-            .checked_sub(3)
-            .filter(|&at| src.source.get(at..at + 3) == Some("end"))
-            .filter(|&at| at >= b.end as usize);
-        // From the end of the class HEADER, not from the first statement.
-        // The same splice that loses the closing `end` also loses the
-        // OPENER: with a constant inside `class << self` the first statement
-        // is the one written INSIDE the singleton body, so a slice starting
-        // there produced a body with one `end` too many and prism refused
-        // the whole snippet. Slicing the header off instead hands back
-        // exactly the text the program wrote, openers included.
-        let start = header_end(&src.source, own.start as usize).unwrap_or(a.start as usize);
-        let (start, end) = (
-            start.min(a.start as usize),
-            closing.unwrap_or(b.end as usize).min(src.source.len()),
-        );
-        if start > end {
-            return Err(CodegenError::internal(
-                "a `class` body whose statements run backwards",
-            ));
-        }
-        line = src.line_at(start as u32);
-        return Ok((src.source[start..end].trim_end().to_string(), file, line));
+        let line = src.line_at(text.start);
+        let body = src.source[text.start as usize..text.end as usize].trim_end();
+        let body = match has_clauses {
+            true => format!("begin {body}\nend"),
+            false => body.to_string(),
+        };
+        return Ok((body, file, line));
     }
     // A body analyze REWROTE reaches here: some of its statements are
     // synthesized, and their spans point into a source of analyze's own

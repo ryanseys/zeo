@@ -1,0 +1,5 @@
+# The examples of ruby/spec's core/sizedqueue that zeo does not pass.
+# `cargo xtask spec --write core/sizedqueue` writes this file.
+push_spec.rb
+  SizedQueue#push with Fiber scheduler blocks through the scheduler while the queue is full
+  SizedQueue#push with Fiber scheduler raises ClosedQueueError when the queue is closed while it blocks

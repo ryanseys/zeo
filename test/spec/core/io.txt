@@ -1,0 +1,458 @@
+# The examples of ruby/spec's core/io that zeo does not pass.
+# `cargo xtask spec --write core/io` writes this file.
+advise_spec.rb
+  IO#advise raises a RangeError if len is too big
+  IO#advise raises a RangeError if offset is too big
+  IO#advise raises a TypeError if len cannot be coerced to an Integer
+  IO#advise raises a TypeError if offset cannot be coerced to an Integer
+  IO#advise raises an IOError if the stream is closed
+autoclose_spec.rb
+  IO#autoclose= cannot be set on a closed IO object
+  IO#autoclose? cannot be queried on a closed IO object
+binmode_spec.rb
+  IO#binmode disables newline conversion for #each
+  IO#binmode disables newline conversion for #each_char
+  IO#binmode disables newline conversion for #each_codepoint
+  IO#binmode disables newline conversion for #each_line
+  IO#binmode disables newline conversion for #getc
+  IO#binmode disables newline conversion for #gets
+  IO#binmode disables newline conversion for #read
+  IO#binmode disables newline conversion for #readchar
+  IO#binmode disables newline conversion for #readline
+  IO#binmode disables newline conversion for #readlines
+  IO#binmode raises an IOError on closed stream
+  IO#binmode? raises an IOError on closed stream
+binread_spec.rb
+  IO.binread raises an ArgumentError when not passed a valid length
+  IO.binread raises an Errno::EINVAL when not passed a valid offset
+binwrite_spec.rb
+  IO.binwrite accepts a :mode option
+  IO.binwrite accepts options as a keyword argument
+  IO.binwrite coerces the argument to a string using to_s
+  IO.binwrite doesn't truncate and writes at the given offset after passing empty opts
+  IO.binwrite doesn't truncate the file and writes the given string if an offset is given
+  IO.binwrite raises an error if readonly mode is specified
+buffer/empty_spec.rb
+  IO::Buffer#empty? is false for an invalid slice with a non-zero size
+buffer/for_spec.rb
+  IO::Buffer.for with a block if string is frozen creates a read-only string-backed buffer
+  IO::Buffer.for with a block if string is not frozen locks the original string to prevent modification
+  IO::Buffer.for without a block copies string's contents, creating a separate read-only buffer
+buffer/free_spec.rb
+  IO::Buffer#free with a String-backed buffer created with .string disassociates the buffer from the string and nullifies the buffer
+  IO::Buffer#free with a slice of a buffer nullifies buffer, invalidating the slice
+buffer/initialize_spec.rb
+  IO::Buffer#initialize with size and flags arguments raises ArgumentError if flags is negative
+  IO::Buffer#initialize with size and flags arguments raises IO::Buffer::AllocationError if neither IO::Buffer::MAPPED nor IO::Buffer::INTERNAL is given
+  IO::Buffer#initialize with size and flags arguments raises TypeError with non-Integer flags
+  IO::Buffer#initialize with size argument raises TypeError if size is not an Integer
+buffer/map_spec.rb
+  IO::Buffer.map is shareable across processes
+  IO::Buffer.map with an empty file raises ArgumentError
+  IO::Buffer.map with flags argument when PRIVATE is specified allows mapping read-only files and modifying the buffer
+  IO::Buffer.map with flags argument when PRIVATE is specified is not shared across processes
+  IO::Buffer.map with flags argument when PRIVATE is specified sets private flag on the buffer, making it freely modifiable
+  IO::Buffer.map with size and offset arguments raises ArgumentError if offset is negative
+  IO::Buffer.map with size and offset arguments raises ArgumentError if offset+size is larger than file size
+  IO::Buffer.map with size argument if size is 0 raises ArgumentError
+  IO::Buffer.map with size argument raises ArgumentError if size is larger than file size
+  IO::Buffer.map with size argument raises ArgumentError if size is negative
+  IO::Buffer.map with size argument raises TypeError if size is not an Integer or nil
+buffer/null_spec.rb
+  IO::Buffer#null? is false for a 0-length String-backed buffer created with .for
+  IO::Buffer#null? is false for a 0-length String-backed buffer created with .string
+  IO::Buffer#null? is false for a 0-length slice of a buffer with size > 0
+  IO::Buffer#null? reflects an invalid slice whose source was freed
+buffer/overlap_spec.rb
+  IO::Buffer#and! range checking rejects actual overlap in either address order
+  IO::Buffer#or! range checking rejects actual overlap in either address order
+  IO::Buffer#xor! range checking rejects actual overlap in either address order
+buffer/resize_spec.rb
+  IO::Buffer#resize always clears extra memory
+  IO::Buffer#resize raises TypeError if size is not an Integer
+  IO::Buffer#resize with a String-backed buffer created with .for with a block disallows resizing, raising IO::Buffer::AccessError
+  IO::Buffer#resize with a String-backed buffer created with .string disallows resizing, raising IO::Buffer::AccessError
+  IO::Buffer#resize with a file-backed buffer created with .map resizes private buffer, discarding excess contents
+buffer/string_spec.rb
+  IO::Buffer.string creates a modifiable buffer for the duration of the block
+  IO::Buffer.string creates an external buffer
+  IO::Buffer.string raises ArgumentError if size is negative
+buffer/transfer_spec.rb
+  IO::Buffer#transfer with a slice of a buffer nullifies buffer, invalidating the slice
+buffer/valid_spec.rb
+  IO::Buffer#valid? with a slice can be true for a non-null empty slice
+  IO::Buffer#valid? with a slice is false for a slice of a freed buffer
+  IO::Buffer#valid? with a slice is false for a slice of a freed file-backed buffer
+  IO::Buffer#valid? with a slice is false for a slice of a transferred buffer
+  IO::Buffer#valid? with a slice is independent of null? and empty?
+  IO::Buffer#valid? with a slice when buffer is resized is false when slice becomes outside the buffer
+close_read_spec.rb
+  IO#close_read closes the read end of a duplex I/O stream
+close_spec.rb
+  ! does not finish
+close_write_spec.rb
+  IO#close_write closes the write end of a duplex I/O stream
+  IO#close_write raises an IOError if the stream is readable and not duplexed
+copy_stream_spec.rb
+  ! does not finish
+dup_spec.rb
+  IO#dup always sets the close-on-exec flag for the new IO object
+each_codepoint_spec.rb
+  IO#each_codepoint raises an error if reading invalid sequence
+  IO#each_codepoint raises an exception at incomplete character before EOF when conversion takes place
+each_line_spec.rb
+  IO#each_line uses $/ as the default line separator
+  IO#each_line when passed a String containing one space as a separator tries to convert the passed separator to a String using #to_str
+  IO#each_line when passed an empty String as a separator discards leading newlines
+  IO#each_line when passed an empty String as a separator yields each paragraph
+  IO#each_line when passed chomp and a separator returns an Enumerator that passes the separator and chomp to the method when no block is given
+  IO#each_line when passed chomp and a separator yields each line without separator to the passed block
+  IO#each_line when passed chomp and empty line as a separator returns an Enumerator that passes the separator, limit and chomp to the method when no block is given
+  IO#each_line when passed chomp and empty line as a separator yields each paragraph without trailing new line characters
+  IO#each_line when passed chomp and nil as a separator yields self's content
+  IO#each_line when passed chomp raises exception when options passed as Hash
+  IO#each_line when passed chomp, nil as a separator, and a limit yields each line of limit size without truncating trailing new line character
+  IO#each_line with both separator and limit when a block is given when passed an empty String as a separator discards leading newlines
+  IO#each_line with both separator and limit when a block is given when passed an empty String as a separator yields each paragraph
+  IO#each_line with limit does not accept Integers that don't fit in a C off_t
+  IO#each_line with limit when limit is 0 raises an ArgumentError
+  IO#each_line with no separator makes line count accessible via $.
+external_encoding_spec.rb
+  IO#external_encoding with 'a' mode when Encoding.default_external != Encoding.default_internal returns the value of Encoding.default_external when the instance was created
+  IO#external_encoding with 'a' mode when Encoding.default_external == Encoding.default_internal returns the value of Encoding.default_external when the instance was created
+  IO#external_encoding with 'a+' mode when Encoding.default_external != Encoding.default_internal returns the value of Encoding.default_external when the instance was created
+  IO#external_encoding with 'a+' mode when Encoding.default_external == Encoding.default_internal returns the value of Encoding.default_external when the instance was created
+  IO#external_encoding with 'r' mode when Encoding.default_external == Encoding.default_internal returns the value of Encoding.default_external when the instance was created
+  IO#external_encoding with 'r+' mode when Encoding.default_external != Encoding.default_internal returns the value of Encoding.default_external when the instance was created
+  IO#external_encoding with 'r+' mode when Encoding.default_external == Encoding.default_internal returns the value of Encoding.default_external when the instance was created
+  IO#external_encoding with 'w' mode when Encoding.default_external != Encoding.default_internal returns the value of Encoding.default_external when the instance was created
+  IO#external_encoding with 'w' mode when Encoding.default_external == Encoding.default_internal returns the value of Encoding.default_external when the instance was created
+  IO#external_encoding with 'w+' mode when Encoding.default_external != Encoding.default_internal returns the value of Encoding.default_external when the instance was created
+  IO#external_encoding with 'w+' mode when Encoding.default_external == Encoding.default_internal returns the value of Encoding.default_external when the instance was created
+flush_spec.rb
+  IO#flush on a pipe raises Errno::EPIPE if sync=false and the read end is closed
+  IO#flush raises IOError on closed stream
+for_fd_spec.rb
+  IO.for_fd coerces mode with #to_int when passed in options
+  IO.for_fd coerces mode with #to_str when passed in options
+  IO.for_fd ignores the :encoding option when the :external_encoding option is present
+  IO.for_fd ignores the :encoding option when the :internal_encoding option is present
+  IO.for_fd ignores the :internal_encoding option when the same as the external encoding
+  IO.for_fd raises an error if passed conflicting binary/text mode two ways
+  IO.for_fd raises an error if passed matching binary/text mode two ways
+  IO.for_fd raises an error if passed modes two ways
+  IO.for_fd raises an error when trying to set both binmode and textmode
+foreach_spec.rb
+  IO.foreach sets $_ to nil
+  IO.foreach updates $. with each yield
+  IO.foreach when no block is given returns an Enumerator that passes keyword arguments to IO.foreach
+  IO.foreach when passed name, object calls #to_str to convert the object to a separator
+  IO.foreach when passed name, object when the object is an Integer defaults to $/ as the separator
+  IO.foreach when passed name, object when the object is an Integer does not accept Integers that don't fit in a C off_t
+  IO.foreach when passed name, object when the object is an Integer uses the object as a limit if it is an Integer
+  IO.foreach when passed name, object when the object is an Integer when passed limit raises ArgumentError when passed 0 as a limit
+  IO.foreach when passed name, object when the object is an options Hash raises TypeError exception
+  IO.foreach when passed name, object when the object is neither Integer nor String raises TypeError exception
+  IO.foreach when passed name, object, keyword arguments when the first object is a String uses the keyword arguments as options
+  IO.foreach when passed name, object, keyword arguments when the first object is an Integer uses the keyword arguments as options
+  IO.foreach when passed name, object, keyword arguments when the first object is not a String or Integer uses the keyword arguments as options
+  IO.foreach when passed name, object, object when the first object is a String calls #to_int to convert the second object
+  IO.foreach when passed name, object, object when the first object is not a String or Integer calls #to_int to convert the second object
+  IO.foreach when passed name, object, object when the first object is not a String or Integer calls #to_str to convert the object to a String
+  IO.foreach when passed name, object, object when the second object is an options Hash raises TypeError exception
+  IO.foreach when passed name, object, object when the second object is neither Integer nor String raises TypeError exception
+  IO.foreach when passed name, separator, limit, keyword arguments calls #to_int to convert the limit argument
+  IO.foreach when passed name, separator, limit, keyword arguments calls #to_path to convert the name object
+  IO.foreach when passed name, separator, limit, keyword arguments calls #to_str to convert the separator object
+  IO.foreach when passed name, separator, limit, keyword arguments uses the keyword arguments as options
+  IO.foreach when passed name, separator, limit, keyword arguments when passed chomp, nil as a separator, and a limit yields each line of limit size without truncating trailing new line character
+  IO.foreach yields a sequence of paragraphs when the separator is an empty string
+  IO.foreach yields a single string with entire content when the separator is nil
+gets_spec.rb
+  IO#gets assigns the returned line to $_
+  IO#gets calls #to_int to convert a single object argument to an Integer limit
+  IO#gets calls #to_int to convert the second object argument to an Integer limit
+  IO#gets calls #to_str to convert the first argument to a String when passed a limit
+  IO#gets does not accept limit that doesn't fit in a C off_t
+  IO#gets ignores the internal encoding if the IO object's external encoding is BINARY
+  IO#gets ignores the internal encoding if the default external encoding is BINARY
+  IO#gets read limit bytes and extra bytes with maximum of 16
+  IO#gets reads limit bytes and extra bytes when limit is reached not at character boundary
+  IO#gets reads until the next paragraph when passed '' and a limit greater than the next paragraph
+  IO#gets returns empty string when 0 passed as a limit
+  IO#gets transcodes into the IO object's internal encoding, when set
+  IO#gets transcodes into the default internal encoding
+  IO#gets uses the IO object's external encoding, when set
+  IO#gets when passed chomp raises exception when options passed as Hash
+  IO#gets with ASCII separator returns the separator's character representation
+  IO#gets with an arbitrary String separator updates $. with each invocation
+  IO#gets with an empty String separator reads until the beginning of the next paragraph
+  IO#gets with an empty String separator returns the next paragraph
+  IO#gets with an empty String separator updates $. with each invocation
+  IO#gets with nil separator updates $. with each invocation
+  IO#gets with no separator updates $. with each invocation
+internal_encoding_spec.rb
+  IO#internal_encoding with 'a' mode when Encoding.default_internal != Encoding.default_external does not change when Encoding.default_internal is changed
+  IO#internal_encoding with 'a' mode when Encoding.default_internal != Encoding.default_external returns nil when the external encoding is BINARY and internal encoding is set
+  IO#internal_encoding with 'a' mode when Encoding.default_internal != Encoding.default_external returns the value of Encoding.default_internal when the instance was created if the internal encoding is not set
+  IO#internal_encoding with 'a+' mode when Encoding.default_internal != Encoding.default_external does not change when Encoding.default_internal is changed
+  IO#internal_encoding with 'a+' mode when Encoding.default_internal != Encoding.default_external returns nil when the external encoding is BINARY and internal encoding is set
+  IO#internal_encoding with 'a+' mode when Encoding.default_internal != Encoding.default_external returns the value of Encoding.default_internal when the instance was created if the internal encoding is not set
+  IO#internal_encoding with 'r' mode when Encoding.default_internal != Encoding.default_external does not change when Encoding.default_internal is changed
+  IO#internal_encoding with 'r' mode when Encoding.default_internal != Encoding.default_external returns nil when the external encoding is BINARY and internal encoding is set
+  IO#internal_encoding with 'r' mode when Encoding.default_internal != Encoding.default_external returns the value of Encoding.default_internal when the instance was created if the internal encoding is not set
+  IO#internal_encoding with 'r+' mode when Encoding.default_internal != Encoding.default_external does not change when Encoding.default_internal is changed
+  IO#internal_encoding with 'r+' mode when Encoding.default_internal != Encoding.default_external returns nil when the external encoding is BINARY and internal encoding is set
+  IO#internal_encoding with 'r+' mode when Encoding.default_internal != Encoding.default_external returns the value of Encoding.default_internal when the instance was created if the internal encoding is not set
+  IO#internal_encoding with 'w' mode when Encoding.default_internal != Encoding.default_external does not change when Encoding.default_internal is changed
+  IO#internal_encoding with 'w' mode when Encoding.default_internal != Encoding.default_external returns nil when the external encoding is BINARY and internal encoding is set
+  IO#internal_encoding with 'w' mode when Encoding.default_internal != Encoding.default_external returns the value of Encoding.default_internal when the instance was created if the internal encoding is not set
+  IO#internal_encoding with 'w+' mode when Encoding.default_internal != Encoding.default_external does not change when Encoding.default_internal is changed
+  IO#internal_encoding with 'w+' mode when Encoding.default_internal != Encoding.default_external returns nil when the external encoding is BINARY and internal encoding is set
+  IO#internal_encoding with 'w+' mode when Encoding.default_internal != Encoding.default_external returns the value of Encoding.default_internal when the instance was created if the internal encoding is not set
+ioctl_spec.rb
+  IO#ioctl resizes an empty String to match the output size
+lineno_spec.rb
+  IO#lineno raises an IOError on a closed stream
+  IO#lineno raises an IOError on a duplexed stream with the read side closed
+  IO#lineno raises an IOError on a write-only stream
+  IO#lineno returns the current line number
+  IO#lineno= does not accept Integers that don't fit in a C int
+  IO#lineno= does not change $. until next read
+  IO#lineno= raises an IOError on a closed stream
+  IO#lineno= raises an IOError on a duplexed stream with the read side closed
+  IO#lineno= raises an IOError on a write-only stream
+  IO#lineno= sets the current line number to the given value
+new_spec.rb
+  IO.new coerces mode with #to_int when passed in options
+  IO.new coerces mode with #to_str when passed in options
+  IO.new ignores the :encoding option when the :external_encoding option is present
+  IO.new ignores the :encoding option when the :internal_encoding option is present
+  IO.new ignores the :internal_encoding option when the same as the external encoding
+  IO.new raises an error if passed conflicting binary/text mode two ways
+  IO.new raises an error if passed matching binary/text mode two ways
+  IO.new raises an error if passed modes two ways
+  IO.new raises an error when trying to set both binmode and textmode
+nonblock_spec.rb
+  IO#nonblock? returns true for socket by default
+open_spec.rb
+  IO.open coerces mode with #to_int when passed in options
+  IO.open coerces mode with #to_str when passed in options
+  IO.open ignores the :encoding option when the :external_encoding option is present
+  IO.open ignores the :encoding option when the :internal_encoding option is present
+  IO.open ignores the :internal_encoding option when the same as the external encoding
+  IO.open propagates an exception raised by #close that is a StandardError
+  IO.open propagates an exception raised by #close that is not a StandardError
+  IO.open raises an error if passed conflicting binary/text mode two ways
+  IO.open raises an error if passed matching binary/text mode two ways
+  IO.open raises an error if passed modes two ways
+  IO.open raises an error when trying to set both binmode and textmode
+output_spec.rb
+  IO#<< returns self
+pid_spec.rb
+  IO#pid raises an IOError on closed stream
+pipe_spec.rb
+  IO.pipe accepts 'bom|' prefix for external encoding when specifying 'external:internal'
+  IO.pipe accepts an options Hash with one String encoding argument
+  IO.pipe accepts an options Hash with two String encoding arguments
+  IO.pipe calls #to_hash to convert an options argument
+  IO.pipe calls #to_str to convert the first argument to a String
+  IO.pipe calls #to_str to convert the second argument to a String
+  IO.pipe does not use IO.new method to create pipes and allows its overriding
+  IO.pipe returns instances of a subclass when called on a subclass
+  IO.pipe sets the external and internal encoding when passed two String arguments
+  IO.pipe sets the external and internal encodings of the read end when passed two Encoding arguments
+  IO.pipe sets the external and internal encodings specified as a String and separated with a colon
+  IO.pipe sets the internal encoding of the read end to the default when passed no arguments
+popen_spec.rb
+  ! does not finish
+pread_spec.rb
+  IO#pread clears the buffer if end-of-file is reached
+  IO#pread converts a buffer to String using to_str
+  IO#pread raised Errno::EINVAL for negative values of offset
+  IO#pread raises ArgumentError for negative values of maxlen
+  IO#pread raises IOError when file is not open in read mode
+  IO#pread raises TypeError if the buffer is not a String and cannot be coerced into String
+print_spec.rb
+  IO#print calls obj.to_s and not obj.to_str then writes the record separator
+  IO#print writes $_.to_s followed by $\ (if any) to the stream if no arguments given
+  IO#print writes each obj.to_s to the stream separated by $, (if any) and appends $\ (if any) given multiple objects
+putc_spec.rb
+  IO#putc calls #to_int to convert an object to an Integer
+  IO#putc with a String argument writes one character
+  IO#putc with a String argument writes the first character
+  IO#putc with an Integer argument writes one character as a String
+  IO#putc with an Integer argument writes the low byte as a String
+puts_spec.rb
+  IO#puts calls :to_ary before writing non-string objects
+  IO#puts calls :to_ary before writing non-string objects, regardless of it being implemented in the receiver
+  IO#puts calls :to_s before writing non-string objects that don't respond to :to_ary
+  IO#puts does not write a newline after objects that end in newlines
+  IO#puts flattens a nested array before writing it
+  IO#puts ignores the $/ separator global
+  IO#puts returns general object info if :to_s does not return a string
+  IO#puts writes [...] for a recursive array arg
+  IO#puts writes a newline after objects that do not end in newlines
+  IO#puts writes cr when IO is opened with newline: :cr
+  IO#puts writes crlf when IO is opened with newline: :crlf
+  IO#puts writes each arg if given several
+  IO#puts writes empty string with a newline when given nil as an arg
+  IO#puts writes empty string with a newline when given nil as multiple args
+  IO#puts writes just a newline when given no args
+pwrite_spec.rb
+  IO#pwrite calls #to_s on the object to be written
+  IO#pwrite raises IOError when file is not open in write mode
+  IO#pwrite raises a Errno::EINVAL if the offset is invalid
+read_nonblock_spec.rb
+  IO#read_nonblock preserves the encoding of the given buffer
+  IO#read_nonblock raises ArgumentError when length is less than 0
+  IO#read_nonblock raises an ArgumentError if exception: is not true or false
+  IO#read_nonblock reads after ungetc with data in the buffer
+read_spec.rb
+  ! does not finish
+readchar_spec.rb
+  IO#readchar with internal encoding not specified does not transcode the String
+  IO#readchar with internal encoding not specified sets the String encoding to the external encoding
+  IO#readchar with internal encoding specified by encoding: option returns a transcoded String
+  IO#readchar with internal encoding specified by internal_encoding: option returns a transcoded String
+  IO#readchar with internal encoding specified by mode: option returns a transcoded String
+  IO#readchar with internal encoding specified by open mode returns a transcoded String
+readline_spec.rb
+  IO#readline assigns the returned line to $_
+  IO#readline when passed chomp raises exception when options passed as Hash
+  IO#readline when passed limit does not accept Integers that don't fit in a C off_t
+  IO#readline when passed limit returns an empty string when passed 0 as a limit
+readlines_spec.rb
+  IO#readlines when passed a separator tries to convert the passed separator to a String using #to_str
+  IO#readlines when passed an empty String returns an Array containing all paragraphs
+  IO#readlines when passed chomp raises exception when options passed as Hash
+  IO#readlines when passed limit does not accept Integers that don't fit in a C off_t
+  IO#readlines when passed limit raises ArgumentError when passed 0 as a limit
+  IO#readlines when passed no arguments returns an Array containing lines based on $/
+  IO.readlines encodes lines using the default internal encoding, when set
+  IO.readlines ignores the default internal encoding if the external encoding is BINARY
+  IO.readlines when passed name, object calls #to_str to convert the object to a separator
+  IO.readlines when passed name, object when the object is an Integer defaults to $/ as the separator
+  IO.readlines when passed name, object when the object is an Integer does not accept Integers that don't fit in a C off_t
+  IO.readlines when passed name, object when the object is an Integer uses the object as a limit if it is an Integer
+  IO.readlines when passed name, object when the object is an Integer when passed limit raises ArgumentError when passed 0 as a limit
+  IO.readlines when passed name, object when the object is an options Hash raises TypeError exception
+  IO.readlines when passed name, object when the object is neither Integer nor String raises TypeError exception
+  IO.readlines when passed name, object, keyword arguments when the first object is a String uses the keyword arguments as options
+  IO.readlines when passed name, object, keyword arguments when the first object is an Integer uses the keyword arguments as options
+  IO.readlines when passed name, object, keyword arguments when the first object is not a String or Integer uses the keyword arguments as options
+  IO.readlines when passed name, object, object when the first object is a String calls #to_int to convert the second object
+  IO.readlines when passed name, object, object when the first object is not a String or Integer calls #to_int to convert the second object
+  IO.readlines when passed name, object, object when the first object is not a String or Integer calls #to_str to convert the object to a String
+  IO.readlines when passed name, object, object when the second object is an options Hash raises TypeError exception
+  IO.readlines when passed name, object, object when the second object is neither Integer nor String raises TypeError exception
+  IO.readlines when passed name, separator, limit, keyword arguments calls #to_int to convert the limit argument
+  IO.readlines when passed name, separator, limit, keyword arguments calls #to_path to convert the name object
+  IO.readlines when passed name, separator, limit, keyword arguments calls #to_str to convert the separator object
+  IO.readlines when passed name, separator, limit, keyword arguments uses the keyword arguments as options
+  IO.readlines when passed name, separator, limit, keyword arguments when passed chomp, nil as a separator, and a limit yields each line of limit size without truncating trailing new line character
+  IO.readlines yields a sequence of paragraphs when the separator is an empty string
+  IO.readlines yields a single string with entire content when the separator is nil
+readpartial_spec.rb
+  IO#readpartial reads after ungetc with data in the buffer
+reopen_spec.rb
+  IO#reopen calls #to_io to convert an object
+  IO#reopen changes the class of the instance to the class of the object returned by #to_io
+  IO#reopen raises a TypeError if #to_io does not return an IO instance
+  IO#reopen raises an IOError if the object returned by #to_io is closed
+  IO#reopen raises an IOError when called on a closed stream with an object
+  IO#reopen with a String affects exec/system/fork performed after it
+  IO#reopen with a String always resets the close-on-exec flag to true on non-STDIO objects
+  IO#reopen with a String does not raise an exception when called on a closed stream with a path
+  IO#reopen with an IO always resets the close-on-exec flag to true on non-STDIO objects
+  IO#reopen with an IO does not call #to_io
+  IO#reopen with an IO reads from the current position of the other IO's stream
+rewind_spec.rb
+  IO#rewind sets lineno to 0
+seek_spec.rb
+  IO#seek clears the character buffer
+  IO#seek moves the read position relative to the current position with SEEK_CUR
+select_spec.rb
+  ! does not finish
+set_encoding_by_bom_spec.rb
+  IO#set_encoding_by_bom returns exception if encoding conversion is already set
+  IO#set_encoding_by_bom returns exception if io not in binary mode
+  IO#set_encoding_by_bom returns nil if not readable
+set_encoding_spec.rb
+  IO#set_encoding calls #to_str to convert an abject to a String
+  IO#set_encoding ignores the internal encoding if the same as external when passed Encoding objects
+  IO#set_encoding ignores the internal encoding if the same as external when passed encoding names separated by ':'
+  IO#set_encoding raises ArgumentError when ASCII incompatible encoding is used with readable stream without binmode or character conversion
+  IO#set_encoding raises ArgumentError when argument is not ASCII compatible
+  IO#set_encoding raises ArgumentError when newline decorator has invalid value
+  IO#set_encoding raises ArgumentError when newline decorator provided in binary mode
+  IO#set_encoding raises TypeError when the first argument is nil and the second is not nil
+  IO#set_encoding saves encoding options passed as a hash in the last argument
+  IO#set_encoding sets the internal encoding to Encoding.default_internal when the second argument is nil
+  IO#set_encoding sets the internal encoding to nil when external encoding is BINARY
+  IO#set_encoding sets the internal encoding to nil when passed '-' as the second argument
+  IO#set_encoding when passed nil, nil with 'a' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil prevents the encodings from changing when Encoding defaults are changed
+  IO#set_encoding when passed nil, nil with 'a' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil sets the encodings to the current Encoding defaults
+  IO#set_encoding when passed nil, nil with 'a+' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil prevents the encodings from changing when Encoding defaults are changed
+  IO#set_encoding when passed nil, nil with 'a+' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil sets the encodings to the current Encoding defaults
+  IO#set_encoding when passed nil, nil with 'r' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil prevents the encodings from changing when Encoding defaults are changed
+  IO#set_encoding when passed nil, nil with 'r' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil sets the encodings to the current Encoding defaults
+  IO#set_encoding when passed nil, nil with 'r+' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil prevents the encodings from changing when Encoding defaults are changed
+  IO#set_encoding when passed nil, nil with 'r+' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil sets the encodings to the current Encoding defaults
+  IO#set_encoding when passed nil, nil with 'rb' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil prevents the encodings from changing when Encoding defaults are changed
+  IO#set_encoding when passed nil, nil with 'rb' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil sets the encodings to the current Encoding defaults
+  IO#set_encoding when passed nil, nil with 'w' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil prevents the encodings from changing when Encoding defaults are changed
+  IO#set_encoding when passed nil, nil with 'w' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil sets the encodings to the current Encoding defaults
+  IO#set_encoding when passed nil, nil with 'w+' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil prevents the encodings from changing when Encoding defaults are changed
+  IO#set_encoding when passed nil, nil with 'w+' mode when Encoding.default_external is not binary and Encoding.default_internal is not nil sets the encodings to the current Encoding defaults
+stat_spec.rb
+  IO#stat returns a File::Stat object for the stream
+sync_spec.rb
+  IO#sync raises an IOError on closed stream
+  IO#sync= raises an IOError on closed stream
+sysread_spec.rb
+  IO#sysread on a file coerces the second argument to string and uses it as a buffer
+  IO#sysread on a file raises an error when called after buffered reads
+sysseek_spec.rb
+  IO#sysseek raises an error when called after buffered reads
+syswrite_spec.rb
+  ! does not finish
+ungetbyte_spec.rb
+  IO#ungetbyte never raises RangeError
+  IO#ungetbyte raises IOError on stream not opened for reading
+  IO#ungetbyte raises an IOError if the IO is closed
+ungetc_spec.rb
+  IO#ungetc interprets the codepoint in the external encoding
+  IO#ungetc raises IOError on closed stream
+  IO#ungetc raises IOError on stream not opened for reading
+  IO#ungetc raises TypeError if passed nil
+write_nonblock_spec.rb
+  IO#write_nonblock coerces the argument to a string using to_s
+  IO#write_nonblock invokes to_s on non-String argument
+  IO#write_nonblock raises an ArgumentError if exception: is not true or false
+write_spec.rb
+  IO#write coerces the argument to a string using to_s
+  IO#write invokes to_s on non-String argument
+  IO#write on STDOUT raises SignalException SIGPIPE if the stream is closed instead of Errno::EPIPE like other IOs
+  IO#write on a file does not check if the file is writable if writing zero bytes
+  IO#write on a file does not modify the passed argument
+  IO#write on a file raises a invalid byte sequence error if invalid bytes are being written
+  IO#write on a file uses the encoding from the given option for non-ascii encoding
+  IO#write on a file uses the encoding from the given option for non-ascii encoding even if in binary mode
+  IO#write on a file uses the encoding from the given option for non-ascii encoding when multiple arguments passes
+  IO#write on a file writes binary data with newline conversion if encoding is ASCII-8BIT
+  IO#write on a file writes binary data with newline conversion if no encoding is given
+  IO#write transcodes the given string when the external encoding is set and neither is BINARY
+  IO#write transcodes the given string when the external encoding is set and the string encoding is BINARY
+  IO#write with Fiber scheduler lets another fiber write to the IO while one waits for it to become writable
+  IO#write with Fiber scheduler waits for the IO to become writable through the scheduler
+  IO.write accepts a :mode option
+  IO.write accepts options as a keyword argument
+  IO.write coerces the argument to a string using to_s
+  IO.write disregards other options if :open_args is given
+  IO.write raises ArgumentError if encoding is specified in mode parameter and is given as :encoding option
+  IO.write raises an error if readonly mode is specified
+  IO.write requires mode to be specified in :open_args
+  IO.write requires mode to be specified in :open_args even if flags option passed
+  IO.write uses an :open_args option
+  IO.write uses the given encoding and returns the number of bytes written

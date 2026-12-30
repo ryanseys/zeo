@@ -223,11 +223,22 @@ pub struct Hir {
     /// on is a run-time fact (`subclass.const_set(:Node, ...)` in an
     /// `inherited` hook), so a `class X < NAME` asks when it runs.
     pub const_set_names: std::collections::HashSet<String>,
+    /// The classes the `begin ... rescue` statements being lowered define
+    /// twice, under different parents. See `lower::defs::rival_parents`.
+    pub rival_parent_classes: Vec<String>,
     /// A bare constant read written in the body of a class the run time
     /// builds (`class C < expr`), mapped to the expression that answers that
     /// class. What the read means is decided at codegen: a name nothing
     /// static answers may be a constant the class INHERITS.
     pub runtime_class_reads: crate::compiler::FMap<NodeId, NodeId>,
+    /// The source between a `class`/`module` header and its `end`, for a
+    /// `ClassDef` lowered from a run-time snippet. The emitter runs that text
+    /// as the body (`clif::eval`), so it has to be the range the parser saw:
+    /// the statements' own spans miss a trailing `class << self`'s `end` and
+    /// include one that a desugaring moved out. The flag says the body has a
+    /// `rescue`/`else`/`ensure` clause of its own, which needs a `begin` to
+    /// stand alone.
+    pub class_body_text: crate::compiler::FMap<NodeId, (Span, bool)>,
     /// The span of the prism node currently being lowered (innermost last);
     /// `Hir::push` stamps from the top of this stack. Maintained by the
     /// `lower_node` wrapper, empty outside lowering.
