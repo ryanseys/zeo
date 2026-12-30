@@ -15,7 +15,12 @@ use zeo_abi::abi::{PAYLOAD_OFFSET, TAG_OFFSET, ValueTag};
 /// anything else (a value constant like `ARGV`) reads through the uncached
 /// runtime lookup, `NameError` on miss.
 pub(crate) fn const_read(fx: &mut Fx, id: NodeId, name: &str) -> CResult<Operand> {
-    if let Some(cid) = super::boxes::resolve_class_here(fx, name) {
+    let asks_run_time = fx
+        .an
+        .compiler
+        .hir
+        .has_flag(id, crate::hir::NodeFlag::RUNTIME_CONST);
+    if !asks_run_time && let Some(cid) = super::boxes::resolve_class_here(fx, name) {
         return class_value_of(fx, id, name, cid);
     }
     // A PATH whose leaf is not a class -- `M::ALIAS` where the constant only
@@ -69,6 +74,7 @@ pub(crate) fn const_read(fx: &mut Fx, id: NodeId, name: &str) -> CResult<Operand
     let owner = compiler
         .class_opt(defining)
         .and_then(|c| c.const_owners.get(name))
+        .filter(|_| !asks_run_time)
         .copied()
         .unwrap_or(defining);
     // A miss on an owner whose chain defines a USER `const_missing`
@@ -87,6 +93,9 @@ pub(crate) fn const_read(fx: &mut Fx, id: NodeId, name: &str) -> CResult<Operand
     }
     if owner != top {
         chain.push(top.0);
+    }
+    if let Some(&class) = compiler.hir.runtime_class_reads.get(&id) {
+        return const_cref_call_in(fx, class, &chain, name);
     }
     let qualified = if defining == top {
         name.to_string()
@@ -131,6 +140,47 @@ fn const_cref_call(
         "zeo_rt_const_get_cref_cached",
         &[
             site, ids_ptr, n_ids, nptr, nlen, qptr, qlen, hook_v, box_v, out,
+        ],
+    );
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Unknown,
+    })
+}
+
+/// [`const_cref_call`] in the body of a class the run time builds: `class`
+/// answers it, and is the innermost scope of the walk.
+fn const_cref_call_in(fx: &mut Fx, class: NodeId, chain: &[u32], name: &str) -> CResult<Operand> {
+    // The body itself may run again for another class; a `def` names its class
+    // through a constant, and a write to that empties the site.
+    let body = matches!(fx.an.compiler.hir[class], crate::hir::HirNode::SelfRef);
+    let op = super::expr::lower_expr(fx, class)?;
+    let class_ptr = ownership::borrow_ptr(fx, &op);
+    if op.owned() {
+        ownership::pool_owned(fx, class_ptr, op.tag());
+    }
+    for &scope in chain {
+        emit_named_autoload_touch(fx, crate::compiler::ClassId(scope), name);
+    }
+    let (ids_ptr, n_ids) = fx.cid_array(chain);
+    let (nptr, nlen) = super::expr::rodata_name(fx, name);
+    // Whether the class has a `const_missing` is a run-time question too.
+    let flags = 1 | if fx.box_id == 0 { 0u8 } else { 2 };
+    let flags_v = fx.b.ins().iconst(types::I8, i64::from(flags));
+    let box_v = fx.box_v();
+    let site = match body {
+        true => fx.b.ins().iconst(fx.em.ptr, 0),
+        false => fx.const_site_ptr(),
+    };
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let status = fx.call_status(
+        "zeo_rt_const_get_cref_in",
+        &[
+            class_ptr, site, ids_ptr, n_ids, nptr, nlen, flags_v, box_v, out,
         ],
     );
     fx.fallible(status);
@@ -608,6 +658,21 @@ pub(super) fn runtime_scope_const_write(
     name: &str,
     value: NodeId,
 ) -> CResult<Operand> {
+    let sptr = runtime_scope_ptr(fx, id, scope)?;
+    let op = super::expr::lower_expr(fx, value)?;
+    let vptr = ownership::borrow_ptr(fx, &op);
+    if op.owned() {
+        ownership::pool_owned(fx, vptr, op.tag());
+    }
+    Ok(scope_const_set(fx, sptr, name, vptr))
+}
+
+/// The scope half of a runtime-scope write: the namespace's value, borrowed.
+fn runtime_scope_ptr(
+    fx: &mut Fx,
+    id: NodeId,
+    scope: &str,
+) -> CResult<cranelift_codegen::ir::Value> {
     let (head, leaf) = crate::hir::split_const_path(scope);
     let leaf = leaf.to_string();
     let scope_op = match head.filter(|h| !h.is_empty()) {
@@ -621,20 +686,39 @@ pub(super) fn runtime_scope_const_write(
     if scope_op.owned() {
         ownership::pool_owned(fx, sptr, scope_op.tag());
     }
-    let op = super::expr::lower_expr(fx, value)?;
-    let vptr = ownership::borrow_ptr(fx, &op);
-    if op.owned() {
-        ownership::pool_owned(fx, vptr, op.tag());
-    }
+    Ok(sptr)
+}
+
+fn scope_const_set(
+    fx: &mut Fx,
+    sptr: cranelift_codegen::ir::Value,
+    name: &str,
+    vptr: cranelift_codegen::ir::Value,
+) -> Operand {
     let (nptr, nlen) = super::expr::rodata_name(fx, name);
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
     let status = fx.call_status("zeo_rt_scope_const_set", &[sptr, nptr, nlen, vptr, out]);
     fx.fallible(status);
     fx.owned_created += 1;
-    Ok(Operand::Slot {
+    Operand::Slot {
         ss,
         owned: true,
         tag: TagInfo::Unknown,
-    })
+    }
+}
+
+/// [`runtime_scope_const_write`] for a value already in hand -- one target of
+/// a multiple assignment. `vptr` stays the caller's.
+pub(super) fn runtime_scope_const_store(
+    fx: &mut Fx,
+    id: NodeId,
+    scope: &str,
+    name: &str,
+    vptr: cranelift_codegen::ir::Value,
+) -> CResult<()> {
+    let sptr = runtime_scope_ptr(fx, id, scope)?;
+    let stored = scope_const_set(fx, sptr, name, vptr);
+    ownership::discard(fx, stored);
+    Ok(())
 }

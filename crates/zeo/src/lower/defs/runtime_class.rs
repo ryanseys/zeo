@@ -83,6 +83,17 @@ pub(crate) fn const_holds_runtime_class(hir: &Hir, name: &str) -> bool {
         .any(|&v| value_mints_runtime_class(hir, v))
 }
 
+/// Whether a bare superclass name is one some `const_set` may have put on the
+/// enclosing class before this definition runs: `class Parser; def
+/// self.inherited(sub) = sub.const_set(:Node, Class.new(Node))`, and then
+/// `class Json < Parser; class Text < Node`. A class written in this very
+/// scope is the nearer answer and stays static.
+pub(crate) fn superclass_is_const_set(hir: &Hir, name: &str) -> bool {
+    crate::constpath::ConstPath::parse(name).is_bare()
+        && hir.const_set_names.contains(name)
+        && !hir.class_defined_here(name)
+}
+
 /// The member list of a `Struct.new(:a, :b)` zeo can compile to a REAL class,
 /// or `None` to leave it on the runtime path.
 ///
@@ -484,7 +495,15 @@ pub(crate) fn lower_runtime_class(
     body: Option<Node<'_>>,
 ) -> PResult<NodeId> {
     let parent = match superclass {
-        Some(sc) => lower_node(result, hir, sc)?,
+        Some(sc) => {
+            let parent = lower_node(result, hir, sc)?;
+            if let HirNode::ClassRef(n) = &hir[parent]
+                && superclass_is_const_set(hir, &n.clone())
+            {
+                hir.set_flag(parent, crate::hir::NodeFlag::RUNTIME_CONST);
+            }
+            parent
+        }
         // No `< Super` clause -- reached only by the runtime-SCOPE route
         // below, where the class itself is ordinary but its namespace is a
         // constant no compile-time class backs.
@@ -759,11 +778,41 @@ fn rescope_body_constants(
     for &id in body {
         walk(hir, id, false, &mut reachable);
     }
+    // `rescue Boom` spells its classes as names, which have no node to
+    // re-point. The clause also matches against VALUES, so a name moves there.
+    let begins = reachable
+        .iter()
+        .filter(|&&(id, _)| matches!(hir[id], HirNode::Begin { .. }))
+        .copied()
+        .collect::<Vec<_>>();
+    for (id, in_def) in begins {
+        let HirNode::Begin { rescues, .. } = &mut hir[id] else {
+            continue;
+        };
+        let mut rescues = std::mem::take(rescues);
+        for clause in &mut rescues {
+            for class in std::mem::take(&mut clause.classes) {
+                // What a bare `rescue` lowers to, and the one name nothing
+                // shadows in practice: it keeps its compile-time match.
+                if class == "StandardError" || !crate::constpath::ConstPath::parse(&class).is_bare()
+                {
+                    clause.classes.push(class);
+                    continue;
+                }
+                let read = hir.push(HirNode::ClassRef(class));
+                clause.splats.push(read);
+                reachable.push((read, in_def));
+            }
+        }
+        if let HirNode::Begin { rescues: slot, .. } = &mut hir[id] {
+            *slot = rescues;
+        }
+    }
     let defined: std::collections::HashSet<String> = reachable
         .iter()
         .filter_map(|&(id, _)| owns(hir, id))
         .collect();
-    if defined.is_empty() && own.is_none() {
+    if defined.is_empty() && own.is_none() && cref.is_none() {
         return Ok(());
     }
     for (id, in_def) in reachable {
@@ -788,6 +837,16 @@ fn rescope_body_constants(
             continue;
         }
         if !is_own && !defined.contains(&name) {
+            // A nested body asks about its own class first, and got here first.
+            let bare = crate::constpath::ConstPath::parse(&name).is_bare();
+            if bare && !hir.runtime_class_reads.contains_key(&id) {
+                let class = match (in_def, cref) {
+                    (false, _) => hir.push(HirNode::SelfRef),
+                    (true, Some(cref)) => hir.push(HirNode::ClassRef(cref.to_string())),
+                    (true, None) => continue,
+                };
+                hir.runtime_class_reads.insert(id, class);
+            }
             continue;
         }
         // The own name IS `self` here, not a constant living ON self: the body

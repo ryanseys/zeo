@@ -108,7 +108,7 @@ fn bind_pruned_locals(
 /// forms. A `def`/`class`/block/lambda opens a scope of its own, so the walk
 /// stops there -- a name first assigned inside one never becomes a local out
 /// here. (`BTreeSet` so the emitted bindings come out in one order.)
-fn local_writes(node: &Node<'_>) -> std::collections::BTreeSet<String> {
+pub(crate) fn local_writes(node: &Node<'_>) -> std::collections::BTreeSet<String> {
     struct Collect(std::collections::BTreeSet<String>);
     impl<'pr> ruby_prism::Visit<'pr> for Collect {
         fn visit_def_node(&mut self, _: &ruby_prism::DefNode<'pr>) {}
@@ -312,7 +312,7 @@ fn required_param_slot(
     let Some(mt) = node.as_multi_target_node() else {
         return required_param_name(node, where_);
     };
-    let group = lower_multi_target_group(result, hir, mt.lefts(), mt.rest(), mt.rights())?;
+    let group = lower_multi_target_group(result, hir, mt.lefts(), mt.rest(), mt.rights(), None)?;
     let slot = format!("__destr_{}", destructures.len());
     let read = hir.push(HirNode::LocalRead(slot.clone()));
     destructures.push((read, group));
@@ -1708,10 +1708,12 @@ pub(crate) fn try_lower_definition(
                 // scope that binds the name answers. Two separate lexical
                 // searches would let a `class Program` two scopes out
                 // override the `Program = Data.define` right here.
-                Ok(n) => matches!(
-                    hir.const_binding_in_scope(&n),
-                    Some(crate::hir::ConstBinding::Values(_))
-                ),
+                Ok(n) => {
+                    matches!(
+                        hir.const_binding_in_scope(&n),
+                        Some(crate::hir::ConstBinding::Values(_))
+                    ) || superclass_is_const_set(hir, &n)
+                }
             };
             if runtime_parent {
                 return lower_runtime_class(result, hir, &name, Some(&sc), class.body()).map(Some);

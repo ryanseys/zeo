@@ -211,6 +211,27 @@ pub(crate) fn push_assignment_call(hir: &mut Hir, mut call: HirNode) -> NodeId {
     hir.push(HirNode::Seq(vec![send, read]))
 }
 
+/// The bare setter call inside what [`push_assignment_call`] built, with the
+/// value back in its argument slot. `defined?(a.b = c)` asks about the METHOD
+/// `b=` and never runs it, so there is no assignment value to hand back.
+pub(crate) fn undo_assignment_call(hir: &mut Hir, node: NodeId) -> NodeId {
+    let HirNode::Seq(stmts) = &hir[node] else {
+        return node;
+    };
+    let send = stmts[0];
+    let HirNode::Call { args, .. } = &hir[send] else {
+        return node;
+    };
+    if let Some(&ArrayElem::Single(write)) = args.last()
+        && let HirNode::LocalWrite(_, value) = hir[write]
+        && let HirNode::Call { args, .. } = &mut hir[send]
+        && let Some(slot) = args.last_mut()
+    {
+        *slot = ArrayElem::Single(value);
+    }
+    send
+}
+
 /// At least one index argument. The COUNT is unrestricted: `[]`/`[]=` are
 /// ordinary methods, so `h[a, b] += 1` is just a two-argument `[]` paired with
 /// a three-argument `[]=`, and `Array#[]=` genuinely takes a `(start, length,
@@ -231,6 +252,34 @@ pub(crate) fn index_arguments(
     Ok(args)
 }
 
+/// The name [`bind_receiver_once`] answers for a literal `self` receiver.
+/// `self` needs no binding, and must not get one: `self.count += 1` may call a
+/// PRIVATE `count`/`count=`, which a receiver read back out of a local may not.
+const SELF_RECEIVER: &str = "self";
+
+/// Evaluate a compound assignment's receiver once, answering the statement
+/// that does it and the name [`read_receiver`] reads it back by.
+fn bind_receiver_once(
+    result: &ParseResult,
+    hir: &mut Hir,
+    receiver: &Node<'_>,
+) -> PResult<(NodeId, String)> {
+    let recv = lower_node(result, hir, receiver)?;
+    if receiver.as_self_node().is_some() {
+        return Ok((recv, SELF_RECEIVER.to_string()));
+    }
+    let tmp = hir.gensym("__recv");
+    let bind = hir.push(HirNode::LocalWrite(tmp.clone(), recv));
+    Ok((bind, tmp))
+}
+
+fn read_receiver(hir: &mut Hir, name: &str) -> NodeId {
+    hir.push(match name {
+        SELF_RECEIVER => HirNode::SelfRef,
+        _ => HirNode::LocalRead(name.to_string()),
+    })
+}
+
 /// Binds `receiver` to a hidden local (a `HirNode::LocalWrite` statement)
 /// exactly ONCE, then builds `tmp.read_name` against that same binding --
 /// shared by every `obj.attr op= rhs`/`||=`/`&&=` desugar (see their own
@@ -246,10 +295,8 @@ pub(crate) fn bind_call_target_once(
     receiver: &Node<'_>,
     read_name: &str,
 ) -> PResult<(NodeId, NodeId, String)> {
-    let recv_expr = lower_node(result, hir, receiver)?;
-    let tmp = hir.gensym("__recv");
-    let bind = hir.push(HirNode::LocalWrite(tmp.clone(), recv_expr));
-    let read_recv = hir.push(HirNode::LocalRead(tmp.clone()));
+    let (bind, tmp) = bind_receiver_once(result, hir, receiver)?;
+    let read_recv = read_receiver(hir, &tmp);
     let read_call = hir.push(HirNode::Call {
         receiver: Some(read_recv),
         name: read_name.to_string(),
@@ -270,7 +317,7 @@ pub(crate) fn build_call_target_write(
     write_name: &str,
     value: NodeId,
 ) -> NodeId {
-    let write_recv = hir.push(HirNode::LocalRead(tmp.to_string()));
+    let write_recv = read_receiver(hir, tmp);
     push_assignment_call(
         hir,
         HirNode::Call {
@@ -293,7 +340,7 @@ pub(crate) fn guard_safe_target(hir: &mut Hir, safe: bool, tmp: &str, body: Node
     if !safe {
         return body;
     }
-    let recv = hir.push(HirNode::LocalRead(tmp.to_string()));
+    let recv = read_receiver(hir, tmp);
     let cond = hir.push(HirNode::NotNil(recv));
     hir.push(HirNode::If {
         cond,
@@ -332,13 +379,12 @@ pub(crate) fn bind_index_target_once(
     receiver: &Node<'_>,
     index_args: &ruby_prism::ArgumentsNode<'_>,
 ) -> PResult<(Vec<NodeId>, NodeId, String, Vec<IdxTmp>)> {
-    let recv_expr = lower_node(result, hir, receiver)?;
-    let recv_tmp = hir.gensym("__recv");
-    let mut binds = vec![hir.push(HirNode::LocalWrite(recv_tmp.clone(), recv_expr))];
+    let (bind, recv_tmp) = bind_receiver_once(result, hir, receiver)?;
+    let mut binds = vec![bind];
     // EVERY index gets its own binding, for the same reason the receiver does:
     // `h[i(), j()] += 1` must call each index expression exactly once, not once
-    // per `[]`/`[]=` call. A splat index binds its INNER expression (the
-    // array) and re-splats it on both calls.
+    // per `[]`/`[]=` call. A splat index binds the ARRAY it converts to, so
+    // that the conversion happens once too, and re-splats that on both calls.
     let mut idx_tmps = Vec::new();
     for index_node in index_args.arguments().iter() {
         let (splat, idx_expr) = match index_node.as_splat_node() {
@@ -346,7 +392,9 @@ pub(crate) fn bind_index_target_once(
                 let inner = s
                     .expression()
                     .ok_or("a bare `*` has no index expression to bind")?;
-                (true, lower_node(result, hir, &inner)?)
+                let inner = lower_node(result, hir, &inner)?;
+                let all = hir.push(HirNode::ArrayLit(vec![ArrayElem::Splat(inner)]));
+                (true, all)
             }
             None => (false, lower_node(result, hir, &index_node)?),
         };
@@ -357,7 +405,7 @@ pub(crate) fn bind_index_target_once(
             splat,
         });
     }
-    let read_recv = hir.push(HirNode::LocalRead(recv_tmp.clone()));
+    let read_recv = read_receiver(hir, &recv_tmp);
     let args = idx_tmps.iter().map(|t| t.read(hir)).collect();
     let read_call = hir.push(HirNode::Call {
         receiver: Some(read_recv),
@@ -379,7 +427,7 @@ pub(crate) fn build_index_target_write(
     idx_tmps: &[IdxTmp],
     value: NodeId,
 ) -> NodeId {
-    let write_recv = hir.push(HirNode::LocalRead(recv_tmp.to_string()));
+    let write_recv = read_receiver(hir, recv_tmp);
     let mut args: Vec<ArrayElem> = idx_tmps.iter().map(|t| t.read(hir)).collect();
     args.push(ArrayElem::Single(value));
     push_assignment_call(
@@ -400,10 +448,17 @@ pub(crate) fn build_index_target_write(
 /// `lefts`/`rest`/`rights` entry, or a `for`-loop's `index()`. See
 /// `MultiTarget`'s docs for the full shape this covers: local/ivar/cvar/
 /// global/bare-constant/`obj.attr`/`arr[i]`/nested-group targets.
+///
+/// `early` is where a multi-assignment collects the hidden bindings that make
+/// its receivers, index arguments and constant scopes evaluate BEFORE the
+/// right-hand side -- ruby's order for `a.x, b[i], C::D = rhs`, and visible
+/// whenever `rhs` reassigns one of them. `None` is the per-iteration target of
+/// a `for`, which evaluates them as each value arrives.
 pub(crate) fn lower_multi_target(
     result: &ParseResult,
     hir: &mut Hir,
     node: &Node<'_>,
+    mut early: Option<&mut Vec<NodeId>>,
 ) -> PResult<crate::hir::MultiTarget> {
     use crate::hir::MultiTarget;
 
@@ -457,18 +512,33 @@ pub(crate) fn lower_multi_target(
         ));
     }
     if let Some(t) = node.as_constant_path_target_node() {
+        let leaf = t.name().expect("a constant path target always has a name");
+        // `expr::NAME, ... = ...` -- the scope is a value, so the target is a
+        // write of its own, evaluated once.
+        if let Some(p) = t.parent()
+            && constant_path_name(&p).is_err()
+        {
+            let scope = lower_node(result, hir, &p)?;
+            let scope = evaluate_early(hir, scope, "__cscope", early);
+            let tmp_name = hir.gensym("__mval");
+            let value = hir.push(HirNode::LocalRead(tmp_name.clone()));
+            let write_call = hir.push(HirNode::DynConstWrite {
+                scope,
+                name: String::from_utf8_lossy(leaf.as_slice()).into_owned(),
+                value,
+            });
+            return Ok(MultiTarget::Call {
+                write_call,
+                tmp_name,
+            });
+        }
         // Same parent-path + leaf split `ConstWrite`'s own `Foo::BAR = v`
-        // lowering uses: the parent must be a static constant path.
+        // lowering uses.
         let parent = match t.parent() {
             Some(p) => constant_path_name(&p)?,
-            None => String::new(), // `::BAR` -- top-level anchored
+            None => "Object".to_string(), // `::BAR` -- top-level anchored
         };
-        let name = String::from_utf8_lossy(
-            t.name()
-                .expect("a constant path target always has a name")
-                .as_slice(),
-        )
-        .into_owned();
+        let name = String::from_utf8_lossy(leaf.as_slice()).into_owned();
         return Ok(MultiTarget::ScopedConst {
             scope: parent,
             name,
@@ -481,6 +551,7 @@ pub(crate) fn lower_multi_target(
     // no bespoke attr-write codegen of its own.
     if let Some(t) = node.as_call_target_node() {
         let receiver = lower_node(result, hir, &t.receiver())?;
+        let receiver = evaluate_early(hir, receiver, "__recv", early);
         // `CallTargetNode::name()` is ALREADY the setter name (`:x=`, not
         // `:x`) -- confirmed via `Prism.parse("b.x, b.y = ...")`; appending
         // another `=` here (a real bug, found via this session's own
@@ -498,7 +569,7 @@ pub(crate) fn lower_multi_target(
             kwargs: Vec::new(),
             block: None,
             block_arg: None,
-            safe: false,
+            safe: t.is_safe_navigation(),
         });
         return Ok(MultiTarget::Call {
             write_call,
@@ -509,6 +580,7 @@ pub(crate) fn lower_multi_target(
     // hidden-local trick, targeting `[]=` instead of `attr=`.
     if let Some(t) = node.as_index_target_node() {
         let receiver = lower_node(result, hir, &t.receiver())?;
+        let receiver = evaluate_early(hir, receiver, "__recv", early.as_deref_mut());
         let arg_list: Vec<_> = t
             .arguments()
             .map(|a| a.arguments().iter().collect())
@@ -527,9 +599,13 @@ pub(crate) fn lower_multi_target(
                     let inner = s
                         .expression()
                         .ok_or("a bare `*` has no index expression to bind")?;
-                    ArrayElem::Splat(lower_node(result, hir, &inner)?)
+                    let idx = lower_node(result, hir, &inner)?;
+                    ArrayElem::Splat(evaluate_early(hir, idx, "__idx", early.as_deref_mut()))
                 }
-                None => ArrayElem::Single(lower_node(result, hir, a)?),
+                None => {
+                    let idx = lower_node(result, hir, a)?;
+                    ArrayElem::Single(evaluate_early(hir, idx, "__idx", early.as_deref_mut()))
+                }
             });
         }
         let tmp_name = hir.gensym("__mval");
@@ -552,7 +628,7 @@ pub(crate) fn lower_multi_target(
     // `(a, b), c = ...` -- a nested destructuring group; see
     // `lower_multi_target_group`'s docs.
     if let Some(t) = node.as_multi_target_node() {
-        let group = lower_multi_target_group(result, hir, t.lefts(), t.rest(), t.rights())?;
+        let group = lower_multi_target_group(result, hir, t.lefts(), t.rest(), t.rights(), early)?;
         return Ok(MultiTarget::Nested(group));
     }
     Err(
@@ -560,6 +636,31 @@ pub(crate) fn lower_multi_target(
             .to_string()
             .into(),
     )
+}
+
+/// Move `node`'s evaluation into `early` behind a hidden local, answering the
+/// read of it. A literal or `self` is the same whenever it is evaluated, and
+/// so is anything when there is no `early` to move it to.
+fn evaluate_early(
+    hir: &mut Hir,
+    node: NodeId,
+    prefix: &str,
+    early: Option<&mut Vec<NodeId>>,
+) -> NodeId {
+    let Some(early) = early else { return node };
+    if matches!(
+        hir[node],
+        HirNode::SelfRef
+            | HirNode::NilLit
+            | HirNode::BoolLit(_)
+            | HirNode::IntegerLit(_)
+            | HirNode::SymbolLit(_)
+    ) {
+        return node;
+    }
+    let tmp = hir.gensym(prefix);
+    early.push(hir.push(HirNode::LocalWrite(tmp.clone(), node)));
+    hir.push(HirNode::LocalRead(tmp))
 }
 
 /// The `before`/`splat`/`after` shape shared by `MultiWriteNode` and a
@@ -573,10 +674,11 @@ pub(crate) fn lower_multi_target_group(
     lefts: ruby_prism::NodeList<'_>,
     rest: Option<Node<'_>>,
     rights: ruby_prism::NodeList<'_>,
+    mut early: Option<&mut Vec<NodeId>>,
 ) -> PResult<crate::hir::MultiTargetGroup> {
     let before = lefts
         .iter()
-        .map(|n| lower_multi_target(result, hir, &n))
+        .map(|n| lower_multi_target(result, hir, &n, early.as_deref_mut()))
         .collect::<PResult<Vec<_>>>()?;
     let splat = match rest {
         None => None,
@@ -607,13 +709,16 @@ pub(crate) fn lower_multi_target_group(
                 // `MultiTargetGroup::splat`'s `Some(None)` shape models
                 // exactly this.
                 None => Some(None),
-                Some(expr) => Some(Some(Box::new(lower_multi_target(result, hir, &expr)?))),
+                Some(expr) => {
+                    let target = lower_multi_target(result, hir, &expr, early.as_deref_mut())?;
+                    Some(Some(Box::new(target)))
+                }
             }
         }
     };
     let after = rights
         .iter()
-        .map(|n| lower_multi_target(result, hir, &n))
+        .map(|n| lower_multi_target(result, hir, &n, early.as_deref_mut()))
         .collect::<PResult<Vec<_>>>()?;
     Ok(crate::hir::MultiTargetGroup {
         before,
@@ -936,9 +1041,22 @@ pub(crate) fn try_lower(
     // = ...` -- see `MultiTargetGroup`/`lower_multi_target`'s docs for the
     // full generalized target shape.
     if let Some(mw) = node.as_multi_write_node() {
-        let targets = lower_multi_target_group(result, hir, mw.lefts(), mw.rest(), mw.rights())?;
+        let mut stmts = Vec::new();
+        let targets = lower_multi_target_group(
+            result,
+            hir,
+            mw.lefts(),
+            mw.rest(),
+            mw.rights(),
+            Some(&mut stmts),
+        )?;
         let value = lower_node(result, hir, &mw.value())?;
-        return Ok(Some(hir.push(HirNode::MultiWrite { targets, value })));
+        let write = hir.push(HirNode::MultiWrite { targets, value });
+        if stmts.is_empty() {
+            return Ok(Some(write));
+        }
+        stmts.push(write);
+        return Ok(Some(hir.push(HirNode::Seq(stmts))));
     }
 
     Ok(None)

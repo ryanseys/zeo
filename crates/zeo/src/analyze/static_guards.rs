@@ -969,6 +969,9 @@ pub(super) fn static_top_cond(
     if let Some(b) = crate::guard_fold::static_cond(compiler, cref, box_id, id) {
         return Some(b);
     }
+    if let Some(b) = crate::guard_fold::literal_const_truth(compiler, cref, box_id, id) {
+        return Some(b);
+    }
     match &compiler.hir[id] {
         // A literal condition: `module English end if false`, the
         // documentation-anchor idiom the English gem opens with.
