@@ -154,9 +154,33 @@ fn record(class: ClassId, name: Symbol, recv: &RubyValue) -> Option<&'static Ent
 /// modules, a payload root's, every builtin ancestor's. `when Num` asks all of
 /// them for `===`, on every pass, to arrive at `Module#===`.
 ///
-/// Consulted only while NO gate is up, so nothing at all has been defined at
-/// run time since the entry was made.
-static CLASS_FALLTHROUGH: Table<FlatHit, 1024> = Table::new();
+/// Consulted only where [`class_side_settled`] holds.
+pub(super) struct Fallthrough {
+    pub(super) hit: FlatHit,
+    /// Any caller may write `klass.name`.
+    pub(super) public: bool,
+}
+
+static CLASS_FALLTHROUGH: Table<Fallthrough, 1024> = Table::new();
+
+/// Whether nothing defined at run time can change what `class` answers when a
+/// message is sent to the class itself.
+///
+/// Its singleton side is a fact about `class`: every writer of a class method,
+/// a run-time `extend` or a singleton prepend patches the class it wrote to and
+/// all that inherit from it, and a class body's own `extend` is recorded apart.
+/// Past that the answer is an instance method of `Class` or `Module`, which a
+/// definition on either -- or on `Object`, or on a module mixed into one --
+/// patches in the same way.
+#[inline(always)]
+pub(super) fn class_side_settled(gates: u16, class: ClassId) -> bool {
+    use crate::runtime_meta::{class_maybe_extended, gates_cache_off};
+    gates == 0
+        || !(gates_cache_off(gates, class)
+            || class_maybe_extended(class)
+            || gates_cache_off(gates, zeo_abi::CLASS_CLASS)
+            || gates_cache_off(gates, zeo_abi::MODULE_CLASS))
+}
 
 #[inline(always)]
 pub(super) fn class_fallthrough(
@@ -164,28 +188,29 @@ pub(super) fn class_fallthrough(
     box_id: u32,
     class: ClassId,
     name: Symbol,
-) -> Option<&'static FlatHit> {
-    match gates == 0 && box_id == 0 {
+) -> Option<&'static Fallthrough> {
+    match box_id == 0 && class_side_settled(gates, class) {
         true => CLASS_FALLTHROUGH.find(class.0, name),
         false => None,
     }
 }
 
 /// Remembers that the walk for `class.name` came to `hit`, the instance row
-/// of `Class` or `Module`.
+/// of `Class` or `Module`. The caller has asked [`class_side_settled`].
 #[cold]
 #[inline(never)]
-pub(super) fn record_class_fallthrough(gates: u16, class: ClassId, name: Symbol, hit: &FlatHit) {
+pub(super) fn record_class_fallthrough(recv: &RubyValue, name: Symbol, hit: &FlatHit) {
+    let RubyValue::Class(class) = *recv else {
+        return;
+    };
     // A `require` can still give one of these classes a row of this name.
     let may_grow = || {
         registry::gated_names(ancestors_of_value(class), crate::builtins::Side::Class)
             .any(|n| n == name)
     };
-    if gates == 0
-        && CLASS_FALLTHROUGH.has_room(class.0, name)
-        && !concealed::names_pending(name)
-        && !may_grow()
-    {
-        CLASS_FALLTHROUGH.insert(class.0, name, *hit);
+    if CLASS_FALLTHROUGH.has_room(class.0, name) && !concealed::names_pending(name) && !may_grow() {
+        let public = !class_method_is_private(class, name)
+            && matches!(method_vet(recv.class_id(), name), Vet::Public);
+        CLASS_FALLTHROUGH.insert(class.0, name, Fallthrough { hit: *hit, public });
     }
 }
