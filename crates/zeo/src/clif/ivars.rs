@@ -299,10 +299,10 @@ pub(super) fn ivar_slot_of(fx: &Fx, name: &str) -> Option<usize> {
 /// resolved through the analyzer's `cvar_owners` claim map (a subclass
 /// writing a parent-declared cvar stores on the parent).
 pub(crate) fn cvar_owner(fx: &Fx, name: &str) -> u32 {
-    // A snippet's cvar belongs to its cref, which is a RUN-TIME class the
-    // fresh compiler has no entry for: no owner walk to do, and the
-    // runtime's own `cvar_get`/`set` climb the live ancestry from there.
-    if let Some(cid) = fx.eval_cref.as_ref().and_then(|c| c.chain.first().copied()) {
+    // A snippet's cvar belongs to a RUN-TIME class the fresh compiler has no
+    // entry for: no owner walk to do, and the runtime's own `cvar_get`/`set`
+    // climb the live ancestry from there.
+    if let Some(cid) = fx.eval_cref.as_ref().and_then(|c| c.cvar_base) {
         return cid;
     }
     // Where the code was WRITTEN, never the receiver that reaches it: a

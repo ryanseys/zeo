@@ -228,10 +228,11 @@ fn push_alias(
     old_name: String,
     via_call: bool,
 ) {
-    if let Some(&old_id) = out
-        .iter()
-        .rev()
-        .find(|&&id| matches!(&hir[id], HirNode::DefMethod { name, .. } if *name == old_name))
+    // The INSTANCE method: `module_function :m` leaves a class-method copy of
+    // `m` behind it, which `alias` does not see.
+    if let Some(&old_id) = out.iter().rev().find(|&&id| {
+        matches!(&hir[id], HirNode::DefMethod { name, is_class_method: false, .. } if *name == old_name)
+    })
     {
         let HirNode::DefMethod {
             params,
@@ -543,6 +544,11 @@ pub(crate) fn lower_using(
     let [arg] = arg_list.as_slice() else {
         return Ok(None);
     };
+    // A block runs when it is called, if at all, so its `using` does too.
+    let (in_block, _) = hir.using_scope(crate::lower::span_of(hir, node));
+    if in_block {
+        return Ok(None);
+    }
     if let Ok(module) = constant_path_name(arg) {
         hir.push_span(crate::lower::span_of(hir, node));
         let id = hir.push(HirNode::Using(module));
@@ -604,6 +610,26 @@ pub(crate) fn record_body_text(
 }
 
 pub(crate) fn lower_class_body(
+    result: &ParseResult,
+    hir: &mut Hir,
+    body: Option<Node<'_>>,
+    superclass: Option<&str>,
+    cref: Option<&str>,
+) -> PResult<Vec<NodeId>> {
+    let Some(span) = body.as_ref().map(|b| crate::lower::span_of(hir, b)) else {
+        return lower_class_statements(result, hir, body, superclass, cref);
+    };
+    let scope = crate::hir::UsingScope {
+        span,
+        block: false,
+        closed: true,
+    };
+    hir.in_using_scope(scope, |hir| {
+        lower_class_statements(result, hir, body, superclass, cref)
+    })
+}
+
+fn lower_class_statements(
     result: &ParseResult,
     hir: &mut Hir,
     body: Option<Node<'_>>,
@@ -1899,29 +1925,9 @@ pub(crate) fn try_lower_definition(
                 let recv = lower_node(result, hir, &r)?;
                 let params = lower_params(result, hir, def.parameters())?;
                 let body = hir.in_def_body(|hir| lower_body(result, hir, def.body()))?;
-                // A method-body lambda: its `yield`/`block_given?`/`&block`
-                // reach the block the METHOD is called with, threaded through
-                // `ProcData`'s call-site block slot (see `HirNode::Lambda`'s
-                // `method_body`).
-                let lambda = hir.push(HirNode::Lambda {
-                    params: Box::new(params),
-                    body,
-                    method_body: true,
-                });
-                // Ruby labels a real `def`'s frame after the method however it
-                // is installed, so this one is `name`, not a block. See
-                // `Hir::singleton_def_names`.
-                hir.singleton_def_names.insert(lambda, name.clone());
-                let sym = hir.push(HirNode::SymbolLit(name));
-                return Ok(Some(hir.push(HirNode::Call {
-                    receiver: Some(recv),
-                    name: "define_singleton_method".to_string(),
-                    args: vec![ArrayElem::Single(sym), ArrayElem::Single(lambda)],
-                    kwargs: vec![],
-                    block: None,
-                    block_arg: None,
-                    safe: false,
-                })));
+                return Ok(Some(singleton::define_singleton_method_call(
+                    hir, recv, name, params, body,
+                )));
             }
         };
         let params = lower_params(result, hir, def.parameters())?;

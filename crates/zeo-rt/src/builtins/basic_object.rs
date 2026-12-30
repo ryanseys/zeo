@@ -118,20 +118,10 @@ ruby_class! {
     // receiver to the block as well as rebinding self, which is what makes
     // `obj.instance_eval { |o| o == self }` true.
     def "instance_eval" (recv, *args, &block) {
-        if let Some(arg) = args.first() {
-            // The string form (`obj.instance_eval("...")`) runs the source
-            // compiled with `self` rebound to the
-            // receiver, so `@ivar`/implicit-self calls resolve against `obj`.
-            // A non-String argument keeps Ruby's own TypeError (handled by
-            // `eval_value`'s coercion).
-            return crate::eval::eval_value_mode(
-                arg.clone(),
-                recv.clone(),
-                0,
-                crate::eval::EvalMode::InstanceEval,
-            );
+        if block.is_none() && !args.is_empty() {
+            return crate::eval::eval_method(recv, args, crate::eval::EvalMode::InstanceEval);
         }
-        let blk = block_proc(block, "instance_eval")?;
+        let blk = eval_block(block, args, "instance_eval")?;
         crate::runtime_meta::with_singleton_definee(recv, || {
             blk.call_with_self(recv, std::slice::from_ref(recv))
         })
@@ -174,6 +164,19 @@ pub(crate) fn block_proc(
             "wrong number of arguments (given 0, expected 1..3)"
         )),
     }
+}
+
+/// The block of `instance_eval` or `class_eval`, which takes no arguments
+/// beside it.
+pub(crate) fn eval_block(
+    block: Option<RubyValue>,
+    args: &[RubyValue],
+    method: &str,
+) -> Result<crate::RProc, crate::Signal> {
+    if block.is_some() && !args.is_empty() {
+        return Err(crate::builtins::arity_err(args.len(), 0, Some(0)));
+    }
+    block_proc(block, method)
 }
 
 /// CRuby's `rb_equal` -- the equality a SEARCH uses (`Array#include?`,

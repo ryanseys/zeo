@@ -850,15 +850,15 @@ fn emit_program(em: &mut Emitter, analyzed: &Analyzed) -> CResult<FuncId> {
     // find the holder's rows at all.
     for (idx, _) in analyzed.compiler.classes.iter().enumerate() {
         let holder = crate::compiler::ClassId(idx as u32);
-        if let Some((module, target)) = analyzed.compiler.refinement_of(holder) {
+        if let Some(r) = analyzed.compiler.refinement_of(holder) {
             reg_rows.push(statics::RegRowSpec {
                 kind: zeo_abi::abi::REG_MARK_REFINEMENT,
                 class: holder.0,
                 a: String::new(),
                 b: String::new(),
                 f: None,
-                ids: vec![module.0, target.0],
-                flag: 0,
+                ids: vec![r.module.0, r.target.0],
+                flag: u8::from(r.singleton),
             });
         }
     }

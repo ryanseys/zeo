@@ -1076,7 +1076,11 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
         // the site resolves it and fills its activation slot. Every call
         // site the `using` covers reads that slot -- which outlives the
         // call, so a `def` written after it here still sees the refinement.
-        HirNode::Using(module) if fx.eval_mode.is_some() => {
+        // A program with a run-time `using` or `refine` runs its constant ones
+        // the same way.
+        HirNode::Using(module)
+            if fx.eval_mode.is_some() || fx.an.compiler.eval_activation_slot(stmt).is_some() =>
+        {
             let module = module.clone();
             let Some(slot) = fx.an.compiler.eval_activation_slot(stmt) else {
                 return Err(crate::diagnostics::clif::CodegenError::unsupported(

@@ -685,7 +685,8 @@ either, so a program that never sets one sees no difference.
 The constant and method-reflection surface is faithful — `const_get`/`_set`/
 `_defined?`, the visibility family, `instance_method`/`public_instance_method`,
 `define_method`, `remove_class_variable`, `undefined_instance_methods`,
-`set_temporary_name`, `const_missing` and `Module.nesting` are oracle-matched
+`set_temporary_name`, `const_missing`, `refinements`, `used_modules` and
+`Module.nesting` are oracle-matched
 live (`test/compiler/builtins/module_reflection_rows.rb`). Four rows report less, each because
 the fact they report is resolved at COMPILE time and left no runtime record:
 
@@ -708,11 +709,12 @@ the fact they report is resolved at COMPILE time and left no runtime record:
   is loaded eagerly by the runtime row, because a computed path (including the
   one-argument form `ActiveSupport::Autoload` defines) leaves the compiler
   nothing to gate.
-- **`#refinements` is empty.** The compiler mints a `Refinement` module per
-  `refine` block and marks it, but records no back-link to the refining
-  module. Refined dispatch and `Refinement#target` are unaffected.
-- **`Module.used_modules`/`.used_refinements` are empty.** `using` resolves at
-  compile time and leaves no runtime activation set.
+- **A protected CLASS method is public.** `protected` inside `class << self`
+  records nothing, so `C.m` runs where CRuby raises `NoMethodError`. Private
+  ones are enforced.
+- **An undefined `singleton_method_added` is not reported by `def self.x` in a
+  class body**, which is installed before the program runs. Every definition
+  made while it runs raises, as in CRuby.
 
 ### `Thread`
 
@@ -921,14 +923,16 @@ the refinement; one written above it does not. `send`, `public_send`,
 does not, and a refined `Method#owner` reports a `Refinement` — see
 `test/lang/refinements/refinements.rb`, which is oracle-blessed line by line.
 
+The refined class and the module `using` names may both be computed. Then the
+program carries the compiler, as one that calls `eval` does.
+
 Three narrowings:
 
-* The target must be a **literal constant**. `refine Object.const_get(:String)`
-  falls through to an ordinary call, which raises.
-* `using` must name a **literal constant** module, for the same reason.
-* `Module#refinements`, `Module#used_modules` and `Refinement#refined_class`
-  are not implemented — the refinement objects exist, but nothing enumerates
-  them.
+* An `eval` string does not see the refinements its caller has activated. A
+  `using` inside the string works.
+* A program built as a package refuses a `using` whose module is only known at
+  run time.
+* `main.using` in a file loaded with a wrapping module does nothing.
 
 A refined call site gives up its static dispatch: whether the refinement
 applies depends on the receiver's runtime class, so the call routes through one

@@ -613,11 +613,24 @@ pub const REFLECT_PUBLIC_SEND: u8 = 1;
 pub const REFLECT_RESPOND_TO: u8 = 2;
 /// See [`REFLECT_SEND`].
 pub const REFLECT_METHOD: u8 = 3;
+/// `Module#instance_method` and `#public_instance_method`. See [`REFLECT_SEND`].
+pub const REFLECT_INSTANCE_METHOD: u8 = 4;
+/// See [`REFLECT_INSTANCE_METHOD`].
+pub const REFLECT_PUBLIC_INSTANCE_METHOD: u8 = 5;
+/// `Module.used_modules`, which names no method. See [`REFLECT_SEND`].
+pub const REFLECT_USED_MODULES: u8 = 6;
+/// `Module.used_refinements`. See [`REFLECT_USED_MODULES`].
+pub const REFLECT_USED_REFINEMENTS: u8 = 7;
+/// Not a method: the conversion a `&expr` argument runs, whose Symbol case
+/// calls with the refinements of the site that wrote it. `recv` is the value
+/// of the expression and the answer is a Proc, or nil for no block.
+pub const REFLECT_BLOCK_ARG: u8 = 8;
 
 /// A `refine` HOLDER class: `class` = the holder, `ids[0]` = the refining
 /// module, `ids[1]` = the refined target. The holder is a module in every
 /// respect but one -- its own `.class` is `Refinement`, which is what a
-/// refined `Method#owner` reports.
+/// refined `Method#owner` reports. `flag` = 1 when it refines the target's
+/// singleton class.
 pub const REG_MARK_REFINEMENT: u8 = 16;
 
 /// Binds a merged package's virtual source root to the real gem root the

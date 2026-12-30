@@ -77,7 +77,12 @@ pub(crate) fn lower_block(result: &ParseResult, hir: &mut Hir, node: &Node<'_>) 
         .map(|c| String::from_utf8_lossy(c.as_slice()).into_owned())
         .filter(|n| !bound.contains(n))
         .collect();
-    let body = lower_body(result, hir, block.body())?;
+    let scope = crate::hir::UsingScope {
+        span: crate::lower::span_of(hir, node),
+        block: true,
+        closed: std::mem::take(&mut hir.next_block_closed),
+    };
+    let body = hir.in_using_scope(scope, |hir| lower_body(result, hir, block.body()))?;
     Ok(hir.push(HirNode::Block {
         params: Box::new(params),
         body,
@@ -1583,6 +1588,38 @@ fn lower_box_receiver(
     Ok(None)
 }
 
+/// Records a receiverless `using mod` or `refine(target) { }` that reached the
+/// ordinary call lowering, for the analyze pass to give a slot. A `using` in a
+/// `def` raises when it runs, so it covers nothing.
+fn note_runtime_using(hir: &mut Hir, call: &CallNode<'_>, node: NodeId) {
+    let HirNode::Call {
+        receiver: None,
+        name,
+        args,
+        kwargs,
+        block,
+        block_arg: None,
+        ..
+    } = &hir[node]
+    else {
+        return;
+    };
+    let ([ArrayElem::Single(_)], true) = (args.as_slice(), kwargs.is_empty()) else {
+        return;
+    };
+    let span = crate::lower::span_of(hir, &call.as_node());
+    let (start, end) = match (name.as_str(), block) {
+        ("using", None) if !hir.is_in_def_body() => (span.end, hir.using_scope(span).1),
+        ("refine", Some(_)) => (span.start, span.end),
+        _ => return,
+    };
+    hir.runtime_usings.push(crate::hir::RuntimeUsing {
+        marker: node,
+        start,
+        end,
+    });
+}
+
 /// The generic `Call` fallthrough -- every named arm above declined.
 fn lower_generic_call(
     result: &ParseResult,
@@ -1615,6 +1652,14 @@ fn lower_generic_call(
                 };
                 (None, Some(expr))
             } else {
+                hir.next_block_closed = match name.as_str() {
+                    "new" => receiver.is_some_and(
+                        |r| matches!(&hir[r], HirNode::ClassRef(c) if c == "Module" || c == "Class"),
+                    ),
+                    "class_eval" | "class_exec" | "module_eval" | "module_exec"
+                    | "instance_eval" | "instance_exec" | "refine" => true,
+                    _ => false,
+                };
                 (Some(lower_block(result, hir, &b)?), None)
             }
         }
@@ -1639,6 +1684,7 @@ fn lower_generic_call(
     if is_vcall {
         hir.set_flag(node, crate::hir::NodeFlag::VCALL);
     }
+    note_runtime_using(hir, call, node);
     // A literal block on a re-homing call runs under the RECEIVER's
     // `self` -- see `NodeFlag::REHOMED_BLOCK`.
     if let HirNode::Call {

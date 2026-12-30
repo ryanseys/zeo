@@ -1554,11 +1554,32 @@ pub fn runtime_class_method_visibility(
     args: &[RubyValue],
     private: bool,
 ) -> Result<(), Signal> {
+    // One Array stands for the list of names.
+    let listed = match args {
+        [RubyValue::Array(names)] => names.lock().iter().cloned().collect(),
+        _ => args.to_vec(),
+    };
+    // Every name is read and checked before the lock: a check looks the method
+    // up, and raising formats the class, and both read `classes` again.
+    let mut names = Vec::with_capacity(listed.len());
+    for a in &listed {
+        let name = coerce_method_name(Some(a))?;
+        let class = RubyValue::Class(id);
+        if !crate::dispatch::responds_to_value(&class, name, true)
+            && !crate::dispatch::has_notimplement_row(&class, name)
+        {
+            return Err(crate::dispatch::method_name_error(
+                crate::builtins::method::reported_class(&class),
+                name,
+                crate::dispatch::MethodNameError::Undefined,
+            ));
+        }
+        names.push(name);
+    }
     let mut w = maps().classes.write().unwrap();
     let e = w.entry(id.0).or_insert_with(OverlayEntry::delta);
-    for a in args {
-        e.class_methods_vis
-            .insert(coerce_method_name(Some(a))?, private);
+    for name in names {
+        e.class_methods_vis.insert(name, private);
     }
     drop(w);
     patch_class(id);
@@ -2058,6 +2079,21 @@ pub fn runtime_define_singleton_method(
     }
 }
 
+/// `def recv.name`, with the body the compiler or `define_singleton_method`
+/// hands over: a Proc or a Method. Ruby sends no message for the `def`, so it
+/// works on a `BasicObject` too.
+pub fn define_singleton(
+    recv: &RubyValue,
+    name: Symbol,
+    body: Option<&RubyValue>,
+    block: &Option<RubyValue>,
+) -> Result<RubyValue, Signal> {
+    if let Some((owner, from)) = body.and_then(crate::builtins::method::method_source) {
+        return runtime_define_singleton_from_method(recv, name, owner, from);
+    }
+    runtime_define_singleton_method(recv, name, coerce_method_body(body, block)?)
+}
+
 /// Installs a singleton method on a heap VALUE at boot, firing no hook.
 ///
 /// CRuby defines its own such rows -- `$LOAD_PATH.resolve_feature_path` is
@@ -2126,7 +2162,7 @@ pub fn runtime_extend(recv: &RubyValue, module_val: &RubyValue) -> Result<RubyVa
 fn extend_object_or_primitive(recv: &RubyValue, module_val: &RubyValue) -> Result<(), Signal> {
     // `extend` IS `singleton_class.include`, so it takes the same guard: a
     // Class passes the `RubyValue::Class` test below and must be refused.
-    check_module_arg(module_val)?;
+    check_module_arg(module_val, "Cannot extend object with refinement")?;
     let RubyValue::Class(mid) = module_val else {
         return Err(type_error!(
             "wrong argument type {} (expected Module)",
@@ -2495,12 +2531,16 @@ pub(super) enum Placement {
 /// CRuby's `rb_include_module` type guard. A CLASS passes the
 /// `RubyValue::Class` test -- classes and modules share the variant -- so
 /// the check has to ask what KIND it is, which is why `include String` used
-/// to be spliced silently.
-fn check_module_arg(module_val: &RubyValue) -> Result<(), Signal> {
-    let is_module = matches!(module_val, RubyValue::Class(mid)
-        if crate::dispatch::class_is_module(*mid).unwrap_or(false));
-    if is_module {
-        return Ok(());
+/// to be spliced silently. A refinement is a module that no verb takes, each
+/// with words of its own.
+fn check_module_arg(module_val: &RubyValue, refinement: &str) -> Result<(), Signal> {
+    if let RubyValue::Class(mid) = module_val
+        && crate::dispatch::class_is_module(*mid).unwrap_or(false)
+    {
+        return match crate::dispatch::refinement_of(*mid) {
+            Some(_) => Err(type_error!("{refinement}")),
+            None => Ok(()),
+        };
     }
     Err(type_error!(
         "wrong argument type {} (expected Module)",
@@ -2508,15 +2548,15 @@ fn check_module_arg(module_val: &RubyValue) -> Result<(), Signal> {
     ))
 }
 
-/// CRuby's `cyclic include detected`: including a module that already has
+/// CRuby's `cyclic include detected` (or `prepend`): including a module that already has
 /// the target in its own chain -- `m.include(m)` included.
-fn check_mixin_cycle(cid: ClassId, module_val: &RubyValue) -> Result<(), Signal> {
+fn check_mixin_cycle(cid: ClassId, module_val: &RubyValue, verb: &str) -> Result<(), Signal> {
     let RubyValue::Class(mid) = module_val else {
         return Ok(());
     };
     let cycles = *mid == cid || crate::dispatch::ancestors_of_value(*mid).contains(&cid);
     match cycles {
-        true => Err(arg_error!("cyclic include detected")),
+        true => Err(arg_error!("cyclic {verb} detected")),
         false => Ok(()),
     }
 }
@@ -2530,6 +2570,18 @@ fn mix_in(
     let RubyValue::Class(cid) = recv else {
         return Err(type_error!("can't {verb} into {}", immediate_kind(recv)));
     };
+    if crate::dispatch::refinement_of(*cid).is_some() {
+        return Err(type_error!("Refinement#{verb} has been removed"));
+    }
+    if modules.is_empty() {
+        return Err(arg_error!("wrong number of arguments (given 0, expected 1+)"));
+    }
+    // CRuby validates EVERY argument in one loop and splices in a second,
+    // which is observable: `include(SomeModule, SomeClass)` splices nothing
+    // at all.
+    for module_val in modules {
+        check_module_arg(module_val, &format!("Cannot {verb} refinement"))?;
+    }
     // `obj.singleton_class.include(M)` IS `obj.extend(M)` -- CRuby DEFINES the
     // latter as the former (`rb_include_module(rb_singleton_class(obj), M)`),
     // so the primitive and the wrapper are one operation. zeo implements a
@@ -2571,19 +2623,14 @@ fn mix_in(
         }
         return Ok(recv.clone());
     }
-    // CRuby validates EVERY argument in one loop and splices in a second,
-    // which is observable: `include(SomeModule, SomeClass)` splices nothing
-    // at all. Frozen sits BETWEEN the type check and the cycle check, which
-    // is observable too -- a frozen class given a Class raises TypeError and
-    // given a Module raises FrozenError.
-    for module_val in modules {
-        check_module_arg(module_val)?;
-    }
+    // Frozen sits BETWEEN the type check and the cycle check, which is
+    // observable -- a frozen class given a Class raises TypeError and given a
+    // Module raises FrozenError.
     if crate::dispatch::class_frozen(*cid) {
         return Err(crate::dispatch::frozen_class_error(*cid));
     }
     for module_val in modules {
-        check_mixin_cycle(*cid, module_val)?;
+        check_mixin_cycle(*cid, module_val, verb)?;
     }
     // ONE multi-argument call keeps its arguments in source order --
     // `include A, B` is `[self, A, B]` and `prepend A, B` is `[A, B, self]`
@@ -2789,7 +2836,8 @@ pub(super) fn global_def_hook(hook: Symbol) -> bool {
 }
 
 /// Whether a body the USER wrote will answer `hook`, as opposed to the no-op
-/// default. Every caller reaches this from a runtime definition, which already
+/// default. An undefined hook counts: ruby sends it all the same, and the
+/// definition ends in `method_missing`. Every caller reaches this from a runtime definition, which already
 /// pays a write lock and an O(#classes) `patch_class`, so an MRO scan here
 /// costs nothing worth latching around.
 fn def_hook_runs(target: &DefTarget<'_>, hook: Symbol) -> bool {
@@ -2803,6 +2851,7 @@ fn def_hook_runs(target: &DefTarget<'_>, hook: Symbol) -> bool {
         // this scan walks class-method tables. So the default costs nothing.
         DefTarget::Class(cid) | DefTarget::Singleton(RubyValue::Class(cid)) => {
             crate::dispatch::class_method_owner(*cid, hook).is_some()
+                || class_method_undefined(*cid, hook)
         }
         // `singleton_method_added` IS an instance method of `BasicObject`, so
         // here the scan does reach the default and it has to be ruled out by
@@ -2810,6 +2859,7 @@ fn def_hook_runs(target: &DefTarget<'_>, hook: Symbol) -> bool {
         // at all -- resolves to `Numeric` and passes.
         DefTarget::Singleton(v) => {
             singleton_method_names(v).contains(&hook)
+                || object_method_undefined(v, hook)
                 || crate::dispatch::method_owner(v.class_id(), hook)
                     .is_some_and(|owner| owner != zeo_abi::BASIC_OBJECT_CLASS)
         }

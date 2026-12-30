@@ -428,6 +428,23 @@ pub fn const_names_of(owner_class_id: u32) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The classes and modules `owner`'s own constants hold, by constant name.
+/// Sorted, so a class two constants reach is named the same way every run.
+pub(crate) fn classes_bound_in(owner: crate::ClassId) -> Vec<(String, crate::ClassId)> {
+    let constants = CONSTANTS.lock();
+    let mut found: Vec<_> = constants
+        .get(&owner.0)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| match value {
+            RubyValue::Class(id) => Some((name.to_string(), *id)),
+            _ => None,
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
 /// Drops `owner`'s OWN binding for `name`, returning it. An inherited
 /// constant is left alone -- `Module#remove_const` only removes its own.
 pub fn const_remove(owner_class_id: u32, name: &str) -> Option<RubyValue> {
@@ -452,19 +469,9 @@ pub fn const_set(owner_class_id: u32, name: &str, value: RubyValue) {
     // `trace`, not `debug`: boot seeds thousands of these before line 1.
     tracing::trace!(owner = owner_class_id, name, "const_set");
     bump_const_epoch();
-    // Naming an anonymous runtime class (`Foo = Class.new`): the FIRST
-    // constant it's bound to becomes its name, matching CRuby -- so `Foo.name`
-    // / `puts Foo` report `"Foo"` rather than `#<Class:...>`. A no-op for a
-    // frozen class id or an already-named one.
-    // Bound inside a namespace (`NS::Item = Class.new`), the name CRuby gives
-    // it is the qualified path, not the bare constant.
     if let RubyValue::Class(cid) = &value {
-        let qualified = match crate::dispatch::class_name(crate::ClassId(owner_class_id)) {
-            Some(owner) if owner_class_id != 0 => format!("{owner}::{name}"),
-            _ => name.to_string(),
-        };
-        crate::runtime_meta::name_runtime_class_if_anonymous(*cid, &qualified);
         crate::runtime_meta::set_name_bound(*cid, true);
+        crate::runtime_meta::name_class_bound_to(*cid, crate::ClassId(owner_class_id), name);
     }
     CONSTANTS
         .lock()

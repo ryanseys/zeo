@@ -140,10 +140,10 @@ ruby_class! {
     def "attached_object"(recv) {
         let cid = crate::builtins::rmodule::recv_cid(recv);
         match crate::runtime_meta::is_live()
-            .then(|| crate::runtime_meta::singleton_class_owner(cid))
+            .then(|| crate::runtime_meta::singleton_owner_value(cid))
             .flatten()
         {
-            Some(owner) => Ok(RubyValue::Class(owner)),
+            Some(owner) => Ok(owner),
             None => Err(crate::builtins::type_error!(
                 "'{}' is not a singleton class",
                 recv.inspect_string()

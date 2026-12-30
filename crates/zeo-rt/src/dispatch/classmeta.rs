@@ -219,6 +219,21 @@ pub fn refinement_of(id: ClassId) -> Option<(ClassId, ClassId)> {
     None
 }
 
+/// What refinement `holder` refines, as `using` activates it: the class and
+/// whether its CLASS methods are the refined ones. A run-time `refine
+/// C.singleton_class` recorded the singleton itself, so C is read back from it.
+pub fn refined_class(holder: ClassId) -> Option<(ClassId, bool)> {
+    let (_, target) = refinement_of(holder)?;
+    let compiled = REGISTRY
+        .get()
+        .and_then(|r| r.entries.get(&holder.0))
+        .is_some_and(|e| e.refines_singleton);
+    Some(match crate::runtime_meta::singleton_owner_value(target) {
+        Some(RubyValue::Class(owner)) => (owner, true),
+        _ => (target, compiled),
+    })
+}
+
 /// The holders `module`'s own `refine` blocks minted, in the order the source
 /// wrote them -- ids are handed out as the compiler walks the body, so id
 /// order IS declaration order. What `Module#refinements` answers.

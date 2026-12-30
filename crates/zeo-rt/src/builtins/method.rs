@@ -317,7 +317,7 @@ pub(crate) fn resolve_method_name(name_arg: &RubyValue) -> Result<Symbol, Signal
 /// `#<Class:#<Object:0x...>>`. A module is the exception: its metaclass is
 /// made only when something writes to it, so a plain `Comparable` reports
 /// `Module` while `Math`, which holds class methods, reports `#<Class:Math>`.
-fn reported_class(recv: &RubyValue) -> ClassId {
+pub(crate) fn reported_class(recv: &RubyValue) -> ClassId {
     let materialized = match recv {
         RubyValue::Class(cid) => {
             !crate::dispatch::class_is_module(*cid).unwrap_or(false)
@@ -828,6 +828,9 @@ ruby_class! {
             (class_name(m.home), '.', owner.filter(|&o| o != m.home))
         } else if let RubyValue::Class(cid) = m.recv {
             (format!("#<Class:{}>", class_name(cid)), '#', owner)
+        } else if crate::dispatch::refinement_of(m.home).is_some() {
+            // `method` seats a refined name on the refinement itself.
+            (class_name(m.recv.class_id()), '#', Some(m.home))
         } else {
             (class_name(m.home), '#', owner.filter(|&o| o != m.home))
         };

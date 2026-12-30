@@ -209,6 +209,7 @@ struct BuildInputs {
     scope_names: Vec<String>,
     cref_chain: Vec<u32>,
     cref_name: Option<String>,
+    cvar_base: Option<u32>,
     has_binding: bool,
     has_home: bool,
     loaded_features: Vec<String>,
@@ -218,7 +219,7 @@ struct BuildInputs {
 /// `Zeo::Eval.prepare` declaring the FUTURE eval site's `has_home`; the
 /// real eval reads this thread's own.
 fn inputs_for(req: &EvalRequest<'_>, home_override: Option<bool>) -> BuildInputs {
-    let (chain, name) = zeo_rt::eval::cref_of(req);
+    let cref = zeo_rt::eval::cref_of(req);
     BuildInputs {
         src: req.src.to_string(),
         file: req.file.to_string(),
@@ -230,8 +231,9 @@ fn inputs_for(req: &EvalRequest<'_>, home_override: Option<bool>) -> BuildInputs
         // READS one of them arrives as a vcall (prism parsed it alone), so
         // the cell has to exist whether or not the source assigns it.
         scope_names: req.binding.map(|b| b.local_names()).unwrap_or_default(),
-        cref_chain: chain.iter().map(|c| c.0).collect(),
-        cref_name: name,
+        cref_chain: cref.chain.iter().map(|c| c.0).collect(),
+        cref_name: cref.name,
+        cvar_base: cref.cvar_base.map(|c| c.0),
         has_binding: req.binding.is_some(),
         // Whether a `yield` written here is legal at all -- a compile-time
         // question in CRuby, and a property of the CALLER, so the same
@@ -259,7 +261,7 @@ type Key = (
     u32,
     Vec<String>,
     u8,
-    Vec<u32>,
+    (Vec<u32>, Option<u32>),
     bool,
     String,
     u32,
@@ -273,7 +275,7 @@ fn key_of(i: &BuildInputs) -> Key {
         i.box_id,
         i.scope_names.clone(),
         i.mode,
-        i.cref_chain.clone(),
+        (i.cref_chain.clone(), i.cvar_base),
         i.has_home,
         i.file.clone(),
         i.line,
@@ -327,26 +329,18 @@ fn mode_byte(mode: zeo_rt::eval::EvalMode) -> u8 {
 fn build(inputs: &BuildInputs) -> Result<Compiled, Refusal> {
     // The cref is a RUN-TIME class, so it travels as its id: the fresh
     // compiler below has no entry for it, and every static fold stands
-    // down for that reason (`Fx::eval_cref`). `Object` needs none of it --
-    // its table IS the top level, which a snippet already searches.
+    // down for that reason (`Fx::eval_cref`).
     // Captured into `inputs` on the CALLER -- a worker's thread-locals are
     // empty, and reading them here silently changed the compile.
     let name = inputs.cref_name.clone();
-    // `Object`'s table IS the top level, which every search ends at anyway.
-    let chain: Vec<u32> = inputs
-        .cref_chain
-        .iter()
-        .copied()
-        .filter(|&c| c != zeo_abi::OBJECT_CLASS.0)
-        .collect();
-    let cref = match (chain.is_empty(), name) {
-        (true, None) => None,
-        // No chain, but a NAME: `instance_eval` on a class resolves in its
-        // SINGLETON, which owns no constants -- the miss is the answer,
-        // and CRuby spells the miss `#<Class:X>::NAME`.
-        (_, Some(name)) => Some(std::rc::Rc::new(crate::clif::ctx::EvalCref { chain, name })),
-        (false, None) => return Err("the cref is a class with no name".to_string().into()),
-    };
+    let chain = inputs.cref_chain.clone();
+    let cref = (!chain.is_empty()).then(|| {
+        std::rc::Rc::new(crate::clif::ctx::EvalCref {
+            chain,
+            name,
+            cvar_base: inputs.cvar_base,
+        })
+    });
     // `__FILE__` and every frame the snippet raises from name the file the
     // CALLER gave (`(eval at f.rb:14)` when it gave none) and count from
     // the line it gave, so the snippet is lowered under both.
@@ -354,7 +348,7 @@ fn build(inputs: &BuildInputs) -> Result<Compiled, Refusal> {
         file_name: Some(std::path::PathBuf::from(&inputs.file)),
         line_offset: inputs.line as i32 - 1,
         mode: crate::CompileMode::Eval {
-            cref: cref.is_some(),
+            cref: inputs.cvar_base.is_some(),
         },
         loaded_features: inputs
             .loaded_features

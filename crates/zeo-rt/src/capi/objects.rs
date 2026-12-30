@@ -1564,3 +1564,43 @@ pub unsafe extern "C" fn zeo_rt_probe_def_hook(
         }
     })
 }
+
+/// `def recv.name`: `argv` is the name and the body. No message is sent, so a
+/// `BasicObject` or an object that overrides `define_singleton_method` works.
+///
+/// # Safety
+/// `recv` is a live value, `argv` points at two of them, and `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_define_singleton(
+    recv: *const RubyValue,
+    argv: *const RubyValue,
+    out: *mut RubyValue,
+) -> i32 {
+    // SAFETY: `recv` lives in the calling frame, and `argv` holds the
+    // name and the body.
+    let (recv, args) = unsafe { (&*recv, std::slice::from_raw_parts(argv, 2)) };
+    super::dispatch::status_out(
+        || {
+            let name = crate::runtime_meta::coerce_method_name(Some(&args[0]))?;
+            crate::runtime_meta::define_singleton(recv, name, Some(&args[1]), &None)
+        },
+        out,
+    )
+}
+
+/// The class `class << recv` opens, again without a message.
+///
+/// # Safety
+/// `recv` is a live value and `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_singleton_class_of(
+    recv: *const RubyValue,
+    out: *mut RubyValue,
+) -> i32 {
+    // SAFETY: `recv` lives in the calling frame.
+    let recv = unsafe { &*recv };
+    super::dispatch::status_out(
+        || crate::runtime_meta::runtime_singleton_class(recv),
+        out,
+    )
+}

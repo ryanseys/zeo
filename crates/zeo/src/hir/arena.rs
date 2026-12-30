@@ -98,6 +98,10 @@ impl NodeFlag {
     /// A `BoxScope` spliced from a LITERAL `box.eval("...")`: it runs inside
     /// ruby's two frames, `Ruby::Box#eval` and the snippet's `<compiled>`.
     pub const LITERAL_BOX_EVAL: NodeFlag = NodeFlag(1 << 12);
+    /// A `singleton_class` or `define_singleton_method` call that stands for
+    /// `class << obj` or `def obj.x`. Ruby sends no message for either, so an
+    /// object without the method, or with one of its own, does not matter.
+    pub const SINGLETON_SYNTAX: NodeFlag = NodeFlag(1 << 14);
 }
 
 /// A local the COMPILER introduced -- an evaluate-once receiver/index
@@ -108,6 +112,28 @@ pub fn is_internal_local(name: &str) -> bool {
     Hir::INTERNAL_LOCAL_PREFIXES
         .iter()
         .any(|p| name.starts_with(p))
+}
+
+/// A body a `using` can be written in -- see [`Hir::using_scope`].
+#[derive(Clone, Copy)]
+pub(crate) struct UsingScope {
+    pub span: Span,
+    /// A block, which runs when it is called rather than where it is written.
+    pub block: bool,
+    /// Whether a `using` in it ends with it. A class body's does, and so does
+    /// one in a block that runs with a class as `self`. Any other block
+    /// shares the scope around it, as ruby's cref does.
+    pub closed: bool,
+}
+
+/// A `using` or `refine` call that runs rather than resolving at compile time:
+/// its module is a value, or it is written in a block. `start..end` is what it
+/// covers, in the file of `marker`'s span.
+#[derive(Clone, Copy)]
+pub(crate) struct RuntimeUsing {
+    pub marker: NodeId,
+    pub start: u32,
+    pub end: u32,
 }
 
 #[derive(Clone, Default)]
@@ -344,6 +370,14 @@ pub struct Hir {
     /// How many `def` bodies enclose the node being lowered -- see
     /// [`is_in_def_body`](Self::is_in_def_body).
     def_depth: u32,
+    /// The blocks and class bodies enclosing the node being lowered, which is
+    /// how far a `using` written there reaches.
+    using_scopes: Vec<UsingScope>,
+    /// Whether the block about to be lowered runs with a class as `self` --
+    /// see [`UsingScope::closed`].
+    pub(crate) next_block_closed: bool,
+    /// Every `using` and `refine` call that names its module at run time.
+    pub(crate) runtime_usings: Vec<RuntimeUsing>,
     /// Every `class`/`module` definition lowered so far, under the FULLY
     /// QUALIFIED name its site spells (`class Error` inside `module Citrus`
     /// records `Citrus::Error`). A `ClassDef` node keeps only the name as
@@ -816,6 +850,33 @@ impl Hir {
     /// a `ClassDef` marker must stay a runtime send instead.
     pub(crate) fn is_in_def_body(&self) -> bool {
         self.def_depth > 0
+    }
+
+    /// Lowers the body `scope` describes.
+    pub(crate) fn in_using_scope<T>(
+        &mut self,
+        scope: UsingScope,
+        body: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.using_scopes.push(scope);
+        let out = body(self);
+        self.using_scopes.pop();
+        out
+    }
+
+    /// Whether a `using` at `span` sits in a block, and where its coverage
+    /// ends: the innermost closed scope, or the end of the file.
+    pub(crate) fn using_scope(&self, span: Span) -> (bool, u32) {
+        // A required file lowers inside the call that names it, and is a
+        // scope of its own.
+        let mut here = self
+            .using_scopes
+            .iter()
+            .rev()
+            .take_while(|s| s.span.file == span.file);
+        let in_block = here.clone().next().is_some_and(|s| s.block);
+        let end = here.find(|s| s.closed).map_or(u32::MAX, |s| s.span.end);
+        (in_block, end)
     }
 
     /// The innermost enclosing `class`/`module`'s name as written, or `None` at

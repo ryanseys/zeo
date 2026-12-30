@@ -787,7 +787,7 @@ function %zeo_toplevel(i64) -> i32 ccall {
     sig3 = () -> i32 ccall
     sig4 = (i64) ccall
     sig5 = (i64) ccall
-    sig6 = (i64, i64, i64, i64, i64, i64, i32, i32, i32, i64) ccall
+    sig6 = (i64, i64, i64, i64, i64, i64, i32, i32, i64, i64, i64) ccall
     sig7 = (i32, i64, i64, i64, i64, i64, i32, i32) ccall
     sig8 = (i32) ccall
     sig9 = (i32, i64, i64, i64, i64, i32) ccall
@@ -885,177 +885,179 @@ block4:
     v35 = iconst.i64 6
     v36 = iconst.i32 0
     v37 = iconst.i32 0
-    v38 = iconst.i32 -1
-    v39 = stack_addr.i64 ss3
-    call fn6(v29, v30, v32, v31, v34, v35, v36, v37, v38, v39)  ; v31 = 0, v35 = 6, v36 = 0, v37 = 0, v38 = -1
-    v40 = stack_addr.i64 ss3
-    v41 = load.i8 notrap aligned v40
-    v42 = iconst.i8 16
-    v43 = icmp uge v41, v42  ; v42 = 16
-    brif v43, block11, block12
+    v38 = iconst.i64 20
+    v39 = iadd.i64 v1, v38  ; v38 = 20
+    v40 = iconst.i64 0
+    v41 = stack_addr.i64 ss3
+    call fn6(v29, v30, v32, v31, v34, v35, v36, v37, v39, v40, v41)  ; v31 = 0, v35 = 6, v36 = 0, v37 = 0, v40 = 0
+    v42 = stack_addr.i64 ss3
+    v43 = load.i8 notrap aligned v42
+    v44 = iconst.i8 16
+    v45 = icmp uge v43, v44  ; v44 = 16
+    brif v45, block11, block12
 
 block11:
-    call fn5(v40)
+    call fn5(v42)
     jump block12
 
 block12:
-    v44 = iconst.i64 19
-    v45 = iadd.i64 v1, v44  ; v44 = 19
-    v46 = iconst.i64 16
-    v47 = iconst.i64 13
-    v48 = iadd.i64 v1, v47  ; v47 = 13
-    v49 = iconst.i64 6
-    v50 = iconst.i32 0
-    v51 = iconst.i32 0
+    v46 = iconst.i64 20
+    v47 = iadd.i64 v1, v46  ; v46 = 20
+    v48 = iconst.i64 16
+    v49 = iconst.i64 13
+    v50 = iadd.i64 v1, v49  ; v49 = 13
+    v51 = iconst.i64 6
     v52 = iconst.i32 0
-    call fn7(v50, v45, v46, v40, v48, v49, v51, v52)  ; v50 = 0, v46 = 16, v49 = 6, v51 = 0, v52 = 0
-    v53 = load.i64 notrap aligned v8+24
-    v54 = load.i64 notrap aligned v8+32
-    v55 = isub v53, v54
-    v56 = iconst.i64 3
-    v57 = ushr v55, v56  ; v56 = 3
-    v58 = iconst.i32 1
-    v59 = symbol_value.i64 gv2
-    v60 = load.i16 notrap aligned v59
-    v61 = iconst.i16 512
-    v62 = band v60, v61  ; v61 = 512
-    brif v62, block13, block14
+    v53 = iconst.i32 0
+    v54 = iconst.i32 0
+    call fn7(v52, v47, v48, v42, v50, v51, v53, v54)  ; v52 = 0, v48 = 16, v51 = 6, v53 = 0, v54 = 0
+    v55 = load.i64 notrap aligned v8+24
+    v56 = load.i64 notrap aligned v8+32
+    v57 = isub v55, v56
+    v58 = iconst.i64 3
+    v59 = ushr v57, v58  ; v58 = 3
+    v60 = iconst.i32 1
+    v61 = symbol_value.i64 gv2
+    v62 = load.i16 notrap aligned v61
+    v63 = iconst.i16 512
+    v64 = band v62, v63  ; v63 = 512
+    brif v64, block13, block14
 
 block13 cold:
-    call fn8(v58)  ; v58 = 1
+    call fn8(v60)  ; v60 = 1
     jump block15
 
 block14:
-    v63 = load.i64 notrap aligned v8
-    brif v63, block16, block15
+    v65 = load.i64 notrap aligned v8
+    brif v65, block16, block15
 
 block16:
-    store.i32 notrap aligned v58, v63-16  ; v58 = 1
+    store.i32 notrap aligned v60, v65-16  ; v60 = 1
     jump block15
 
 block15:
-    v64 = iconst.i32 0
-    v65 = iconst.i64 35
-    v66 = iadd.i64 v1, v65  ; v65 = 35
-    v67 = iconst.i64 4
-    v68 = iconst.i64 2
-    v69 = iconst.i32 1
-    call fn9(v64, v66, v67, v1, v68, v69)  ; v64 = 0, v67 = 4, v68 = 2, v69 = 1
-    v70 = load.i64 notrap aligned v8+24
-    v71 = load.i64 notrap aligned v8+32
-    v72 = isub v70, v71
-    v73 = iconst.i64 3
-    v74 = ushr v72, v73  ; v73 = 3
-    v75 = icmp ugt v74, v57
-    brif v75, block17, block18
+    v66 = iconst.i32 0
+    v67 = iconst.i64 36
+    v68 = iadd.i64 v1, v67  ; v67 = 36
+    v69 = iconst.i64 4
+    v70 = iconst.i64 2
+    v71 = iconst.i32 1
+    call fn9(v66, v68, v69, v1, v70, v71)  ; v66 = 0, v69 = 4, v70 = 2, v71 = 1
+    v72 = load.i64 notrap aligned v8+24
+    v73 = load.i64 notrap aligned v8+32
+    v74 = isub v72, v73
+    v75 = iconst.i64 3
+    v76 = ushr v74, v75  ; v75 = 3
+    v77 = icmp ugt v76, v59
+    brif v77, block17, block18
 
 block17 cold:
-    call fn10(v57)
+    call fn10(v59)
     jump block18
 
 block18:
-    v76 = load.i64 notrap aligned v8+24
-    v77 = load.i64 notrap aligned v8+32
-    v78 = isub v76, v77
-    v79 = iconst.i64 3
-    v80 = ushr v78, v79  ; v79 = 3
-    v81 = iconst.i32 10
-    v82 = symbol_value.i64 gv2
-    v83 = load.i16 notrap aligned v82
-    v84 = iconst.i16 512
-    v85 = band v83, v84  ; v84 = 512
-    brif v85, block19, block20
+    v78 = load.i64 notrap aligned v8+24
+    v79 = load.i64 notrap aligned v8+32
+    v80 = isub v78, v79
+    v81 = iconst.i64 3
+    v82 = ushr v80, v81  ; v81 = 3
+    v83 = iconst.i32 10
+    v84 = symbol_value.i64 gv2
+    v85 = load.i16 notrap aligned v84
+    v86 = iconst.i16 512
+    v87 = band v85, v86  ; v86 = 512
+    brif v87, block19, block20
 
 block19 cold:
-    call fn8(v81)  ; v81 = 10
+    call fn8(v83)  ; v83 = 10
     jump block21
 
 block20:
-    v86 = load.i64 notrap aligned v8
-    brif v86, block22, block21
+    v88 = load.i64 notrap aligned v8
+    brif v88, block22, block21
 
 block22:
-    store.i32 notrap aligned v81, v86-16  ; v81 = 10
+    store.i32 notrap aligned v83, v88-16  ; v83 = 10
     jump block21
 
 block21:
-    v87 = stack_addr.i64 ss4
-    v88 = call fn11(v29, v87)
-    brif v88, block1, block23
+    v89 = stack_addr.i64 ss4
+    v90 = call fn11(v29, v89)
+    brif v90, block1, block23
 
 block23:
-    v89 = stack_addr.i64 ss4
-    v90 = load.i8 notrap aligned v89
-    v91 = iconst.i8 16
-    v92 = icmp uge v90, v91  ; v91 = 16
-    brif v92, block24, block25
+    v91 = stack_addr.i64 ss4
+    v92 = load.i8 notrap aligned v91
+    v93 = iconst.i8 16
+    v94 = icmp uge v92, v93  ; v93 = 16
+    brif v94, block24, block25
 
 block24:
-    call fn5(v89)
+    call fn5(v91)
     jump block25
 
 block25:
-    v93 = load.i64 notrap aligned v8+24
-    v94 = load.i64 notrap aligned v8+32
-    v95 = isub v93, v94
-    v96 = iconst.i64 3
-    v97 = ushr v95, v96  ; v96 = 3
-    v98 = icmp ugt v97, v80
-    brif v98, block26, block27
+    v95 = load.i64 notrap aligned v8+24
+    v96 = load.i64 notrap aligned v8+32
+    v97 = isub v95, v96
+    v98 = iconst.i64 3
+    v99 = ushr v97, v98  ; v98 = 3
+    v100 = icmp ugt v99, v82
+    brif v100, block26, block27
 
 block26 cold:
-    call fn10(v80)
+    call fn10(v82)
     jump block27
 
 block27:
-    v100 = iconst.i64 0
-    store notrap aligned v100, v0  ; v100 = 0
-    store notrap aligned v100, v0+8  ; v100 = 0
-    store notrap aligned v100, v0+16  ; v100 = 0
-    v101 = iconst.i32 0
-    jump block28(v101)  ; v101 = 0
+    v102 = iconst.i64 0
+    store notrap aligned v102, v0  ; v102 = 0
+    store notrap aligned v102, v0+8  ; v102 = 0
+    store notrap aligned v102, v0+16  ; v102 = 0
+    v103 = iconst.i32 0
+    jump block28(v103)  ; v103 = 0
 
 block1:
-    v102 = iconst.i32 1
-    jump block28(v102)  ; v102 = 1
+    v104 = iconst.i32 1
+    jump block28(v104)  ; v104 = 1
 
-block28(v99: i32):
-    v103 = symbol_value.i64 gv2
-    v104 = load.i16 notrap aligned v103
-    v105 = iconst.i16 512
-    v106 = band v104, v105  ; v105 = 512
-    brif v106, block29, block30
+block28(v101: i32):
+    v105 = symbol_value.i64 gv2
+    v106 = load.i16 notrap aligned v105
+    v107 = iconst.i16 512
+    v108 = band v106, v107  ; v107 = 512
+    brif v108, block29, block30
 
 block29 cold:
     call fn12()
     jump block31
 
 block30:
-    v107 = load.i64 notrap aligned v8
-    v108 = load.i64 notrap aligned v8+8
-    v109 = icmp eq v107, v108
-    brif v109, block31, block32
+    v109 = load.i64 notrap aligned v8
+    v110 = load.i64 notrap aligned v8+8
+    v111 = icmp eq v109, v110
+    brif v111, block31, block32
 
 block32:
-    v110 = iconst.i64 -48
-    v111 = iadd.i64 v107, v110  ; v110 = -48
-    store notrap aligned v111, v8
-    v112 = load.i32 notrap aligned v111+40
-    v113 = load.i64 notrap aligned v8+24
-    v114 = load.i64 notrap aligned v8+32
-    v115 = isub v113, v114
-    v116 = iconst.i64 3
-    v117 = ushr v115, v116  ; v116 = 3
-    v118 = uextend.i64 v112
-    v119 = icmp ugt v117, v118
-    brif v119, block33, block31
+    v112 = iconst.i64 -48
+    v113 = iadd.i64 v109, v112  ; v112 = -48
+    store notrap aligned v113, v8
+    v114 = load.i32 notrap aligned v113+40
+    v115 = load.i64 notrap aligned v8+24
+    v116 = load.i64 notrap aligned v8+32
+    v117 = isub v115, v116
+    v118 = iconst.i64 3
+    v119 = ushr v117, v118  ; v118 = 3
+    v120 = uextend.i64 v114
+    v121 = icmp ugt v119, v120
+    brif v121, block33, block31
 
 block33 cold:
-    call fn10(v118)
+    call fn10(v120)
     jump block31
 
 block31:
-    return v99
+    return v101
 }
 
 ;; zeo_unit_init

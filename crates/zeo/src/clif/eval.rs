@@ -279,8 +279,7 @@ pub(crate) fn eval_class_def(fx: &mut Fx, stmt: NodeId) -> CResult<super::operan
     // `singleton class`.
     if name == crate::compiler::SINGLETON_SURROGATE {
         let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
-        let empty = fx.b.ins().iconst(fx.em.ptr, 0);
-        let op = eval_definee_call(fx, self_ptr, "singleton_class", empty, 0)?;
+        let op = super::expr::singleton_entry(fx, "zeo_rt_singleton_class_of", &[self_ptr])?;
         let class_ptr = ownership::borrow_ptr(fx, &op);
         ownership::pool_owned(fx, class_ptr, op.tag());
         return eval_class_body(fx, stmt, &body, class_ptr, "singleton class");
@@ -528,8 +527,7 @@ fn eval_definee(fx: &mut Fx, singleton: bool) -> CResult<super::operand::Operand
     }
     let ptr = ownership::borrow_ptr(fx, &definee);
     ownership::pool_owned(fx, ptr, definee.tag());
-    let empty = fx.b.ins().iconst(fx.em.ptr, 0);
-    eval_definee_call(fx, ptr, "singleton_class", empty, 0)
+    super::expr::singleton_entry(fx, "zeo_rt_singleton_class_of", &[ptr])
 }
 
 /// `definee.<verb>(:a, :b, ...)` -- ruby writes these as private methods of

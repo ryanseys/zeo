@@ -1530,28 +1530,7 @@ pub(crate) fn lower_super(
             fx.owned_consumed += 1;
             fx.slot_addr(proc_ss, 0)
         }
-        (None, Some(e)) => {
-            let op = lower_expr(fx, e)?;
-            let vp = ownership::borrow_ptr(fx, &op);
-            if op.owned() {
-                ownership::pool_owned(fx, vp, op.tag());
-            }
-            let conv_ss = fx.temp_slot();
-            let conv = fx.slot_addr(conv_ss, 0);
-            let status = fx.call_status("zeo_rt_block_arg_to_proc", &[vp, conv]);
-            fx.fallible(status);
-            let fl = cranelift_codegen::ir::MemFlagsData::trusted();
-            let tag =
-                fx.b.ins()
-                    .load(cranelift_codegen::ir::types::I8, fl, conv, 0);
-            let is_nil =
-                fx.b.ins()
-                    .icmp_imm_u(cranelift_codegen::ir::condcodes::IntCC::Equal, tag, 0);
-            let null = fx.b.ins().iconst(fx.em.ptr, 0);
-            fx.owned_created += 1;
-            fx.owned_consumed += 1;
-            fx.b.ins().select(is_nil, null, conv)
-        }
+        (None, Some(e)) => super::blocks::block_arg_ptr(fx, e)?,
         (None, None) => match fx.blk_ptr {
             Some(blk) => {
                 let got = fx.b.ins().icmp_imm_u(

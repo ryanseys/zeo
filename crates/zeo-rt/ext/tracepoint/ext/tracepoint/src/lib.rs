@@ -473,7 +473,7 @@ fn degraded_binding(snap: &Snapshot) -> RubyValue {
         snap.path,
         snap.lineno,
         0,
-        u32::MAX,
+        Vec::new(),
     )
 }
 

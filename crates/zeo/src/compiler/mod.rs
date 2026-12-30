@@ -525,6 +525,9 @@ pub struct Compiler {
     pub(crate) activations: Vec<Activation>,
     /// A snippet's `using` sites, in source order -- see [`EvalActivation`].
     pub(crate) eval_activations: Vec<EvalActivation>,
+    /// The method names a run-time `refine` block defines, `None` when one of
+    /// them computes a name. See [`Compiler::record_runtime_usings`].
+    pub(crate) runtime_refined_names: Option<FSet<String>>,
     /// Block call sites whose receiver's STATIC type admits a native inline
     /// loop (`analyze::mark_inline_iter_sites`), keyed by the BLOCK node.
     /// Soundness lives in the emitted match GUARD (a mistyped receiver takes
@@ -763,6 +766,7 @@ impl Compiler {
             redefined_float_ops: FSet::default(),
             activations: Vec::new(),
             eval_activations: Vec::new(),
+            runtime_refined_names: Some(FSet::default()),
             inline_iter_sites: FMap::default(),
             accessor_sites: FMap::default(),
             typed_call_sites: FMap::default(),

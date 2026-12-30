@@ -89,6 +89,33 @@ fn wrong_const_name(name: RubyValue, scope: &RubyValue) -> crate::Signal {
     crate::Signal::Raise(crate::dispatch::stamp_backtrace(exc))
 }
 
+/// Whether `text` could be the name of a class a constant path reaches: `A`,
+/// `A::B` or `::A`. `Fake::x` is not one, and neither is `Fake Name`.
+fn is_constant_path(text: &str) -> bool {
+    text.strip_prefix("::")
+        .unwrap_or(text)
+        .split("::")
+        .all(crate::dispatch::names::is_const_segment)
+}
+
+/// The one frozen String `Module#name` answers for `cid` for as long as the
+/// class keeps that name. `to_s` answers a fresh, unfrozen copy.
+fn shared_name(cid: crate::ClassId, name: String) -> RubyValue {
+    static NAMES: std::sync::LazyLock<parking_lot::Mutex<crate::FMap<u32, (String, RubyValue)>>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut names = NAMES.lock();
+    if let Some((text, shared)) = names.get(&cid.0)
+        && *text == name
+    {
+        return shared.clone();
+    }
+    let text = crate::string_new(name.clone());
+    text.set_frozen();
+    let shared = RubyValue::Str(text);
+    names.insert(cid.0, (name, shared.clone()));
+    shared
+}
+
 /// One segment of a [`ConstPath`]: where to look, for what, and how.
 struct ConstStep {
     scope: crate::ClassId,
@@ -677,6 +704,24 @@ fn syms_to_array(names: Vec<crate::Symbol>) -> RubyValue {
     ))
 }
 
+/// The classes a class-variable lookup on `cid` tries, in order: its ancestors,
+/// except that the singleton class of a class or module goes on to the
+/// ancestors of THAT class (CRuby's `cvar_front_klass`), since a `@@x` written
+/// in `class << self` belongs to the class around it.
+fn cvar_chain(cid: crate::ClassId) -> impl Iterator<Item = crate::ClassId> {
+    let attached = crate::runtime_meta::singleton_class_owner(cid);
+    let front = attached.unwrap_or(cid);
+    attached
+        .map(|_| cid)
+        .into_iter()
+        .chain(crate::dispatch::ancestors_of_value(front).iter().copied())
+}
+
+/// Which class of [`cvar_chain`] holds `@@name`.
+fn cvar_owner(cid: crate::ClassId, name: &str) -> Option<crate::ClassId> {
+    cvar_chain(cid).find(|anc| crate::cvar_defined(anc.0, name))
+}
+
 ruby_class! {
     Module = zeo_abi::MODULE_CLASS < zeo_abi::OBJECT_CLASS;
 
@@ -686,7 +731,7 @@ ruby_class! {
     // still renders each of them, which is the whole distinction.
     def "name" (recv) {
         Ok(match crate::dispatch::class_real_name(recv_cid(recv)) {
-            Some(n) => RubyValue::Str(crate::string_new(n)),
+            Some(n) => shared_name(recv_cid(recv), n),
             None => RubyValue::Nil,
         })
     }
@@ -1125,10 +1170,12 @@ ruby_class! {
     // never the reverse. Routing back through `Module#include` would be an
     // infinite regress the moment a module overrides one and calls `super`.
     private def "append_features" (recv, arg) {
+        check_feature_target(arg)?;
         crate::runtime_meta::splice_mixin(arg, recv, false)?;
         Ok(recv.clone())
     }
     private def "prepend_features" (recv, arg) {
+        check_feature_target(arg)?;
         crate::runtime_meta::splice_mixin(arg, recv, true)?;
         Ok(recv.clone())
     }
@@ -1234,21 +1281,10 @@ ruby_class! {
     // `def`/`define_method` inside installs on the receiver via the dynamic-
     // self path (self is a Class). `module_eval` is an alias.
     def "class_eval" | "module_eval" (recv, *args, &block) {
-        if let Some(arg) = args.first() {
-            // The string form, compiled with `self` rebound to the
-            // class -- the same routing `instance_eval` already uses, and the
-            // compiler ALREADY links the eval runtime for it
-            // (`Hir::uses_runtime_eval`). Ignoring `args` here meant a string
-            // form fell through to the block path and reported the misleading
-            // "tried to create Proc object without a block".
-            return crate::eval::eval_value_mode(
-                arg.clone(),
-                recv.clone(),
-                0,
-                crate::eval::EvalMode::ClassEval,
-            );
+        if block.is_none() && !args.is_empty() {
+            return crate::eval::eval_method(recv, args, crate::eval::EvalMode::ClassEval);
         }
-        let blk = crate::builtins::basic_object::block_proc(block, "class_eval")?;
+        let blk = crate::builtins::basic_object::eval_block(block, args, "class_eval")?;
         crate::runtime_meta::with_body_frame(recv_cid(recv), || blk.call_with_self(recv, &[]))
     }
     // `Module#class_exec`/`module_exec(*args) { |*a| ... }` -- like class_eval
@@ -1285,10 +1321,8 @@ ruby_class! {
     def "class_variable_get" (recv, arg) {
         let name = cvar_name_arg(arg)?;
         let cid = recv_cid(recv);
-        for &anc in crate::dispatch::ancestors_of_value(cid) {
-            if crate::cvar_defined(anc.0, &name) {
-                return Ok(crate::cvar_get(anc.0, &name));
-            }
+        if let Some(owner) = cvar_owner(cid, &name) {
+            return Ok(crate::cvar_get(owner.0, &name));
         }
         Err(name_error!("uninitialized class variable @@{name} in {}",
                 crate::dispatch::class_name(cid).unwrap_or_default()))
@@ -1298,20 +1332,13 @@ ruby_class! {
         let cid = recv_cid(recv);
         // Assign on the owning ancestor if one already exists, else on the
         // receiver itself (real Ruby's own rule).
-        let owner = crate::dispatch::ancestors_of_value(cid)
-            .iter()
-            .find(|&&anc| crate::cvar_defined(anc.0, &name))
-            .map_or(cid, |&anc| anc);
+        let owner = cvar_owner(cid, &name).unwrap_or(cid);
         crate::cvar_set(owner.0, &name, (*arg2).clone())?;
         Ok((*arg2).clone())
     }
     def "class_variable_defined?" (recv, arg) {
         let name = cvar_name_arg(arg)?;
-        Ok(RubyValue::Bool(
-            crate::dispatch::ancestors_of_value(recv_cid(recv))
-                .iter()
-                .any(|&anc| crate::cvar_defined(anc.0, &name)),
-        ))
+        Ok(RubyValue::Bool(cvar_owner(recv_cid(recv), &name).is_some()))
     }
     // `Module#class_variables([inherit=true])` -- the `@@name` symbols owned by
     // this class and (unless `inherit` is false) its ancestors, own first.
@@ -1327,16 +1354,15 @@ ruby_class! {
                 }
             }
         };
-        push_owner(cid, &mut out);
-        if inherit_flag(inherit) {
+        if !inherit_flag(inherit) {
+            push_owner(cid, &mut out);
+        } else {
             // No Object/BasicObject exclusion here, unlike `constants` -- a
             // `@@x` can only reach Object through an explicit `class Object`
             // body (a top-level one raises; see `Hir::cvar_is_toplevel`), and
             // CRuby does report that one from every descendant.
-            for anc in crate::dispatch::ancestors_of_value(cid) {
-                if *anc != cid {
-                    push_owner(*anc, &mut out);
-                }
+            for anc in cvar_chain(cid) {
+                push_owner(anc, &mut out);
             }
         }
         Ok(RubyValue::Array(crate::array_new(out)))
@@ -1348,8 +1374,11 @@ ruby_class! {
         let name = cvar_name_arg(arg)?;
         let cid = recv_cid(recv);
         crate::cvar_remove(cid.0, &name)?.ok_or_else(|| {
-            name_error!("class variable @@{name} not defined for {}",
-                crate::dispatch::class_name(cid).unwrap_or_default())
+            let class = crate::dispatch::class_name(cid).unwrap_or_default();
+            match cvar_owner(cid, &name) {
+                Some(_) => name_error!("cannot remove @@{name} for {class}"),
+                None => name_error!("class variable @@{name} not defined for {class}"),
+            }
         })
     }
 
@@ -1500,7 +1529,7 @@ ruby_class! {
                 if text.is_empty() {
                     return Err(crate::builtins::arg_error!("empty class/module name"));
                 }
-                if text.contains("::") || text.starts_with(|c: char| c.is_ascii_uppercase()) {
+                if is_constant_path(&text) {
                     return Err(crate::builtins::arg_error!(
                         "the temporary name must not be a constant path to avoid confusion"
                     ));
@@ -1527,6 +1556,11 @@ ruby_class! {
         let Some(RubyValue::Proc(b)) = &block else {
             return Err(crate::builtins::arg_error!("no block given"));
         };
+        if !b.is_literal_block() {
+            return Err(crate::builtins::arg_error!(
+                "can't pass a Proc as a block to Module#refine"
+            ));
+        }
         crate::runtime_meta::runtime_refine(recv_cid(recv), *target_id, b)
     }
     // Private `Module#using` reached at RUNTIME. zeo resolves `using` at
@@ -1585,6 +1619,17 @@ ruby_class! {
     // and `instance_methods(false)` agree and there is still only one body.
     def "=="(recv, _other) { inherited_row!(basic_object, "==", recv, __args, None) }
     def "freeze"(recv) { inherited_row!(kernel, "freeze", recv, __args, None) }
+}
+
+/// `append_features`/`prepend_features` take the class or module to add to.
+fn check_feature_target(target: &RubyValue) -> Result<(), crate::Signal> {
+    match target {
+        RubyValue::Class(_) => Ok(()),
+        _ => Err(type_error!(
+            "wrong argument type {} (expected Class)",
+            crate::builtins::check_type_name(target)
+        )),
+    }
 }
 
 /// Shared body of `Module`'s `<`/`<=`/`>`/`>=`: a non-class/module argument

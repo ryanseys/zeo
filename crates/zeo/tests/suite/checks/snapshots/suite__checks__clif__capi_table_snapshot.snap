@@ -18,7 +18,7 @@ zeo_rt_autoload_touch_value ([Ptr, Ptr, Usize]) -> Some(I32)
 zeo_rt_bare_super_outside_a_method ([]) -> Some(I32)
 zeo_rt_bind_block_params ([Ptr, U8, Ptr, Usize, Ptr, Ptr]) -> Some(I32)
 zeo_rt_bind_params ([Ptr, Ptr, Usize, Ptr, Ptr]) -> Some(I32)
-zeo_rt_binding_new ([Ptr, Ptr, Ptr, Usize, Ptr, Usize, U32, U32, U32, Ptr]) -> None
+zeo_rt_binding_new ([Ptr, Ptr, Ptr, Usize, Ptr, Usize, U32, U32, Ptr, Usize, Ptr]) -> None
 zeo_rt_block_arg_to_proc ([Ptr, Ptr]) -> Some(I32)
 zeo_rt_box_current ([U32, Ptr]) -> Some(I32)
 zeo_rt_box_handle ([U32, Ptr]) -> Some(I32)
@@ -60,6 +60,7 @@ zeo_rt_cvar_get ([U32, Ptr, Usize, Ptr]) -> None
 zeo_rt_cvar_get_checked ([U32, Ptr, Usize, Ptr]) -> Some(I32)
 zeo_rt_cvar_set ([U32, Ptr, Usize, Ptr]) -> Some(I32)
 zeo_rt_define_in_default_definee ([Ptr, Ptr, U32, Ptr, U8, U8, Ptr]) -> Some(I32)
+zeo_rt_define_singleton ([Ptr, Ptr, Ptr]) -> Some(I32)
 zeo_rt_defined_const_bare ([U32, Ptr, Usize]) -> Some(I8)
 zeo_rt_defined_const_in ([U32, Ptr, Usize]) -> Some(I8)
 zeo_rt_defined_cvar ([U32, Ptr, Usize]) -> Some(I8)
@@ -75,8 +76,9 @@ zeo_rt_eval_definee ([U8, Ptr, Ptr]) -> Some(I32)
 zeo_rt_eval_home_block ([Ptr]) -> None
 zeo_rt_eval_home_pop ([]) -> None
 zeo_rt_eval_home_push ([Ptr, Ptr, U8, Ptr, U32, U32]) -> None
-zeo_rt_eval_refined_send ([U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr, Usize, U8, Ptr]) -> Some(I32)
-zeo_rt_eval_refined_send_args ([U32, Ptr, U32, Ptr, U8, Ptr, Ptr, Ptr, Usize, U8, Ptr]) -> Some(I32)
+zeo_rt_eval_method_in_scope ([Ptr, U32, Ptr, Usize, Ptr, U32, Ptr]) -> Some(I32)
+zeo_rt_eval_refined_send ([U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr, Usize, U32, Ptr]) -> Some(I32)
+zeo_rt_eval_refined_send_args ([U32, Ptr, U32, Ptr, U8, Ptr, Ptr, Ptr, Usize, U32, Ptr]) -> Some(I32)
 zeo_rt_eval_reflect_dispatch ([U32, Ptr, U8, Ptr, Usize, Ptr, Ptr, Usize, Ptr]) -> Some(I32)
 zeo_rt_eval_super ([Ptr, Ptr]) -> Some(I32)
 zeo_rt_eval_super_defined ([Ptr]) -> Some(I8)
@@ -189,8 +191,9 @@ zeo_rt_raise_with_explicit_cause ([Ptr, Usize, Ptr]) -> Some(I32)
 zeo_rt_range_new ([Ptr, Ptr, U8, Ptr]) -> Some(I32)
 zeo_rt_rational_digits ([U8, Ptr, Ptr, Ptr, Ptr, Ptr]) -> None
 zeo_rt_record_const_location ([U32, Ptr, Usize, Ptr, Usize, U32]) -> None
-zeo_rt_refined_send_args_in ([U32, Ptr, U32, Ptr, U8, Ptr, Ptr, Ptr, Usize, U8, Ptr]) -> Some(I32)
-zeo_rt_refined_send_in ([U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr, Usize, U8, Ptr]) -> Some(I32)
+zeo_rt_refine_slot ([U32]) -> None
+zeo_rt_refined_send_args_in ([U32, Ptr, U32, Ptr, U8, Ptr, Ptr, Ptr, Usize, U32, Ptr]) -> Some(I32)
+zeo_rt_refined_send_in ([U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr, Usize, U32, Ptr]) -> Some(I32)
 zeo_rt_reflect_dispatch_in ([U32, Ptr, U8, Ptr, Usize, Ptr, Ptr, Usize, Ptr]) -> Some(I32)
 zeo_rt_regexp_interp ([Ptr, U8, U8, U8, U8, Ptr]) -> Some(I32)
 zeo_rt_regexp_lit ([U32, Ptr, Usize, U8, U8, U8, U8, Ptr]) -> Some(I32)
@@ -235,6 +238,7 @@ zeo_rt_signal_restore ([Ptr]) -> None
 zeo_rt_signal_save ([]) -> Some(Ptr)
 zeo_rt_signal_set ([U8, Ptr]) -> None
 zeo_rt_signal_take ([Ptr]) -> Some(U8)
+zeo_rt_singleton_class_of ([Ptr, Ptr]) -> Some(I32)
 zeo_rt_splat_any_truthy ([Ptr, Ptr]) -> Some(I32)
 zeo_rt_stack_check ([]) -> Some(I32)
 zeo_rt_str_append_bytes ([Ptr, Ptr, Ptr]) -> None
@@ -256,6 +260,7 @@ zeo_rt_synthetic_c_frame_pop ([I8]) -> None
 zeo_rt_synthetic_c_frame_push ([Ptr, Usize]) -> Some(I8)
 zeo_rt_truthy ([Ptr]) -> Some(U8)
 zeo_rt_using_slots_ensure ([U32]) -> None
+zeo_rt_using_value ([U32, Ptr, Ptr, U32, Ptr]) -> Some(I32)
 zeo_rt_validate_alias_source ([U32, Ptr, Usize]) -> Some(I32)
 zeo_rt_value_super_args ([Ptr, Ptr, Usize, Ptr, U8, Ptr, Ptr, Ptr]) -> Some(I32)
 zeo_rt_wrong_arity ([Usize, Usize, Usize]) -> Some(I32)

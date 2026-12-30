@@ -188,6 +188,21 @@ pub(crate) fn obj_dig(cur: RubyValue, rest: &[RubyValue]) -> Result<RubyValue, S
     send_value(&cur, dig, rest, None)
 }
 
+/// Whether `anc`, an ancestor of `cid`, has a singleton class that `cid`'s own
+/// inherits from. A superclass does. An INCLUDED module does not: `include M`
+/// brings `M`'s instance methods and never its `def self.x`, so `Kernel.puts`
+/// is not a method of every class.
+fn in_singleton_chain(cid: ClassId, anc: ClassId) -> bool {
+    anc == cid || super::class_is_module(anc) != Some(true)
+}
+
+/// Whether the builtin class-method rows of `anc` are `cid`'s too. `Object`'s
+/// table holds Kernel's module functions beside its own rows, and no other
+/// class has those.
+fn inherits_builtin_rows(cid: ClassId, anc: ClassId) -> bool {
+    anc == cid || !matches!(anc, zeo_abi::OBJECT_CLASS | zeo_abi::BASIC_OBJECT_CLASS)
+}
+
 /// The tail every ancestry ends in. A builtin class-method table on one of
 /// these holds rows that are class methods OF that class (`Module.constants`
 /// is the top-level constant list, `Class.new` mints a class), not singleton
@@ -217,7 +232,10 @@ pub(super) fn class_receiver_responds(cid: ClassId, name: Symbol) -> bool {
     if crate::runtime_meta::is_live()
         && ancestors_of_value(cid)
             .iter()
-            .any(|&anc| crate::runtime_meta::overlay_class_method(anc, name).is_some())
+            .any(|&anc| {
+                in_singleton_chain(cid, anc)
+                    && crate::runtime_meta::overlay_class_method(anc, name).is_some()
+            })
     {
         return true;
     }
@@ -458,6 +476,7 @@ pub(crate) fn scan_class_method_owner(
         .iter()
         .skip(skip)
         .copied()
+        .filter(|&anc| in_singleton_chain(cid, anc))
         .find_map(|anc| {
             // `remove_method` in `class << self` empties THIS ancestor's OWN
             // position without ending the walk -- an ancestor's `def self.x`
@@ -489,8 +508,9 @@ pub(crate) fn scan_class_method_owner(
                         .get()
                         .and_then(|r| r.entries.get(&anc.0))
                         .is_some_and(|e| e.own_class_methods.contains(&name))
-                    || crate::builtins::class_method_table(anc)
-                        .is_some_and(|lookup| lookup(n).is_some()));
+                    || (inherits_builtin_rows(cid, anc)
+                        && crate::builtins::class_method_table(anc)
+                            .is_some_and(|lookup| lookup(n).is_some())));
             match own {
                 true => Some((anc, false)),
                 false => extended_class_method_owner(anc, name).map(|m| (m, true)),
@@ -1101,6 +1121,14 @@ pub fn instance_method_names(class: ClassId, filter: VisFilter, inherit: bool) -
                 }
             }
         }
+        // A name this class undefines, `Class#append_features` or a program's
+        // own `undef`, hides the ancestors' rows below it.
+        if let Some(r) = reg
+            && let Some(e) = r.entries.get(&anc.0)
+        {
+            let gone = e.undefined_methods.iter();
+            seen.extend(gone.filter(|&&n| !r.defines_own(anc, n)));
+        }
         if let Some(r) = reg {
             // `inherit=false` restricts the user-method set to this class's own
             // definitions (materialization otherwise flattens inherited in).
@@ -1331,21 +1359,28 @@ fn visibility_along(chain: &[ClassId], name: Symbol) -> Option<MethodVisibility>
 /// `def self.x`.
 pub fn class_method_is_private(class: ClassId, name: Symbol) -> bool {
     for anc in ancestors_of_value(class) {
+        if !in_singleton_chain(class, *anc) {
+            continue;
+        }
         if crate::runtime_meta::is_live()
             && let Some(private) = crate::runtime_meta::overlay_class_method_private(*anc, name)
         {
             return private;
         }
-        if REGISTRY
+        if let Some(&private) = REGISTRY
             .get()
             .and_then(|r| r.entries.get(&anc.0))
-            .is_some_and(|e| e.private_class_methods.contains(&name))
+            .and_then(|e| e.class_method_marks.get(&name))
         {
-            return true;
+            return private;
         }
         // A definition here with no mark is public, and stops the walk: an
         // ancestor's `private_class_method` must not reach past an override.
-        if class_defines_own_class_method(*anc, name) {
+        // Written here, not copied down: the table of a subclass holds its
+        // ancestors' rows too. An `extend` here counts as well.
+        if class_method_defined_here(*anc, name)
+            || extended_class_method_owner(*anc, name).is_some()
+        {
             return false;
         }
         // A builtin class-method row carries its own `private def self.` mark
@@ -1353,7 +1388,8 @@ pub fn class_method_is_private(class: ClassId, name: Symbol) -> bool {
         // about. Answering here also STOPS the walk, for the same reason an
         // own definition does.
         let n = name.name_str();
-        if let Some(lookup) = crate::builtins::class_method_table(*anc)
+        if inherits_builtin_rows(class, *anc)
+            && let Some(lookup) = crate::builtins::class_method_table(*anc)
             && lookup(n).is_some()
         {
             return crate::builtins::builtin_class_method_is_private(*anc, n);
@@ -1410,7 +1446,7 @@ pub fn class_method_names_in(class: ClassId, inherit: bool) -> Vec<Symbol> {
             true => ancestors_of_value(class),
             false => std::slice::from_ref(&class),
         };
-        for &anc in chain {
+        for &anc in chain.iter().filter(|&&a| in_singleton_chain(class, a)) {
             for name in crate::runtime_meta::overlay_class_method_names(anc, !inherit) {
                 if seen.insert(name) {
                     out.push(name);

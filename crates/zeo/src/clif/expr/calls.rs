@@ -323,6 +323,12 @@ pub(super) fn plain_call(
     if let Some(op) = runtime_eval(fx, id, receiver, &name, &args)? {
         return Ok(op);
     }
+    if let Some(op) = singleton_syntax(fx, id, receiver, &args)? {
+        return Ok(op);
+    }
+    if let Some(op) = runtime_method_eval(fx, id, receiver, &name, &args)? {
+        return Ok(op);
+    }
     if args.iter().any(|a| matches!(a, ArrayElem::Splat(_))) {
         let later = later_nodes(&args, &[], None);
         let recv = match receiver {
@@ -786,7 +792,11 @@ pub(crate) fn site_decided_call(fx: &Fx, id: NodeId) -> bool {
     let HirNode::Call { receiver, name, .. } = &fx.an.compiler.hir[id] else {
         return false;
     };
-    if !fx.an.compiler.refinements_active_at(id).is_empty() {
+    let compiler = &fx.an.compiler;
+    if !compiler.refinements_active_at(id).is_empty()
+        || !compiler.eval_activations_at(id, None).is_empty()
+        || compiler.eval_activation_slot(id).is_some()
+    {
         return true;
     }
     name == "new"

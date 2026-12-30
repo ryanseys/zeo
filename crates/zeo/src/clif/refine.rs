@@ -31,6 +31,38 @@ pub(crate) fn candidates(fx: &Fx, site: NodeId, name: &str) -> Vec<(ClassId, Cla
         .collect()
 }
 
+/// A run-time `using mod`, or the note a run-time `refine` needs before its own
+/// call: both fill the slot analyze gave the site. `Some` is the finished
+/// `using`; a `refine` goes on to its ordinary send.
+pub(crate) fn runtime_using(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>> {
+    let Some(slot) = fx.an.compiler.eval_activation_slot(site) else {
+        return Ok(None);
+    };
+    let HirNode::Call { name, args, .. } = &fx.an.compiler.hir[site] else {
+        return Ok(None);
+    };
+    let using = name == "using";
+    let args = args.clone();
+    let slot = fx.b.ins().iconst(types::I32, i64::from(fx.using_base + slot));
+    if !using {
+        fx.call("zeo_rt_refine_slot", &[slot]);
+        return Ok(None);
+    }
+    let argv = super::call::build_argv(fx, site, &args)?;
+    let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
+    let zero_box = fx.box_v();
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let status = fx.call_status("zeo_rt_using_value", &[zero_box, self_ptr, argv, slot, out]);
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Some(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Unknown,
+    }))
+}
+
 /// The refined lowering for one `HirNode::Call`, or `None` when no
 /// refinement covers it.
 pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>> {
@@ -62,7 +94,7 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
     // compile-time fact, and neither is whether the receiver's own chain
     // shadows the entry.
     let active = fx.an.compiler.refinements_active_at(site);
-    let reflect_slots = fx.an.compiler.eval_activations_at(site);
+    let reflect_slots = fx.an.compiler.eval_activations_at(site, None);
     if !(active.is_empty() && reflect_slots.is_empty())
         && let Some(entry) = reflect_entry(&name, &args, &kwargs, block, block_arg)
     {
@@ -73,11 +105,11 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
         };
         return lower_reflect(fx, site, receiver, entry, &args, block, set).map(Some);
     }
-    // In a SNIPPET the candidates are a run-time question: the module a
+    // Under a run-time `using` the candidates are a run-time question: the module a
     // `using` names is a run-time constant, and what it refines lives in
     // the running program's registry. The site carries the ACTIVATION
     // SLOTS the `using`s covering it filled instead.
-    let slots = fx.an.compiler.eval_activations_at(site);
+    let slots = fx.an.compiler.eval_activations_at(site, Some(&name));
     let cands = candidates(fx, site, &name);
     if cands.is_empty() && slots.is_empty() {
         return Ok(None);
@@ -87,9 +119,9 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
     } else {
         Cands::Slots(&slots)
     };
-    // An EXPLICIT receiver runs the visibility check the refined entry
-    // makes: a `private def` inside a `refine` block refuses one.
-    let explicit = receiver.is_some_and(|r| !matches!(fx.an.compiler.hir[r], HirNode::SelfRef));
+    // The visibility barrier every send runs, on the refined method and on
+    // the ordinary one behind it alike.
+    let bypass = receiver.is_none() || super::expr::bypasses_visibility(fx, receiver);
     let recv_ptr = match receiver {
         Some(r) => {
             let op = super::expr::lower_expr(fx, r)?;
@@ -103,7 +135,7 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
     };
     if !safe {
         return lower(
-            fx, site, recv_ptr, explicit, &name, &args, &kwargs, block, block_arg, set,
+            fx, site, recv_ptr, bypass, &name, &args, &kwargs, block, block_arg, set,
         )
         .map(Some);
     }
@@ -130,7 +162,7 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
     fx.b.ins().jump(join, &[]);
     fx.b.switch_to_block(b_call);
     let res = lower(
-        fx, site, recv_ptr, explicit, &name, &args, &kwargs, block, block_arg, set,
+        fx, site, recv_ptr, bypass, &name, &args, &kwargs, block, block_arg, set,
     )?;
     ownership::write_move_into(fx, &res, dst);
     fx.b.ins().jump(join, &[]);
@@ -151,7 +183,7 @@ fn lower(
     fx: &mut Fx,
     site: NodeId,
     recv_ptr: cranelift_codegen::ir::Value,
-    explicit: bool,
+    bypass: bool,
     name: &str,
     args: &[ArrayElem],
     kwargs: &[KwArg],
@@ -185,7 +217,7 @@ fn lower(
     let sym = fx.sym_id(name);
     let zero_box = fx.box_v();
     let blk_ptr = blk.unwrap_or_else(|| fx.b.ins().iconst(fx.em.ptr, 0));
-    let explicit_v = fx.b.ins().iconst(types::I8, i64::from(u8::from(explicit)));
+    let caller = super::call::caller_class(fx, bypass);
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
     let status = if splatted {
@@ -195,7 +227,7 @@ fn lower(
         fx.call(
             cands.args_entry(),
             &[
-                zero_box, recv_ptr, sym, argv, unmark, kw, blk_ptr, ids_ptr, n_ids, explicit_v, out,
+                zero_box, recv_ptr, sym, argv, unmark, kw, blk_ptr, ids_ptr, n_ids, caller, out,
             ],
         )
     } else {
@@ -203,7 +235,7 @@ fn lower(
         fx.call(
             cands.entry(),
             &[
-                zero_box, recv_ptr, sym, argv, argc, kw, blk_ptr, ids_ptr, n_ids, explicit_v, out,
+                zero_box, recv_ptr, sym, argv, argc, kw, blk_ptr, ids_ptr, n_ids, caller, out,
             ],
         )
     }
@@ -322,22 +354,68 @@ fn reflect_entry(
     block: Option<NodeId>,
     block_arg: Option<NodeId>,
 ) -> Option<u8> {
-    use zeo_abi::abi::{REFLECT_METHOD, REFLECT_PUBLIC_SEND, REFLECT_RESPOND_TO, REFLECT_SEND};
+    use zeo_abi::abi::*;
     if !kwargs.is_empty()
         || block_arg.is_some()
-        || args.is_empty()
         || args.iter().any(|a| matches!(a, ArrayElem::Splat(_)))
     {
         return None;
     }
     let no_block = block.is_none();
     Some(match name {
+        "used_modules" if args.is_empty() && no_block => REFLECT_USED_MODULES,
+        "used_refinements" if args.is_empty() && no_block => REFLECT_USED_REFINEMENTS,
+        _ if args.is_empty() => return None,
         "send" | "__send__" => REFLECT_SEND,
         "public_send" => REFLECT_PUBLIC_SEND,
         "respond_to?" if args.len() <= 2 && no_block => REFLECT_RESPOND_TO,
         "method" if args.len() == 1 && no_block => REFLECT_METHOD,
+        "instance_method" if args.len() == 1 && no_block => REFLECT_INSTANCE_METHOD,
+        "public_instance_method" if args.len() == 1 && no_block => {
+            REFLECT_PUBLIC_INSTANCE_METHOD
+        }
         _ => return None,
     })
+}
+
+/// The Proc (or nil) a `&expr` argument at `site` converts to where a `using`
+/// covers it, written to `out`: a Symbol calls with the refinements active
+/// here. `None` leaves an unrefined site on the ordinary conversion, and a
+/// literal `&:name` nothing refines is one.
+pub(crate) fn block_arg_status(
+    fx: &mut Fx,
+    site: NodeId,
+    value: cranelift_codegen::ir::Value,
+    out: cranelift_codegen::ir::Value,
+) -> Option<cranelift_codegen::ir::Value> {
+    let name = match &fx.an.compiler.hir[site] {
+        HirNode::SymbolLit(name) => Some(name.clone()),
+        _ => None,
+    };
+    let slots = fx.an.compiler.eval_activations_at(site, name.as_deref());
+    let active = match &name {
+        Some(name) => candidates(fx, site, name),
+        None => fx.an.compiler.refinements_active_at(site),
+    };
+    let set = match (slots.is_empty(), active.is_empty()) {
+        (false, _) => Cands::Slots(&slots),
+        (true, false) => Cands::Static(&active),
+        (true, true) => return None,
+    };
+    let (ids_ptr, n_ids) = set.table(fx);
+    let zero_box = fx.box_v();
+    let entry = fx.b.ins().iconst(
+        types::I8,
+        i64::from(zeo_abi::abi::REFLECT_BLOCK_ARG),
+    );
+    let null = fx.b.ins().iconst(fx.em.ptr, 0);
+    let argc = fx.b.ins().iconst(fx.em.ptr, 0);
+    Some(fx.call_status(
+        set.reflect_entry(),
+        &[
+            zero_box, value, entry, null, argc, null, ids_ptr, n_ids, out,
+        ],
+    ))
 }
 
 fn lower_reflect(

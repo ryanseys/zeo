@@ -248,7 +248,16 @@ ruby_module! {
     //
     // A frame label starting with `<` is a genuine toplevel or class body
     // (`<main>`, `<class:K>`); anything else is a method.
-    private def "using" hidden (_recv, _module) {
+    private def "using" hidden (recv, module) {
+        if !matches!(recv, crate::RubyValue::Object(o) if crate::dispatch::is_main_object(o)) {
+            return crate::dispatch::missing_or_raise(
+                recv,
+                crate::Symbol::intern("using"),
+                std::slice::from_ref(module),
+                None,
+                crate::dispatch::MissingReason::NoEntry,
+            );
+        }
         if crate::frames::current_frame_label().is_some_and(|l| !l.starts_with('<')) {
             return Err(crate::dispatch::raise_error(
                 "RuntimeError",
@@ -339,13 +348,7 @@ ruby_module! {
     // immediate (Integer/Symbol/nil/...) is a `TypeError`, like CRuby.
     def "define_singleton_method" cfunc (recv, name, body?, &block) {
         let name = crate::runtime_meta::coerce_method_name(Some(name))?;
-        if let Some(src) = body
-            && let Some((owner, src_name)) = crate::builtins::method::method_source(src) {
-                return crate::runtime_meta::runtime_define_singleton_from_method(
-                    recv, name, owner, src_name);
-            }
-        let body = crate::runtime_meta::coerce_method_body(body, &block)?;
-        crate::runtime_define_singleton_method(recv, name, body)
+        crate::runtime_meta::define_singleton(recv, name, body, &block)
     }
     // `eval(str)` -- runtime string eval, which zeo COMPILES (a binary
     // linked without the compiler answers NotImplementedError).

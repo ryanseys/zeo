@@ -605,6 +605,8 @@ pub(crate) fn hook_answers(
     hook: &str,
     at: Option<crate::hir::NodeId>,
 ) -> bool {
+    // An UNDEFINED hook answers false here too, where ruby calls it and raises.
+    // See `test/gaps/an_undefined_singleton_hook_misses_a_class_bodys_def_self.rb`.
     if compiler.class_method_in_chain(class, hook).is_none() {
         return false;
     }

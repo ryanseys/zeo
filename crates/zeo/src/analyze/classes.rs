@@ -1104,6 +1104,12 @@ fn walk_class_body(
                     .and_then(|n| compiler.hir.span(n))
                     .map_or(u32::MAX, |s| s.end);
                 record_activation(compiler, stmt, &m, &child_cref, box_id, end);
+                if compiler.record_eval_using(stmt, end) {
+                    compiler.classes[class_id.0 as usize]
+                        .class_body_stmts
+                        .push(stmt);
+                    compiler.class_body_sites[site_idx].stmts.push(stmt);
+                }
             }
             // `undef foo, bar` -- recorded here, honored by
             // `mro::materialize_methods`. See `HirNode::Undef`.

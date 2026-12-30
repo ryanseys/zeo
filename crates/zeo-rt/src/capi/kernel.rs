@@ -77,6 +77,35 @@ pub unsafe extern "C" fn zeo_rt_eval_value_in_scope(
     )
 }
 
+/// `recv.instance_eval(source, ...)`, and `class_eval`/`module_eval`: the site
+/// hands over its own Binding, whose locals and lexical classes the source
+/// sees. A receiver that defines the name itself is called as usual, for
+/// `caller`.
+///
+/// # Safety
+/// `recv` and `scope` are live values, `argv` points at `argc` of them, and
+/// `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_eval_method_in_scope(
+    recv: *const RubyValue,
+    name: u32,
+    argv: *const RubyValue,
+    argc: usize,
+    scope: *const RubyValue,
+    caller: u32,
+    out: *mut RubyValue,
+) -> i32 {
+    // SAFETY: the caller passes `argc` initialized values at `argv`.
+    let args = unsafe { std::slice::from_raw_parts(argv, argc) };
+    // SAFETY: both point at values the calling frame keeps alive.
+    let (recv, scope) = unsafe { (&*recv, &*scope) };
+    let name = crate::Symbol::from_u32(name);
+    status_out(
+        || crate::eval::eval_method_in_scope(recv, name, args, scope, caller),
+        out,
+    )
+}
+
 /// `eval(*args)` -- the splat-bearing spelling of the site above. `args`
 /// is the Array the site built; the arity check happens inside.
 ///
@@ -262,6 +291,34 @@ pub unsafe extern "C" fn zeo_rt_eval_using(module: *const RubyValue, slot: u32) 
     })
 }
 
+/// `using mod` a program resolves when it runs: `slot` is the site's, and
+/// `module` holds the one argument.
+///
+/// # Safety
+/// `recv` and `module` are live values; `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_using_value(
+    box_id: u32,
+    recv: *const RubyValue,
+    module: *const RubyValue,
+    slot: u32,
+    out: *mut RubyValue,
+) -> i32 {
+    // SAFETY: both point at values the calling frame keeps alive.
+    let (recv, module) = unsafe { (&*recv, &*module) };
+    status_out(
+        || crate::eval::using_value(box_id, recv, module, slot),
+        out,
+    )
+}
+
+/// The next `Module#refine` this thread runs is the site `slot` belongs to:
+/// the refinement is active inside its own block.
+#[unsafe(no_mangle)]
+pub extern "C" fn zeo_rt_refine_slot(slot: u32) {
+    crate::eval::expect_refine(slot);
+}
+
 /// A call site in a snippet that one or more `using`s cover: the refined
 /// bodies win where the receiver is of a refined class, and everything
 /// else is the ordinary send. Same shape as `zeo_rt_refined_send_in`,
@@ -283,7 +340,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send(
     blk: *mut RubyValue,
     slots: *const u32,
     n_slots: usize,
-    explicit: u8,
+    caller_class: u32,
     out: *mut RubyValue,
 ) -> i32 {
     let slots = if n_slots == 0 {
@@ -317,7 +374,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send(
             &args,
             block,
             &cands,
-            explicit != 0,
+            caller_class,
         ),
         out,
     )
@@ -338,7 +395,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send_args(
     blk: *mut RubyValue,
     slots: *const u32,
     n_slots: usize,
-    explicit: u8,
+    caller_class: u32,
     out: *mut RubyValue,
 ) -> i32 {
     let slots = if n_slots == 0 {
@@ -356,7 +413,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send_args(
                 full,
                 block,
                 &cands,
-                explicit != 0,
+                caller_class,
             )
         })
     };

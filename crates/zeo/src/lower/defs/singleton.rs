@@ -3,6 +3,7 @@
 //! and the self-site rewrites.
 
 use super::*;
+use crate::hir::NodeFlag;
 
 /// `class << obj; def a; ...; end; ...; end` on a NON-`self` receiver:
 /// desugar each `def` in the singleton body into a runtime
@@ -283,15 +284,7 @@ fn desugar_singleton_items(
             // again, on `obj.singleton_class`'s own singleton.
             Item::MetaDef(mname, params, body) => {
                 let obj = lower_node(result, hir, recv_node)?;
-                let recv = hir.push(HirNode::Call {
-                    receiver: Some(obj),
-                    name: "singleton_class".to_string(),
-                    args: vec![],
-                    kwargs: vec![],
-                    block: None,
-                    block_arg: None,
-                    safe: false,
-                });
+                let recv = push_singleton_class(hir, obj);
                 out.push(define_singleton_method_call(hir, recv, mname, params, body));
             }
             Item::Const | Item::Passthrough => out.push(id),
@@ -316,15 +309,7 @@ fn desugar_singleton_items(
             }
             Item::Mixin(verb, module_name) => {
                 let recv = lower_node(result, hir, recv_node)?;
-                let singleton = hir.push(HirNode::Call {
-                    receiver: Some(recv),
-                    name: "singleton_class".to_string(),
-                    args: vec![],
-                    kwargs: vec![],
-                    block: None,
-                    block_arg: None,
-                    safe: false,
-                });
+                let singleton = push_singleton_class(hir, recv);
                 let module_ref = hir.push(HirNode::ClassRef(module_name));
                 out.push(hir.push(HirNode::Call {
                     receiver: Some(singleton),
@@ -338,15 +323,7 @@ fn desugar_singleton_items(
             }
             Item::Alias(new_name, old_name) => {
                 let recv = lower_node(result, hir, recv_node)?;
-                let singleton = hir.push(HirNode::Call {
-                    receiver: Some(recv),
-                    name: "singleton_class".to_string(),
-                    args: vec![],
-                    kwargs: vec![],
-                    block: None,
-                    block_arg: None,
-                    safe: false,
-                });
+                let singleton = push_singleton_class(hir, recv);
                 let new_sym = hir.push(HirNode::SymbolLit(new_name));
                 let old_sym = hir.push(HirNode::SymbolLit(old_name));
                 out.push(hir.push(HirNode::Call {
@@ -361,15 +338,7 @@ fn desugar_singleton_items(
             }
             Item::Undef(names) => {
                 let recv = lower_node(result, hir, recv_node)?;
-                let singleton = hir.push(HirNode::Call {
-                    receiver: Some(recv),
-                    name: "singleton_class".to_string(),
-                    args: vec![],
-                    kwargs: vec![],
-                    block: None,
-                    block_arg: None,
-                    safe: false,
-                });
+                let singleton = push_singleton_class(hir, recv);
                 // `undef a, b` names them all in one statement, and
                 // `Module#undef_method` takes them all in one call.
                 let syms = names
@@ -388,19 +357,11 @@ fn desugar_singleton_items(
             }
             Item::SingletonSelf => {
                 let recv = lower_node(result, hir, recv_node)?;
-                out.push(hir.push(HirNode::Call {
-                    receiver: Some(recv),
-                    name: "singleton_class".to_string(),
-                    args: vec![],
-                    kwargs: vec![],
-                    block: None,
-                    block_arg: None,
-                    safe: false,
-                }));
+                out.push(push_singleton_class(hir, recv));
             }
             Item::SelfSend => {
                 let recv = lower_node(result, hir, recv_node)?;
-                let singleton = hir.push(singleton_class_of(recv));
+                let singleton = push_singleton_class(hir, recv);
                 // Ruby runs this call with no receiver, or with a literal
                 // `self`; neither takes a visibility check. The surrogate is
                 // zeo's, so it must not add one -- fileutils' `public(*METHODS)`.
@@ -417,7 +378,7 @@ fn desugar_singleton_items(
                 // same side-effecting-receiver caveat) as every other arm here.
                 for site in evaluated_self_sites(hir, id) {
                     let recv = lower_node(result, hir, recv_node)?;
-                    hir[site] = singleton_class_of(recv);
+                    put_singleton_class(hir, site, recv);
                 }
                 out.push(id);
             }
@@ -440,7 +401,7 @@ fn desugar_singleton_items(
             }
             Item::SingletonBody => {
                 let recv = lower_node(result, hir, recv_node)?;
-                let singleton = hir.push(singleton_class_of(recv));
+                let singleton = push_singleton_class(hir, recv);
                 let block = hir.push(HirNode::Block {
                     params: Box::default(),
                     body: vec![id],
@@ -568,7 +529,7 @@ fn retarget_self_to_singleton(hir: &mut Hir, id: NodeId) {
     // `self` BECOMES the `singleton_class` call, over a fresh receiver.
     for site in evaluated_self_sites(hir, id) {
         let me = hir.push(HirNode::SelfRef);
-        hir[site] = singleton_class_of(me);
+        put_singleton_class(hir, site, me);
     }
 }
 
@@ -618,7 +579,7 @@ fn retarget_ivars_to_singleton(
 ) {
     for site in evaluated_ivar_sites(hir, id) {
         let recv = build_recv(hir);
-        let singleton = hir.push(singleton_class_of(recv));
+        let singleton = push_singleton_class(hir, recv);
         // `IvarRead`/`IvarWrite` carry the BARE name; the reflection methods
         // want the sigil.
         let (verb, name, args) = match &hir[site] {
@@ -663,9 +624,18 @@ fn evaluated_ivar_sites(hir: &Hir, id: NodeId) -> Vec<NodeId> {
     sites
 }
 
-/// `<recv>.singleton_class`, the node every singleton rebinding is built from.
-fn singleton_class_of(recv: NodeId) -> HirNode {
-    HirNode::Call {
+/// The class `class << recv` opens, the node every singleton rebinding is
+/// built from. It reads as `recv.singleton_class`, and the flag says that ruby
+/// calls no method here -- see [`NodeFlag::SINGLETON_SYNTAX`].
+fn push_singleton_class(hir: &mut Hir, recv: NodeId) -> NodeId {
+    let call = hir.push(HirNode::SelfRef);
+    put_singleton_class(hir, call, recv);
+    call
+}
+
+/// [`push_singleton_class`] over the node `at`.
+fn put_singleton_class(hir: &mut Hir, at: NodeId, recv: NodeId) {
+    hir[at] = HirNode::Call {
         receiver: Some(recv),
         name: "singleton_class".to_string(),
         args: vec![],
@@ -673,7 +643,8 @@ fn singleton_class_of(recv: NodeId) -> HirNode {
         block: None,
         block_arg: None,
         safe: false,
-    }
+    };
+    hir.set_flag(at, NodeFlag::SINGLETON_SYNTAX);
 }
 
 /// The names of an all-literal-symbol argument list (`:a, :b`), or `None` when
@@ -716,7 +687,7 @@ fn singleton_visibility_mark(
         crate::hir::Visibility::Protected => "protected",
     };
     let recv = lower_node(result, hir, recv_node)?;
-    let singleton = hir.push(singleton_class_of(recv));
+    let singleton = push_singleton_class(hir, recv);
     let verb_sym = hir.push(HirNode::SymbolLit(verb.to_string()));
     let name_sym = hir.push(HirNode::SymbolLit(name.to_string()));
     Ok(hir.push(HirNode::Call {
@@ -730,7 +701,7 @@ fn singleton_visibility_mark(
     }))
 }
 
-fn define_singleton_method_call(
+pub(super) fn define_singleton_method_call(
     hir: &mut Hir,
     recv: NodeId,
     name: String,
@@ -746,7 +717,7 @@ fn define_singleton_method_call(
     // method rather than as a block. See `Hir::singleton_def_names`.
     hir.singleton_def_names.insert(lambda, name.clone());
     let sym = hir.push(HirNode::SymbolLit(name));
-    hir.push(HirNode::Call {
+    let call = hir.push(HirNode::Call {
         receiver: Some(recv),
         name: "define_singleton_method".to_string(),
         args: vec![ArrayElem::Single(sym), ArrayElem::Single(lambda)],
@@ -754,20 +725,14 @@ fn define_singleton_method_call(
         block: None,
         block_arg: None,
         safe: false,
-    })
+    });
+    hir.set_flag(call, NodeFlag::SINGLETON_SYNTAX);
+    call
 }
 
 fn own_singleton_class(hir: &mut Hir) -> NodeId {
     let me = hir.push(HirNode::SelfRef);
-    let recv = hir.push(HirNode::Call {
-        receiver: Some(me),
-        name: "singleton_class".to_string(),
-        args: vec![],
-        kwargs: vec![],
-        block: None,
-        block_arg: None,
-        safe: false,
-    });
+    let recv = push_singleton_class(hir, me);
     // Ruby writes these calls with NO receiver at all -- this one exists only
     // because zeo rebinds the statement rather than re-homing `self`. Record
     // it so the visibility checks keep treating the call as the FCALL it is;

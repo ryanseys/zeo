@@ -63,7 +63,10 @@ pub(crate) fn const_read(fx: &mut Fx, id: NodeId, name: &str) -> CResult<Operand
         // in reach.
         let mut chain: Vec<u32> = cref.chain.iter().copied().filter(|&c| c != top.0).collect();
         chain.push(top.0);
-        let qualified = format!("{}::{name}", cref.name);
+        let qualified = match &cref.name {
+            Some(owner) => format!("{owner}::{name}"),
+            None => name.to_string(),
+        };
         // Whether the cref's chain defines `const_missing` is a RUN-TIME
         // question in a snippet -- the class is one the running program
         // registered and this compiler has no entry for -- so the miss

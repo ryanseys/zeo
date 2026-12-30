@@ -35,7 +35,7 @@ pub use api::{
     install_boot_singleton, install_positional_visibility, mark_global_def_hook,
     object_method_undefined, register_singleton_surrogate, runtime_alias_method, runtime_attr,
     runtime_class_method_visibility, runtime_define_method, runtime_define_method_from_method,
-    runtime_define_singleton_from_method, runtime_define_singleton_method, runtime_extend,
+    define_singleton, runtime_define_singleton_from_method, runtime_define_singleton_method, runtime_extend,
     runtime_include, runtime_module_function, runtime_prepend, runtime_remove_method,
     runtime_replace_class_method_c, runtime_replace_method, runtime_replace_method_c,
     runtime_set_visibility, runtime_undef_class_method_names, runtime_undef_method,
@@ -75,6 +75,7 @@ pub use resolver::{
     per_object_method_home, resolve_dynamic, runtime_allocate, runtime_class_id_by_name, set_name_bound,
     singleton_prepends_of,
 };
+pub(crate) use watermark::{name_class_bound_to, temporary_class_name};
 pub use watermark::{
     any_pending, call_value_body, class_is_uninitialized, fire_const_added, global_def_hook_owner,
     intern_native_class, module_owner_class, module_subclass_construct,
