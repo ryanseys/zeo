@@ -7,7 +7,7 @@ description: >
 runs:
   using: composite
   steps:
-    # Keyed on the two files that decide what `deps` writes. A hit restores
+    # Keyed on the files that decide what `deps` writes. A hit restores
     # the whole of vendor/ and the fetch then does nothing.
     - uses: actions/cache@v4
       with:
@@ -15,7 +15,7 @@ runs:
           vendor/cache
           vendor/gems
           vendor/ruby
-        key: deps-${{ hashFiles('Gemfile.lock', 'crates/xtask/rubygems.lock') }}
+        key: deps-${{ hashFiles('Gemfile.lock', 'crates/xtask/rubygems.lock', 'crates/xtask/src/commands/deps.rs') }}
 
     - run: cargo xtask deps
       shell: bash

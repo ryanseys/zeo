@@ -40,6 +40,9 @@ options:
 const CACHE: &str = "vendor/cache";
 const GEM_STORE: &str = "vendor/gems";
 const BOOTSTRAP: &str = "vendor/ruby";
+/// Raised when [`bootstrap`] lays the same checkout out differently, so a tree
+/// from before is laid out again.
+const BOOTSTRAP_LAYOUT: u32 = 3;
 const ORACLE_STORE: &str = "vendor/bundle/ruby";
 /// What the last successful run resolved. `checks::gem_versions` reads it.
 const STAMP: &str = "vendor/gems/.zeo-deps-stamp";
@@ -179,14 +182,16 @@ impl RubygemsPin {
 /// Fetch the rubygems repo and lay its two trees out under `vendor/ruby/`.
 ///
 /// The repo keeps both under one `lib/` since 4.1, and this splits them back
-/// into the two published gems. Only what a `require` reaches is copied: the
+/// into the two published gems, with Bundler's paths into RubyGems respelled
+/// ([`respell_shared_requires`]). Only what a `require` reaches is copied: the
 /// repo's `spec/` alone is tens of MB of tests nothing here loads. Each
 /// directory gets the stub gemspec that makes it a package zeo's loader can
 /// resolve.
 fn bootstrap(pin: &RubygemsPin, refresh: bool) -> Result<(), Error> {
     let dest = root_join(BOOTSTRAP);
     let stamp = dest.join(".zeo-rubygems-rev");
-    if !refresh && std::fs::read_to_string(&stamp).is_ok_and(|s| s.trim() == pin.rev) {
+    let laid_out = format!("{} layout {BOOTSTRAP_LAYOUT}", pin.rev);
+    if !refresh && std::fs::read_to_string(&stamp).is_ok_and(|s| s.trim() == laid_out) {
         return Ok(());
     }
     println!("deps: fetching rubygems {} ({})", pin.version, pin.tag);
@@ -205,6 +210,7 @@ fn bootstrap(pin: &RubygemsPin, refresh: bool) -> Result<(), Error> {
     ] {
         crate::vendor::copy_tree(&checkout.join(from), &dest.join(to))?;
     }
+    respell_shared_requires(&dest.join("bundler/lib/bundler"))?;
     std::fs::create_dir_all(dest.join("bundler/exe"))
         .map_err(|e| Error::new(format!("creating bundler/exe: {e}")))?;
     for (from, to) in [
@@ -227,9 +233,48 @@ fn bootstrap(pin: &RubygemsPin, refresh: bool) -> Result<(), Error> {
         }
     }
     check_bootstrap_versions(&dest, &pin.version)?;
-    std::fs::write(&stamp, &pin.rev)
+    std::fs::write(&stamp, &laid_out)
         .map_err(|e| Error::new(format!("writing {}: {e}", stamp.display())))?;
     Ok(())
+}
+
+/// Bundler reads a few of RubyGems' files as `require_relative "../rubygems/x"`,
+/// which holds in the one `lib/` ruby installs and not in two gems. The same
+/// file is `require "rubygems/x"`. The published Bundler gem ships copies
+/// instead, and two files claiming one feature is an error here.
+///
+/// A path with an interpolation stays: it is the fallback for a RubyGems older
+/// than the one beside it.
+fn respell_shared_requires(dir: &Path) -> Result<(), Error> {
+    let io = |what: &str, p: &Path, e| Error::new(format!("{what} {}: {e}", p.display()));
+    for entry in std::fs::read_dir(dir).map_err(|e| io("reading", dir, e))? {
+        let path = entry.map_err(|e| io("reading", dir, e))?.path();
+        if path.is_dir() {
+            respell_shared_requires(&path)?;
+        } else if path.extension().is_some_and(|e| e == "rb") {
+            let text = std::fs::read_to_string(&path).map_err(|e| io("reading", &path, e))?;
+            let respelled: String = text.split_inclusive('\n').map(respell_line).collect();
+            if respelled != text {
+                std::fs::write(&path, respelled).map_err(|e| io("writing", &path, e))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn respell_line(line: &str) -> String {
+    const CALL: &str = "require_relative \"";
+    let Some((before, path)) = line.split_once(CALL) else {
+        return line.to_string();
+    };
+    let feature = path.trim_start_matches("../");
+    match feature.len() < path.len()
+        && feature.starts_with("rubygems/")
+        && !feature.contains("#{")
+    {
+        true => format!("{before}require \"{feature}"),
+        false => line.to_string(),
+    }
 }
 
 fn write_stub_gemspec(dir: &Path, name: &str, version: &str) -> Result<(), Error> {
@@ -490,4 +535,24 @@ fn ruby_abi(oracle: &crate::oracle::Oracle) -> Result<String, Error> {
         )));
     }
     Ok(abi)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::respell_line;
+
+    #[test]
+    fn only_a_path_out_of_bundler_and_into_rubygems_is_respelled() {
+        assert_eq!(
+            respell_line("  require_relative \"../../rubygems/yaml_serializer/core\"\n"),
+            "  require \"rubygems/yaml_serializer/core\"\n"
+        );
+        for kept in [
+            "require_relative \"../rubygems_gem_installer\"\n",
+            "require_relative \"rubygems/x\"\n",
+            "require_relative \"../rubygems/uri/#{file}\"\n",
+        ] {
+            assert_eq!(respell_line(kept), kept);
+        }
+    }
 }

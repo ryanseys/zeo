@@ -1099,8 +1099,9 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
         // emission of its own whatever the registrar. Only a SHADOWED own
         // def does, and on a native-backed class its body cannot register
         // as an object-channel bridge -- that shape needs an own-impl
-        // promotion pass, not built yet.
-        if class.has_prepends() && kind != zeo_abi::abi::CLASS_PLAIN {
+        // promotion pass, not built yet. A MODULE is no such class: its own
+        // defs are emitted for the classes that include it.
+        if class.has_prepends() && !class.is_module && kind != zeo_abi::abi::CLASS_PLAIN {
             let winners: std::collections::HashSet<crate::compiler::ScopeId> =
                 class.methods.iter().map(|e| e.def).collect();
             let shadows_own = class.own_methods.iter().any(|sid| {
