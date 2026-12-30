@@ -79,6 +79,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.143
+      # The runner's own ruby is another version, and the pure-gem tests run
+      # their ports under the pinned one. The action reads `.ruby-version`.
+      - uses: ruby/setup-ruby@v1
       - uses: ./.github/actions/deps
       - run: cargo build --workspace
       - run: cargo nextest run -P full --no-fail-fast
