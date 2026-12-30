@@ -262,6 +262,36 @@ fn value_constant_clash(
     ))
 }
 
+/// How `inspect` shows the value of the constant `path`, when the program sets
+/// it to a literal that is no class and that is short to spell.
+fn literal_constant(
+    compiler: &Compiler,
+    path: &str,
+    cref: &[ClassId],
+    box_id: u32,
+) -> Option<String> {
+    if compiler.resolve_class(path, cref, box_id).is_some() {
+        return None;
+    }
+    let scoped = cref
+        .iter()
+        .rev()
+        .map(|&scope| format!("{}::{path}", compiler.fq_name(scope)));
+    let value = scoped
+        .chain(std::iter::once(path.to_string()))
+        .find_map(|key| compiler.const_aliases.get(&(box_id, key)))?;
+    Some(match &compiler.hir[*value] {
+        HirNode::IntegerLit(n) => n.to_string(),
+        HirNode::NilLit => "nil".to_string(),
+        HirNode::BoolLit(b) => b.to_string(),
+        HirNode::StringLit(parts) => match &parts[..] {
+            [crate::hir::StrPart::Lit(text)] => format!("{text:?}"),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
 /// What a definition site names, resolved before any registration state is
 /// written: the superclass, the lexical container, and the slot (if any)
 /// this definition attaches to. `resolve_definition_target` answers `None`
@@ -392,6 +422,11 @@ fn resolve_definition_target(
                     defer_unresolved_directive(compiler, def_node, prefix);
                 }
                 return Ok(None);
+            }
+            if let Some(value) = literal_constant(compiler, prefix, cref, box_id) {
+                let msg = format!("{value} is not a class/module");
+                super::top_stmts::ruby_raises(compiler, def_node, "TypeError", &msg);
+                return Err(msg.into());
             }
             let parent = compiler
                 .resolve_class(prefix, cref, box_id)

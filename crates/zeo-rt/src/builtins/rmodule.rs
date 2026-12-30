@@ -411,6 +411,20 @@ fn scope_cid(scope: &RubyValue) -> Result<crate::ClassId, crate::Signal> {
     }
 }
 
+/// The class or module among `cid` and its ancestors whose private constant
+/// `name` is.
+fn private_owner(cid: crate::ClassId, name: &str) -> Option<crate::ClassId> {
+    for &owner in std::iter::once(&cid).chain(crate::dispatch::ancestors_of_value(cid)) {
+        if crate::constants::const_is_private(owner.0, name) {
+            return Some(owner);
+        }
+        if const_lookup(owner, name, Search::Own).is_some() {
+            return None;
+        }
+    }
+    None
+}
+
 /// `obj::NAME` -- the scope operator on a value. The same search a compile-time
 /// `Scope::NAME` runs (`Search::Scoped`, so a constant `Object` owns stays out
 /// of reach), the same `private_constant` gate, and the same `const_missing`
@@ -418,8 +432,11 @@ fn scope_cid(scope: &RubyValue) -> Result<crate::ClassId, crate::Signal> {
 /// a private mark, and which a class may override.
 pub fn scope_const_get(scope: &RubyValue, name: &str) -> Result<RubyValue, crate::Signal> {
     let cid = scope_cid(scope)?;
-    if crate::constants::const_is_private(cid.0, name) {
-        let owner = crate::dispatch::class_name(cid).unwrap_or_else(|| "Object".to_string());
+    if let Some(owner) = private_owner(cid, name) {
+        if crate::dispatch::user_const_missing(cid) {
+            return crate::dispatch::const_miss(cid, name);
+        }
+        let owner = crate::dispatch::class_name(owner).unwrap_or_else(|| "Object".to_string());
         return Err(name_error!("private constant {owner}::{name} referenced"));
     }
     match const_lookup(cid, name, Search::Scoped) {
