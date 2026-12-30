@@ -608,9 +608,13 @@ pub(super) fn to_s(v: &RubyValue) -> Result<RStr, Signal> {
     if let RubyValue::Str(s) = v {
         return Ok(s.clone());
     }
-    match crate::dispatch::send_value(v, crate::Symbol::intern("to_s"), &[], None)? {
-        RubyValue::Str(s) => Ok(s),
-        _ => Ok(crate::string_new(v.try_display_string()?)),
+    let answer = match crate::dispatch::send_value(v, crate::Symbol::intern("to_s"), &[], None)? {
+        RubyValue::Object(o) => o.builtin_payload(),
+        plain => Some(plain),
+    };
+    match answer {
+        Some(RubyValue::Str(s)) => Ok(s),
+        _ => Ok(crate::string_new(crate::value::value_object_repr(v))),
     }
 }
 
