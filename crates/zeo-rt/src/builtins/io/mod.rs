@@ -590,10 +590,8 @@ ruby_class! {
     }
 
     // `printf(fmt, *args)` -- format and write, answering nil.
-    def "printf" cfunc (recv, fmt, *args, &_blk) {
-        let s = crate::builtins::format::sprintf(&fmt.try_display_string()?, args)?;
-        write_str(recv_io(recv)?, &s)?;
-        Ok(RubyValue::Nil)
+    def "printf" cfunc (recv, *_args, &_blk) {
+        crate::builtins::kernel::printf_to(recv, __args)
     }
 
     // `putc(int | str)` -- write one character (an Integer's low byte, or a

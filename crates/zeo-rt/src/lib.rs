@@ -105,7 +105,6 @@ pub use builtins::exception::{
     pattern_match_error_bare, register_exception_subclass, register_exceptions, report_uncaught,
     set_backtrace_lines, set_explicit_cause,
 };
-pub use builtins::format::sprintf;
 pub use builtins::kernel::{
     kernel_abort, kernel_array, kernel_complex, kernel_exit, kernel_exit_bang, kernel_float,
     kernel_format, kernel_hash, kernel_integer, kernel_p, kernel_pp, kernel_print, kernel_printf,

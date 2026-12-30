@@ -28,10 +28,10 @@ pub(crate) use convert::{
 };
 pub(crate) use exit::build_raise_exception;
 pub use exit::{kernel_abort, kernel_exit, kernel_exit_bang, system_exit_status};
-pub(crate) use io::output_separator;
 pub use io::{
     kernel_format, kernel_p, kernel_pp, kernel_print, kernel_printf, kernel_puts, kernel_warn,
 };
+pub(crate) use io::{output_separator, printf_to};
 pub(crate) use load::{
     dynamic_require, dynamic_require_relative, feature_already_loaded, missing_feature_error,
 };

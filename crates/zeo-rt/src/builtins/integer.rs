@@ -46,7 +46,7 @@ pub fn int_from_u32_digits(negative: bool, digits: &[u32]) -> RubyValue {
 /// `OutOfRange` ("N out of char range"), while a multibyte split that can't
 /// spell a character is `InvalidCodepoint` ("invalid codepoint 0xNNNN in
 /// ENC") -- oracle-verified.
-fn encode_codepoint(
+pub(crate) fn encode_codepoint(
     cp: i64,
     enc: crate::encoding::EncodingId,
 ) -> Result<Vec<u8>, crate::encoding::MbCodepointError> {

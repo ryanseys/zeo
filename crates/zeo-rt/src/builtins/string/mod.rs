@@ -2343,11 +2343,14 @@ ruby_class! {
     }
     // `"%s..." % args` -- the shared sprintf engine (`builtins::format`).
     def "%" (recv, other) {
-        let format_args = match other {
-            RubyValue::Array(a) => a.lock().to_vec(),
-            other => vec![other.clone()],
+        let formatted = match convert::check_to_ary(other)? {
+            Some(RubyValue::Array(a)) => {
+                let args = a.lock().to_vec();
+                crate::builtins::format::sprintf(rstr, &args, Some(&a))
+            }
+            _ => crate::builtins::format::sprintf(rstr, std::slice::from_ref(other), None),
         };
-        crate::builtins::format::sprintf_encoded(rstr, &format_args)
+        formatted.map(RubyValue::Str)
     }
     def "=~" (recv, other) {
         let husk = crate::regexp::husk_payload(other);
