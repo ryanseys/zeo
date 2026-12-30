@@ -189,6 +189,12 @@ pub(crate) fn home_of(recv: &RubyValue, name: Symbol) -> (ClassId, MethodKind) {
             {
                 return (home, MethodKind::Instance);
             }
+            if let RubyValue::Object(o) = recv
+                && crate::builtins::env::is_env_obj(o)
+                && crate::builtins::env::lookup(name.name_str()).is_some()
+            {
+                return (zeo_abi::ENV_SINGLETON_CLASS, MethodKind::Instance);
+            }
             (recv.class_id(), MethodKind::Instance)
         }
     }
