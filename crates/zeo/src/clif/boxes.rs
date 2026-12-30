@@ -196,6 +196,19 @@ pub(super) fn inline_accessor(
     }
 }
 
+/// Whether a guessed site may be tested here at all: a snippet or a box runs
+/// among classes this compile does not number, and each class named needs its
+/// bit in the patched bitmap and its slots inline.
+pub(super) fn guess_holds(fx: &Fx, site: &crate::compiler::AccessorSite) -> bool {
+    fx.box_id == 0
+        && fx.eval_cref.is_none()
+        && fx.eval_mode.is_none()
+        && fx.frame_hot.is_some()
+        && std::iter::once(site.cid)
+            .chain(site.also.into_iter().flatten())
+            .all(|c| c.0 < zeo_abi::abi::PATCHED_BITS_IDS)
+}
+
 /// An explicit-receiver accessor site the analyzer nominated
 /// (`Compiler::accessor_sites`): the slot itself where the receiver is an
 /// instance of exactly the nominated class, laid out inline; else one call to
@@ -236,23 +249,25 @@ pub(super) fn explicit_accessor(
     let cont = fx.b.create_block();
     if site.cid.0 < zeo_abi::abi::PATCHED_BITS_IDS {
         let ask = fx.b.create_block();
-        super::call::guard_exact_class(fx, recv_ptr, site.cid, &[], ask);
+        let also: Vec<_> = site.also.into_iter().flatten().collect();
+        super::call::guard_exact_class(fx, recv_ptr, site.cid, &also, ask);
         if let Some(at) = super::ivars::inline_object(fx, recv_ptr, site.cid) {
             let slot = site.slot as usize;
             match vptr {
                 None => super::ivars::read_slot(fx, &at, slot, out, cont),
                 Some(v) => {
-                    // The assignment answers its value, uncounted like the
-                    // one just stored.
+                    // The assignment answers its value, a reference beside
+                    // the one just stored.
                     let stored = fx.b.create_block();
-                    super::ivars::write_slot(fx, &at, slot, v, TagInfo::Unknown, stored);
+                    super::ivars::write_slot(fx, &at, slot, v, TagInfo::Unknown, false, stored);
                     fx.b.switch_to_block(stored);
                     let same = Operand::Ptr {
                         addr: v,
                         owned: false,
                         tag: TagInfo::Unknown,
                     };
-                    ownership::write_borrow(fx, &same, out);
+                    ownership::store_bits(fx, &same, out);
+                    ownership::retain_if_heap(fx, out);
                     fx.b.ins().jump(cont, &[]);
                 }
             }
@@ -260,6 +275,29 @@ pub(super) fn explicit_accessor(
         }
         fx.b.ins().jump(ask, &[]);
         fx.b.switch_to_block(ask);
+    }
+    if site.guessed {
+        // The guess was wrong, so this is a call like any other: the send
+        // whose cache remembers what the receiver turns out to be.
+        let argv = vptr.unwrap_or_else(|| fx.b.ins().iconst(fx.em.ptr, 0));
+        super::call::dynamic_send_into(
+            fx,
+            recv_ptr,
+            None,
+            name,
+            argv,
+            usize::from(site.writer),
+            bypass,
+            out,
+        );
+        fx.b.ins().jump(cont, &[]);
+        fx.b.switch_to_block(cont);
+        fx.owned_created += 1;
+        return Ok(Operand::Slot {
+            ss,
+            owned: true,
+            tag: TagInfo::Unknown,
+        });
     }
     let sym = fx.sym_id(name);
     let cid_v = fx.cid_value(site.cid.0);

@@ -713,15 +713,15 @@ block21:
     store notrap aligned v99, v98  ; v99 = 2
     store notrap aligned v97, v98+8  ; v97 = 2
     v100 = stack_addr.i64 ss7
-    v101 = load.i32 notrap aligned v2
-    v102 = iconst.i32 0
-    v103 = iconst.i64 2
-    v104 = iconst.i64 0
-    v105 = stack_addr.i64 ss8
+    v101 = stack_addr.i64 ss8
+    v102 = load.i32 notrap aligned v2
+    v103 = iconst.i32 0
+    v104 = iconst.i64 2
+    v105 = iconst.i64 0
     v106 = symbol_value.i64 gv4
     v107 = iconst.i32 5
     v108 = iconst.i32 0
-    v109 = call fn12(v106, v107, v93, v101, v100, v103, v104, v108, v105)  ; v107 = 5, v103 = 2, v104 = 0, v108 = 0
+    v109 = call fn12(v106, v107, v93, v102, v100, v104, v105, v108, v101)  ; v107 = 5, v104 = 2, v105 = 0, v108 = 0
     brif v109, block1, block23
 
 block23:

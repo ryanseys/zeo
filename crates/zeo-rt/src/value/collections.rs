@@ -664,9 +664,20 @@ pub fn take_key_raise() -> Option<crate::Signal> {
 }
 
 /// `Ok(v)` unless a user `hash` raised while projecting a key under it.
+/// In line, because a call would copy `r` twice on every built-in call.
+#[inline(always)]
 pub(crate) fn check_key_raise(
     r: Result<RubyValue, crate::Signal>,
 ) -> Result<RubyValue, crate::Signal> {
+    match key_raise_pending() {
+        false => r,
+        true => parked_key_raise(r),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn parked_key_raise(r: Result<RubyValue, crate::Signal>) -> Result<RubyValue, crate::Signal> {
     match take_key_raise() {
         Some(sig) => Err(sig),
         None => r,
@@ -1234,6 +1245,18 @@ pub fn array_get(arr: &RArray, index: i64) -> RubyValue {
     resolve_index(index, arr.len())
         .and_then(|i| arr.get(i).cloned())
         .unwrap_or(RubyValue::Nil)
+}
+
+/// [`array_get`], answered straight into `out`.
+///
+/// # Safety
+/// `out` is writable.
+#[inline(always)]
+pub(crate) unsafe fn array_get_to(arr: &RArray, index: i64, out: *mut RubyValue) {
+    let arr = arr.lock();
+    let at = resolve_index(index, arr.len()).and_then(|i| arr.get(i));
+    // SAFETY: the contract above.
+    unsafe { at.unwrap_or(&RubyValue::Nil).clone_to(out) }
 }
 
 /// Ruby's `Array#[]=`: an index past the current end pads with `nil` up to

@@ -251,13 +251,13 @@ block23:
     jump block25
 
 block24:
-    v102 = load.i32 notrap aligned v2
-    v103 = iconst.i32 0
-    v104 = iconst.i64 1
-    v105 = iconst.i64 0
-    v106 = stack_addr.i64 ss8
+    v102 = stack_addr.i64 ss8
+    v103 = load.i32 notrap aligned v2
+    v104 = iconst.i32 0
+    v105 = iconst.i64 1
+    v106 = iconst.i64 0
     v107 = symbol_value.i64 gv6
-    v108 = call fn11(v107, v103, v78, v102, v85, v104, v105, v106)  ; v103 = 0, v104 = 1, v105 = 0
+    v108 = call fn11(v107, v104, v78, v103, v85, v105, v106, v102)  ; v104 = 0, v105 = 1, v106 = 0
     brif v108, block1, block26
 
 block26:
@@ -343,15 +343,15 @@ block35:
 
 block36:
     v144 = iconst.i64 0
-    v145 = load.i32 notrap aligned v2+4
-    v146 = iconst.i32 0
-    v147 = iconst.i64 0
+    v145 = stack_addr.i64 ss7
+    v146 = load.i32 notrap aligned v2+4
+    v147 = iconst.i32 0
     v148 = iconst.i64 0
-    v149 = stack_addr.i64 ss7
+    v149 = iconst.i64 0
     v150 = symbol_value.i64 gv7
     v151 = iconst.i64 56
     v152 = iadd v150, v151  ; v151 = 56
-    v153 = call fn11(v152, v146, v138, v145, v144, v147, v148, v149)  ; v146 = 0, v144 = 0, v147 = 0, v148 = 0
+    v153 = call fn11(v152, v147, v138, v146, v144, v148, v149, v145)  ; v147 = 0, v144 = 0, v148 = 0, v149 = 0
     brif v153, block1, block38
 
 block38:

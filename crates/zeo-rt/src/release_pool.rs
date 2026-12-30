@@ -82,7 +82,7 @@ fn drain_to(s: &crate::frames::FrameHot, mark: usize) {
         let top = unsafe { top.sub(1) };
         s.pool_top.set(top);
         // SAFETY: `top` was below the old `pool_top`, a live value.
-        unsafe { ptr::drop_in_place(top) };
+        unsafe { RubyValue::release(top) };
     }
 }
 

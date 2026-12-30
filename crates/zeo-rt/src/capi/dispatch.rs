@@ -58,6 +58,16 @@ pub(crate) fn caught(body: impl FnOnce() -> i32) -> i32 {
     }
 }
 
+/// The status of a call the cache could not answer. No compiled code sees it.
+const MISSED: i32 = -1;
+
+/// A cached call under [`caught`]: a built-in's bug is a `RuntimeError` on the
+/// short path as it is on the long one.
+#[inline(always)]
+fn hit_or_miss(hit: impl FnOnce() -> Option<i32>) -> i32 {
+    caught(|| hit().unwrap_or(MISSED))
+}
+
 #[cold]
 #[inline(never)]
 fn panicked(payload: Box<dyn std::any::Any + Send>) -> i32 {
@@ -72,21 +82,41 @@ pub(crate) fn status_out(
     body: impl FnOnce() -> Result<RubyValue, Signal>,
     out: *mut RubyValue,
 ) -> i32 {
-    caught(|| match body() {
-        Ok(v) => {
-            super::leakcheck::created(&v);
-            unsafe { out.write(v) };
-            STATUS_OK
-        }
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+    caught(|| {
+        let r = body();
+        // Read where the callee wrote it: see `RubyValue::move_to` for what
+        // one more copy costs.
+        match &r {
+            Ok(v) => {
+                super::leakcheck::created(v);
+                // SAFETY: `r` is forgotten, so this moves the value out of it.
+                unsafe { RubyValue::move_to(v, out) };
+                std::mem::forget(r);
+                STATUS_OK
+            }
+            Err(_) => raised_out(r),
         }
     })
 }
 
+/// The failing half of [`status_out`].
+#[cold]
+#[inline(never)]
+pub(crate) fn raised_out(r: Result<RubyValue, Signal>) -> i32 {
+    if let Err(sig) = r {
+        crate::signal::set_pending(sig);
+    }
+    STATUS_SIGNAL
+}
+
 /// The borrowed views a send entry needs from its raw arguments.
-pub(super) unsafe fn call_views<'a>(
+///
+/// In line, so that "no block" is a constant at each caller. Returned from a
+/// call it is one written byte that the caller copies sixteen at a time, and
+/// that copy waits for the write to land: a third of the time a cached
+/// built-in call took.
+#[inline(always)]
+pub(crate) unsafe fn call_views<'a>(
     argv: *const RubyValue,
     argc: usize,
     blk: *mut RubyValue,
@@ -119,6 +149,13 @@ pub unsafe extern "C" fn zeo_rt_send_value_cached(
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
+    // SAFETY: the emitted call site's contract, passed on whole.
+    let status = hit_or_miss(|| unsafe {
+        crate::dispatch::cached_hit(site, box_id, &*recv, argv, argc, blk, out)
+    });
+    if status != MISSED {
+        return status;
+    }
     let (args, block) = unsafe { call_views(argv, argc, blk) };
     status_out(
         || crate::dispatch::send_value_cached(
@@ -371,6 +408,14 @@ pub unsafe extern "C" fn zeo_rt_send_value_vcall_cached(
     sym: u32,
     out: *mut RubyValue,
 ) -> i32 {
+    let null = std::ptr::null_mut();
+    // SAFETY: the emitted call site's contract; a vcall has no arguments.
+    let status = hit_or_miss(|| unsafe {
+        crate::dispatch::cached_hit(site, box_id, &*recv, null, 0, null, out)
+    });
+    if status != MISSED {
+        return status;
+    }
     status_out(
         || crate::dispatch::send_value_vcall_cached(
             site,

@@ -814,15 +814,15 @@ block29:
     v117 = stack_addr.i64 ss4
     call fn5(v117)
     v118 = iconst.i64 0
-    v119 = load.i32 notrap aligned v2
-    v120 = iconst.i32 0
-    v121 = iconst.i64 0
+    v119 = stack_addr.i64 ss5
+    v120 = load.i32 notrap aligned v2
+    v121 = iconst.i32 0
     v122 = iconst.i64 0
-    v123 = stack_addr.i64 ss5
+    v123 = iconst.i64 0
     v124 = symbol_value.i64 gv5
     v125 = iconst.i64 56
     v126 = iadd v124, v125  ; v125 = 56
-    v127 = call fn12(v126, v120, v117, v119, v118, v121, v122, v123)  ; v120 = 0, v118 = 0, v121 = 0, v122 = 0
+    v127 = call fn12(v126, v121, v117, v120, v118, v122, v123, v119)  ; v121 = 0, v118 = 0, v122 = 0, v123 = 0
     brif v127, block1, block30
 
 block30:

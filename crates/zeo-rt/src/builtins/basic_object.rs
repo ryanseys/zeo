@@ -48,7 +48,7 @@ ruby_class! {
         // OWN `==` (a Struct's value equality, a user override), not the
         // low-level identity fallback `rb_eq` gives for a plain object.
         let eq = crate::dispatch::send_value(
-            recv, crate::Symbol::intern("=="), std::slice::from_ref(other), None)?;
+            recv, crate::symbol::wk::eq(), std::slice::from_ref(other), None)?;
         Ok(RubyValue::Bool(!eq.truthy()))
     }
     def "!" (recv) {

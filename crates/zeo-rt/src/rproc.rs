@@ -370,6 +370,9 @@ impl ProcBuilder {
 /// auto-dereferences its callee), while giving the value somewhere to carry
 /// `arity`/`is_lambda`.
 #[derive(Clone)]
+// Transparent so that a `RubyValue::Proc` holds the bare `Arc` its count is
+// read through (`RubyValue::plain_count`).
+#[repr(transparent)]
 pub struct RProc(Arc<ProcData>);
 
 impl RProc {

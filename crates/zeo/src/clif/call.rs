@@ -780,12 +780,35 @@ fn dynamic_send_argv(
     argc: usize,
     bypass: bool,
 ) -> CResult<Operand> {
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    dynamic_send_into(
+        fx, recv_ptr, recv_class, name, argv_ptr, argc, bypass, out,
+    );
+    fx.owned_created += 1;
+    Ok(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Unknown,
+    })
+}
+
+/// [`dynamic_send_argv`] answering into `out`, which the caller owns.
+#[expect(clippy::too_many_arguments, reason = "one per part of the send")]
+pub(super) fn dynamic_send_into(
+    fx: &mut Fx,
+    recv_ptr: cranelift_codegen::ir::Value,
+    recv_class: Option<u32>,
+    name: &str,
+    argv_ptr: cranelift_codegen::ir::Value,
+    argc: usize,
+    bypass: bool,
+    out: cranelift_codegen::ir::Value,
+) {
     let sym = fx.sym_id(name);
     let zero_box = fx.box_v();
     let argc_v = fx.b.ins().iconst(fx.em.ptr, argc as i64);
     let null = fx.b.ins().iconst(fx.em.ptr, 0);
-    let ss = fx.temp_slot();
-    let out = fx.slot_addr(ss, 0);
     // A site's caller class is a per-site CONSTANT the cache is vetted
     // against once, so only a statically known caller can cache. A body
     // whose `self` only the run time knows asks `self` per call
@@ -839,12 +862,6 @@ fn dynamic_send_argv(
     }
     .expect("send returns a status");
     fx.fallible(status);
-    fx.owned_created += 1;
-    Ok(Operand::Slot {
-        ss,
-        owned: true,
-        tag: TagInfo::Unknown,
-    })
 }
 
 /// The receiver at `recv_ptr` is an instance of EXACTLY `cid`, or of one of
