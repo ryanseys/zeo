@@ -118,6 +118,9 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  # The jobs that unpack this use `tar -m`: `zeo -o` rebuilds libzeo.a when a
+  # source file is newer, and the checkout there is newer than this build.
+
   # ruby/spec, held to the known failures under `test/spec/`. See
   # docs/how-to/run-the-ruby-specs.md.
   spec:
@@ -136,7 +139,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: zeo-release
-      - run: tar --zstd -xf zeo-release.tar.zst && rm zeo-release.tar.zst
+      - run: tar --zstd -xmf zeo-release.tar.zst && rm zeo-release.tar.zst
       - run: target/debug/xtask spec --shard ${{ matrix.shard }}/4 --results spec-${{ matrix.shard }}.json
       # What `cargo xtask spec --write --from` reads, so a list can be
       # recorded from the machine that checks it.
@@ -146,6 +149,22 @@ jobs:
           name: spec-${{ matrix.shard }}
           path: spec-${{ matrix.shard }}.json
           if-no-files-found: ignore
+
+  # One program per popular gem, held to ruby's answer.
+  gems:
+    name: gems
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ZEO_BIN: ${{ github.workspace }}/target/release/zeo
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: zeo-release
+      - run: tar --zstd -xmf zeo-release.tar.zst && rm zeo-release.tar.zst
+      - run: target/debug/xtask gems
 
   # Instructions executed, held to `test/speed/instructions.txt`.
   speed:
@@ -160,7 +179,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: zeo-release
-      - run: tar --zstd -xf zeo-release.tar.zst && rm zeo-release.tar.zst
+      - run: tar --zstd -xmf zeo-release.tar.zst && rm zeo-release.tar.zst
       - run: sudo apt-get update -q && sudo apt-get install -yq valgrind
       - run: target/debug/xtask speed
 

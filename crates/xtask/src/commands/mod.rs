@@ -6,6 +6,7 @@ pub mod check_c_headers;
 pub mod deps;
 pub mod dist;
 pub mod gem;
+pub mod gems;
 pub mod linux;
 pub mod promote_gap;
 pub mod spec;
