@@ -7,7 +7,7 @@
 //! keywords. The shared `recv_cid` helper is `pub(crate)` for `rclass` to use.
 
 use crate::RubyValue;
-use crate::builtins::{inherited_row, name_error, not_impl_error, type_error};
+use crate::builtins::{inherited_row, name_error, type_error};
 use zeo_macros::ruby_class;
 
 pub(crate) fn recv_cid(recv: &RubyValue) -> crate::ClassId {
@@ -1425,27 +1425,17 @@ ruby_class! {
         };
         crate::runtime_meta::runtime_refine(recv_cid(recv), *target_id, b)
     }
-    // Private `Module#using` reached at RUNTIME. zeo resolves `using` at
-    // compile time by rewriting the call sites inside its lexical range; a
-    // dynamically dispatched `using` has no lexical range to rewrite, so it
-    // refuses loudly rather than activate nothing.
-    private def "using" (_recv, _module) {
-        // `main.using` inside a METHOD is ruby's own RuntimeError, and it is
-        // the reason this row is reached at all: the compile-time rewrite
-        // covers a lexical `using`, so a call that lands here either came
-        // from a method body -- which ruby refuses too -- or through a
-        // dynamic send, which has no lexical range to rewrite.
-        //
-        // A frame label starting with `<` is a genuine toplevel or class
-        // body (`<main>`, `<class:K>`); anything else is a method.
-        if crate::frames::current_frame_label().is_some_and(|l| !l.starts_with('<')) {
-            return Err(crate::dispatch::raise_error(
-                "RuntimeError",
-                "main.using is permitted only at toplevel".to_string(),
-            ));
+    // A `using` the compiler could not decide is a call, and reaches this row
+    // with the slots its site fills. One sent any other way has no lexical
+    // range to activate over: ruby refuses it from a method, and zeo from a
+    // `send` too, rather than activate nothing.
+    private def "using" (recv, module) {
+        if crate::eval::using_called(module, false)? {
+            return Ok(recv.clone());
         }
-        Err(not_impl_error!(
-            "Module#using cannot be reached through a runtime send: zeo activates refinements at compile time"
+        Err(crate::dispatch::raise_error(
+            "RuntimeError",
+            "Module#using is not permitted in methods".to_string(),
         ))
     }
     // `Module#refinements` -- the `Refinement` modules THIS module's `refine`

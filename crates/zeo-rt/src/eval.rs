@@ -292,13 +292,68 @@ pub fn using_activate(slot: u32, module: &RubyValue) -> Result<(), Signal> {
             "wrong argument type Class (expected Module)"
         ));
     }
+    using_fill(slot, *mid);
+    Ok(())
+}
+
+thread_local! {
+    /// The slots of the `using` call being made, on a module and on `main`.
+    static PENDING_USING: std::cell::Cell<Option<(u32, u32)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Call `using` on `recv` the way ruby does. The method is an ordinary one, so
+/// a program that defines its own `using` runs that; ruby's own finds the
+/// site's slots here -- see [`using_called`].
+pub fn using_send(
+    recv: &RubyValue,
+    module: &RubyValue,
+    on_module: u32,
+    on_main: u32,
+) -> Result<RubyValue, Signal> {
+    // Written in a method -- a `define_method` block is one -- it activates
+    // nothing, and the method called says so.
+    if crate::frames::current_frame_label().is_some_and(names_a_body) {
+        PENDING_USING.set(Some((on_module, on_main)));
+    }
+    let result = crate::dispatch::send_value(
+        recv,
+        crate::Symbol::intern("using"),
+        std::slice::from_ref(module),
+        None,
+    );
+    PENDING_USING.set(None);
+    result
+}
+
+/// `Module#using` and `main.using`: activate `module` at the site that made
+/// the call, or answer false when no written `using` did (a `send`).
+pub fn using_called(module: &RubyValue, on_main: bool) -> Result<bool, Signal> {
+    let Some((module_slot, main_slot)) = PENDING_USING.take() else {
+        return Ok(false);
+    };
+    using_activate(if on_main { main_slot } else { module_slot }, module)?;
+    Ok(true)
+}
+
+/// Whether a frame label is that of a file or a class body, or of a block in
+/// one (`<main>`, `block in <class:K>`), and not a method's.
+fn names_a_body(label: &str) -> bool {
+    label
+        .rsplit(" in ")
+        .next()
+        .is_some_and(|l| l.starts_with('<'))
+}
+
+/// Record what the module `mid` refines in `slot`.
+pub fn using_fill(slot: u32, mid: zeo_abi::ClassId) {
     // `(target, holder, singleton)`, the shape `refinement_home` matches.
     // `refine C.singleton_class` records C's SINGLETON class as the target,
     // so the pair is read back through the singleton's owner: a covered site
     // then matches a Class receiver descending from C, which is what the
     // singleton form refines.
     let candidates: Vec<(zeo_abi::ClassId, zeo_abi::ClassId, bool)> =
-        crate::dispatch::refinements_of(*mid)
+        crate::dispatch::refinements_of(mid)
             .into_iter()
             .filter_map(|holder| {
                 let (_, target) = crate::dispatch::refinement_of(holder)?;
@@ -314,7 +369,6 @@ pub fn using_activate(slot: u32, module: &RubyValue) -> Result<(), Signal> {
     if let Some(entry) = slots.get_mut(slot as usize) {
         *entry = candidates;
     }
-    Ok(())
 }
 
 /// The refinements active at one call site: every slot the `using`s
@@ -454,7 +508,9 @@ pub fn class_open(
     let not_a = || {
         let at = crate::constants::const_location(owner_id, name, true)
             .map_or_else(|| ":".to_string(), |(file, line)| format!("{file}:{line}"));
-        crate::builtins::type_error!("{name} is not a {kind}\n{at}: previous definition of {name} was here")
+        crate::builtins::type_error!(
+            "{name} is not a {kind}\n{at}: previous definition of {name} was here"
+        )
     };
     let existing = match crate::constants::const_get(owner_id, name) {
         Some(RubyValue::Class(cid)) => Some(cid),
@@ -492,7 +548,9 @@ pub fn class_open(
         if let (false, Some(RubyValue::Class(want))) = (is_module, superclass)
             && crate::runtime_meta::superclass_of(cid) != Some(*want)
         {
-            return Err(crate::builtins::type_error!("superclass mismatch for class {name}"));
+            return Err(crate::builtins::type_error!(
+                "superclass mismatch for class {name}"
+            ));
         }
         return Ok(RubyValue::Class(cid));
     }

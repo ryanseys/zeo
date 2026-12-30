@@ -228,6 +228,8 @@ pub struct Hir {
     /// class. What the read means is decided at codegen: a name nothing
     /// static answers may be a constant the class INHERITS.
     pub runtime_class_reads: crate::compiler::FMap<NodeId, NodeId>,
+    /// Every `using` that can activate something, and how far it reaches.
+    pub(crate) using_sites: Vec<crate::lower::defs::UsingSite>,
     /// The span of the prism node currently being lowered (innermost last);
     /// `Hir::push` stamps from the top of this stack. Maintained by the
     /// `lower_node` wrapper, empty outside lowering.

@@ -985,6 +985,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: Some(I32),
     },
     CapiSig {
+        name: "zeo_rt_refined_sym_proc",
+        params: &[U32, Ptr, Usize, U8, Ptr],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_reflect_dispatch_in",
         params: &[U32, Ptr, U8, Ptr, Usize, Ptr, Ptr, Usize, Ptr],
         ret: Some(I32),
@@ -1303,6 +1308,16 @@ pub const CAPI: &[CapiSig] = &[
         name: "zeo_rt_truthy",
         params: &[Ptr],
         ret: Some(U8),
+    },
+    CapiSig {
+        name: "zeo_rt_using_send",
+        params: &[Ptr, Ptr, U32, U32, Ptr],
+        ret: Some(I32),
+    },
+    CapiSig {
+        name: "zeo_rt_using_slot_fill",
+        params: &[U32, U32],
+        ret: None,
     },
     CapiSig {
         name: "zeo_rt_using_slots_ensure",

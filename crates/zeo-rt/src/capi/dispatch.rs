@@ -1082,6 +1082,37 @@ pub unsafe extern "C" fn zeo_rt_refined_send_in(
     status_out(r, out)
 }
 
+/// `&:name` where a `using` covers it. `ids` is the site's candidate table, or
+/// its activation slots when `slots` is set.
+///
+/// # Safety
+/// `ids` covers `n_ids` entries of the shape `slots` says; `out` is a fresh
+/// slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_refined_sym_proc(
+    sym: u32,
+    ids: *const u32,
+    n_ids: usize,
+    slots: u8,
+    out: *mut RubyValue,
+) {
+    let name = Symbol::from_u32(sym);
+    let proc = if slots != 0 {
+        // SAFETY: the caller's contract; an empty table is never passed.
+        let slots = unsafe { std::slice::from_raw_parts(ids, n_ids) }.to_vec();
+        crate::builtins::symbol::refined_symbol_to_proc(name, move || {
+            crate::eval::using_candidates(&slots)
+        })
+    } else {
+        // SAFETY: the caller's contract.
+        let cands = unsafe { refine_candidates(ids, n_ids) };
+        crate::builtins::symbol::refined_symbol_to_proc(name, move || cands.clone())
+    };
+    super::leakcheck::created(&proc);
+    // SAFETY: `out` is the caller's fresh slot.
+    unsafe { out.write(proc) };
+}
+
 /// [`zeo_rt_refined_send_in`] with a runtime-built argument Array.
 ///
 /// A splat's element count is only known at run time, so the site builds an

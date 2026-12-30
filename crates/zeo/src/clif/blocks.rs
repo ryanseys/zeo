@@ -1191,6 +1191,11 @@ pub(crate) fn literal_block_ptr_rehomed(
 /// null blk), anything else converts through `to_proc` and moves to the
 /// callee.
 pub(crate) fn block_arg_ptr(fx: &mut Fx, block_arg: NodeId) -> CResult<ir::Value> {
+    if let Some(proc) = super::refine::symbol_proc(fx, block_arg) {
+        fx.owned_created += 1;
+        fx.owned_consumed += 1; // moved to the callee
+        return Ok(proc);
+    }
     let op = super::expr::lower_expr(fx, block_arg)?;
     let vp = ownership::borrow_ptr(fx, &op);
     if op.owned() {

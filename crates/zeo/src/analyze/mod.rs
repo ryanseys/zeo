@@ -21,6 +21,7 @@ pub(crate) mod source;
 mod static_guards;
 pub(crate) mod svars;
 mod top_stmts;
+mod usings;
 use classes::*;
 pub(crate) use methods::*;
 pub(crate) use scans::*;
@@ -432,6 +433,8 @@ fn analyze_impl(compiler: &mut Compiler, root: NodeId) -> Result<AnalyzedParts, 
     // needs `class_methods` flattened over the ancestry to see the hook, and
     // before `mark_inline_iter_sites` because it feeds `runtime_patches`.
     def_hooks::resolve(compiler, &mut main_statements, &mut feature_units);
+
+    usings::resolve(compiler);
 
     let main_local_types = locals::infer_locals(compiler, None, 0, &main_statements);
 

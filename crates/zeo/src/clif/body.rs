@@ -780,7 +780,10 @@ pub(super) fn define_toplevel(
     fx.self_ptr = Some(self_addr);
 
     match scope {
-        TopScope::Main { hoisted } => super::emit::main_installs(&mut fx, analyzed, hoisted)?,
+        TopScope::Main { hoisted } => {
+            super::refine::reserve_slots(&mut fx);
+            super::emit::main_installs(&mut fx, analyzed, hoisted)?;
+        }
         // The unit's `def`s registered at startup and were CONCEALED there
         // (`REG_CONCEAL_METHOD`); their file is running now, so they answer
         // from here on. Emitted unconditionally -- the runtime call is a

@@ -239,24 +239,14 @@ ruby_module! {
     module_function def "require_relative" (_recv, arg1) {
         dynamic_require_relative(arg1)
     }
-    // `main.using` inside a METHOD is ruby's RuntimeError, and it is the
-    // only way this row is reached: the compile-time rewrite covers a
-    // lexical `using`, so a call landing here came from a method body --
-    // which ruby refuses too -- or from a dynamic send, which has no
-    // lexical range to rewrite. Without the row at all, the method-body
-    // case answered `NoMethodError: undefined method 'using' for main`.
-    //
-    // A frame label starting with `<` is a genuine toplevel or class body
-    // (`<main>`, `<class:K>`); anything else is a method.
-    private def "using" hidden (_recv, _module) {
-        if crate::frames::current_frame_label().is_some_and(|l| !l.starts_with('<')) {
-            return Err(crate::dispatch::raise_error(
-                "RuntimeError",
-                "main.using is permitted only at toplevel".to_string(),
-            ));
+    // `main.using` -- see `Module#using`, whose rules these are.
+    private def "using" hidden (recv, module) {
+        if crate::eval::using_called(module, true)? {
+            return Ok(recv.clone());
         }
-        Err(crate::builtins::not_impl_error!(
-            "Kernel#using cannot be reached through a runtime send: zeo activates refinements at compile time"
+        Err(crate::dispatch::raise_error(
+            "RuntimeError",
+            "main.using is permitted only at toplevel".to_string(),
         ))
     }
     private def "pp" params "*objs" (_recv, *args, &_block) {

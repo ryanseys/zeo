@@ -241,6 +241,34 @@ pub extern "C" fn zeo_rt_using_slots_ensure(n: u32) {
     crate::eval::ensure_using_slots(n);
 }
 
+/// A slot whose activation the compiler decided, filled before the program's
+/// first statement.
+#[unsafe(no_mangle)]
+pub extern "C" fn zeo_rt_using_slot_fill(slot: u32, module: u32) {
+    crate::eval::using_fill(slot, zeo_abi::ClassId(module));
+}
+
+/// A `using` the run time decides: the private method call it is, with the
+/// slots its activation fills on a module and on `main`.
+///
+/// # Safety
+/// `recv` and `module` are live values; `out` is a fresh slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_using_send(
+    recv: *const RubyValue,
+    module: *const RubyValue,
+    on_module: u32,
+    on_main: u32,
+    out: *mut RubyValue,
+) -> i32 {
+    // SAFETY: the caller's contract -- both are live values.
+    let (recv, module) = unsafe { (&*recv, &*module) };
+    status_out(
+        crate::eval::using_send(recv, module, on_module, on_main),
+        out,
+    )
+}
+
 /// `using M` written in a snippet: fill the site's activation slot.
 ///
 /// # Safety

@@ -11,7 +11,7 @@ mod sites;
 pub(crate) use class_info::MAX_NESTING;
 pub use class_info::{ClassInfo, MethodEntry};
 pub use names::{NameId, Names, SINGLETON_SURROGATE};
-pub(crate) use sites::{Activation, EvalActivation, Refinement};
+pub(crate) use sites::{Activation, EvalActivation, Refinement, UsingSlots};
 pub use sites::{ClassBodySite, DefEvent, MarkerStream, SiteDef};
 
 use crate::hir::{Hir, NodeId, Params, Visibility};
@@ -517,6 +517,10 @@ pub struct Compiler {
     pub(crate) activations: Vec<Activation>,
     /// A snippet's `using` sites, in source order -- see [`EvalActivation`].
     pub(crate) eval_activations: Vec<EvalActivation>,
+    /// The slots each run-time `using` call fills -- see `analyze::usings`.
+    pub(crate) using_slots: FMap<NodeId, UsingSlots>,
+    /// The names a run-time refinement can define, `None` for any name.
+    pub(crate) refinable_names: Option<FSet<String>>,
     /// Block call sites whose receiver's STATIC type admits a native inline
     /// loop (`analyze::mark_inline_iter_sites`), keyed by the BLOCK node.
     /// Soundness lives in the emitted match GUARD (a mistyped receiver takes
@@ -752,6 +756,8 @@ impl Compiler {
             redefined_float_ops: FSet::default(),
             activations: Vec::new(),
             eval_activations: Vec::new(),
+            using_slots: FMap::default(),
+            refinable_names: None,
             inline_iter_sites: FMap::default(),
             accessor_sites: FMap::default(),
             typed_call_sites: FMap::default(),

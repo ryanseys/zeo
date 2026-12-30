@@ -191,6 +191,7 @@ zeo_rt_rational_digits ([U8, Ptr, Ptr, Ptr, Ptr, Ptr]) -> None
 zeo_rt_record_const_location ([U32, Ptr, Usize, Ptr, Usize, U32]) -> None
 zeo_rt_refined_send_args_in ([U32, Ptr, U32, Ptr, U8, Ptr, Ptr, Ptr, Usize, U8, Ptr]) -> Some(I32)
 zeo_rt_refined_send_in ([U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr, Usize, U8, Ptr]) -> Some(I32)
+zeo_rt_refined_sym_proc ([U32, Ptr, Usize, U8, Ptr]) -> None
 zeo_rt_reflect_dispatch_in ([U32, Ptr, U8, Ptr, Usize, Ptr, Ptr, Usize, Ptr]) -> Some(I32)
 zeo_rt_regexp_interp ([Ptr, U8, U8, U8, U8, Ptr]) -> Some(I32)
 zeo_rt_regexp_lit ([U32, Ptr, Usize, U8, U8, U8, U8, Ptr]) -> Some(I32)
@@ -255,6 +256,8 @@ zeo_rt_syms_init ([Ptr, Usize, Ptr]) -> None
 zeo_rt_synthetic_c_frame_pop ([I8]) -> None
 zeo_rt_synthetic_c_frame_push ([Ptr, Usize]) -> Some(I8)
 zeo_rt_truthy ([Ptr]) -> Some(U8)
+zeo_rt_using_send ([Ptr, Ptr, U32, U32, Ptr]) -> Some(I32)
+zeo_rt_using_slot_fill ([U32, U32]) -> None
 zeo_rt_using_slots_ensure ([U32]) -> None
 zeo_rt_validate_alias_source ([U32, Ptr, Usize]) -> Some(I32)
 zeo_rt_value_super_args ([Ptr, Ptr, Usize, Ptr, U8, Ptr, Ptr, Ptr]) -> Some(I32)

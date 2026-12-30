@@ -1026,6 +1026,13 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
         // the site resolves it and fills its activation slot. Every call
         // site the `using` covers reads that slot -- which outlives the
         // call, so a `def` written after it here still sees the refinement.
+        // A compile-time `using` rewrote the calls it covers and runs nothing.
+        HirNode::Using(_)
+            if fx.eval_mode.is_none()
+                && fx.an.compiler.activations.iter().any(|a| a.marker == stmt) =>
+        {
+            Ok(())
+        }
         HirNode::Using(module) if fx.eval_mode.is_some() => {
             let module = module.clone();
             let Some(slot) = fx.an.compiler.eval_activation_slot(stmt) else {

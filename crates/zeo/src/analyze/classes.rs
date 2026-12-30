@@ -825,6 +825,7 @@ fn walk_class_body(
             // Only inside it: a directive written straight in the class body is
             // registered at compile time, and rewriting it here would throw
             // that away.
+            usings::send_guarded_usings(compiler, stmt);
             stmt = crate::lower::defs::transform_conditional_class_body(&mut compiler.hir, &[stmt])
                 .pop()
                 .expect("one statement in, one out");
@@ -1092,7 +1093,13 @@ fn walk_class_body(
                 let end = def_node
                     .and_then(|n| compiler.hir.span(n))
                     .map_or(u32::MAX, |s| s.end);
-                record_activation(compiler, stmt, &m, &child_cref, box_id, end);
+                if !record_activation(compiler, stmt, &m, &child_cref, box_id, end) {
+                    usings::send_guarded_usings(compiler, stmt);
+                    compiler.classes[class_id.0 as usize]
+                        .class_body_stmts
+                        .push(stmt);
+                    compiler.class_body_sites[site_idx].stmts.push(stmt);
+                }
             }
             // `undef foo, bar` -- recorded here, honored by
             // `mro::materialize_methods`. See `HirNode::Undef`.

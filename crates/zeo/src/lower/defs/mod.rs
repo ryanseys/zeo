@@ -23,9 +23,11 @@ mod def_guards;
 mod directives;
 mod runtime_class;
 mod singleton;
+mod usings;
 pub(crate) use def_guards::*;
 pub(crate) use runtime_class::*;
 pub(crate) use singleton::*;
+pub(crate) use usings::*;
 
 /// Lowers the branch a statically-folded class-body `if`/`unless` selected --
 /// a `StatementsNode` (the `then`/`unless` body), an `ElseNode` (a final
@@ -516,72 +518,6 @@ fn refine_target(node: &Node<'_>) -> Option<(String, bool)> {
         b"class" => Some(("Class".to_string(), false)),
         _ => None,
     }
-}
-
-/// `using M` in any position: `Some(node)` once the shape matched -- no
-/// receiver, one bare constant argument. Anything else answers `None` and
-/// falls through to an ordinary call, which is a clean rejection later if
-/// nothing else defines `using`.
-pub(crate) fn lower_using(
-    result: &ParseResult,
-    hir: &mut Hir,
-    node: &Node<'_>,
-    name: &str,
-    call: &ruby_prism::CallNode<'_>,
-) -> PResult<Option<Vec<NodeId>>> {
-    // A `using` inside a `def` activates nothing: ruby raises "main.using
-    // is permitted only at toplevel" when the method runs. So it stays the
-    // ordinary receiverless send, which the runtime's own `Module#using`
-    // answers with exactly that.
-    if name != "using" || call.receiver().is_some() || hir.is_in_def_body() {
-        return Ok(None);
-    }
-    let arg_list: Vec<_> = call
-        .arguments()
-        .map(|a| a.arguments().iter().collect())
-        .unwrap_or_default();
-    let [arg] = arg_list.as_slice() else {
-        return Ok(None);
-    };
-    if let Ok(module) = constant_path_name(arg) {
-        hir.push_span(crate::lower::span_of(hir, node));
-        let id = hir.push(HirNode::Using(module));
-        hir.pop_span();
-        return Ok(Some(vec![id]));
-    }
-    // `using Module.new { refine C do ... end }` -- irb's shape, and the only
-    // way to activate a refinement over a class chosen where no constant
-    // names the module. The anonymous module becomes an ordinary
-    // compile-time module under an unwritable `#using:`-prefixed name (the
-    // refinement-holder convention: claims no constant, `Module#name` stays
-    // nil), so the whole existing rewrite -- holder registration, byte-range
-    // activation, refined call sites -- applies unchanged.
-    if let Some(mcall) = arg.as_call_node()
-        && String::from_utf8_lossy(mcall.name().as_slice()) == "new"
-        && mcall
-            .receiver()
-            .and_then(|r| {
-                r.as_constant_read_node()
-                    .map(|c| c.name().as_slice().to_vec())
-            })
-            .is_some_and(|n| n == b"Module")
-        && let Some(block) = mcall.block().and_then(|b| b.as_block_node())
-    {
-        let span = crate::lower::span_of(hir, node);
-        let anon = format!("#using:{}", span.start);
-        let body = lower_class_body(result, hir, block.body(), None, Some(&anon))?;
-        hir.push_span(span);
-        let def = hir.push(HirNode::ClassDef {
-            name: anon.clone(),
-            superclass: None,
-            body,
-            is_module: true,
-        });
-        let using = hir.push(HirNode::Using(anon));
-        hir.pop_span();
-        return Ok(Some(vec![def, using]));
-    }
-    Ok(None)
 }
 
 pub(crate) fn lower_class_body(

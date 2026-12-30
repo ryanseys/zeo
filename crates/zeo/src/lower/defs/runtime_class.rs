@@ -956,6 +956,10 @@ pub(super) fn transform_runtime_class_body(
                 else_body,
             } => Rewrite::Cond(*cond, then_body.clone(), else_body.clone()),
             node if node.is_class_body_directive() => Rewrite::Directive,
+            HirNode::Using(_) => {
+                super::send_using_at_run_time(hir, id);
+                Rewrite::Keep
+            }
             // A bare `NAME = value` resolves its OWNER from the enclosing
             // cref at compile time, and a runtime class body is emitted as a
             // block, whose cref is whatever encloses it -- `Object` at the top

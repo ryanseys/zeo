@@ -393,7 +393,7 @@ fn process_top_stmt_inner(
         // `u32::MAX` here, since the range is only ever compared against
         // spans from that same file.
         let m = m.clone();
-        record_activation(compiler, stmt, &m, &[], 0, u32::MAX);
+        let known = record_activation(compiler, stmt, &m, &[], 0, u32::MAX);
         // In a SNIPPET the module is a run-time constant and its
         // refinements live in the running program's registry, so the
         // activation above resolves nothing: the site is recorded by span
@@ -408,7 +408,13 @@ fn process_top_stmt_inner(
                     file: span.file,
                     start: span.start,
                     end: u32::MAX,
+                    main: false,
+                    module: None,
                 });
+            main_statements.push(stmt);
+        } else if !known {
+            // A constant only the run time gives a value.
+            usings::send_guarded_usings(compiler, stmt);
             main_statements.push(stmt);
         }
     } else if let HirNode::Undef(names) = &compiler.hir[stmt] {
@@ -467,6 +473,8 @@ fn process_top_stmt_inner(
                 else_body
             }
             None => {
+                // A `using` that may not run is the call ruby makes.
+                usings::send_guarded_usings(compiler, stmt);
                 // A conditional REOPENING of an already-defined class
                 // (`class Set ... end if set_pp`) doesn't need a decidable
                 // guard: push the guard INTO the class body and let the ordinary
@@ -810,6 +818,7 @@ pub(super) fn register_refinement(
     // set through `Compiler::refinements_beside`, which needs no span.)
     if let Some(span) = compiler.hir.span(stmt).and_then(|s| s.known()) {
         compiler.activations.push(crate::compiler::Activation {
+            marker: stmt,
             module: class_id,
             file: span.file,
             start: span.start,
