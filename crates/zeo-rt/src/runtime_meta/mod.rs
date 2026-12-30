@@ -43,8 +43,8 @@ pub use api::{
 };
 pub(crate) use api::{
     DefEvent, class_method_undefined, overlay_class_method_private, overlay_class_undefs,
-    overlay_method_visibility, probe_def_hook, resolves_through_overlay, retire_names,
-    snapshot_below_overlay, snapshot_instance_method,
+    overlay_method_visibility, probe_def_hook, refresh_extended_copies, resolves_through_overlay,
+    retire_names, snapshot_below_overlay, snapshot_instance_method,
 };
 use api::{Placement, global_def_hook};
 pub(crate) use dyn_object::{blank_instance, compiled_subclass_construct, dyn_object_construct};
@@ -76,15 +76,15 @@ pub use resolver::{
     singleton_prepends_of,
 };
 pub use watermark::{
-    any_pending, call_value_body, class_is_uninitialized, fire_const_added, global_def_hook_owner,
-    intern_native_class, module_owner_class, module_subclass_construct,
-    name_runtime_class_if_anonymous, not_yet_defined, overlay_class_method_is_extended,
-    overlay_class_method_names, overlay_instance_method_names, overlay_refinement_of,
-    overlay_refinements_of, overlay_value_body, pending_defs_begin, pending_defs_end,
-    pending_defs_for, pending_here, refinement_import_methods, register_module_subclass,
-    runtime_class_allocate, runtime_class_dup, runtime_class_new, runtime_class_new_with,
-    runtime_module_dup, runtime_module_new, runtime_module_new_owned, runtime_refine,
-    runtime_singleton_class, set_temporary_class_name, with_pending_defs,
+    any_pending, call_value_body, class_is_uninitialized, 
+    fire_const_added, global_def_hook_owner, intern_native_class, module_owner_class,
+    module_subclass_construct, name_runtime_class_if_anonymous, not_yet_defined,
+    overlay_class_method_is_extended, overlay_class_method_names, overlay_instance_method_names,
+    overlay_refinement_of, overlay_refinements_of, overlay_value_body, pending_defs_begin,
+    pending_defs_end, pending_defs_for, pending_here, refinement_import_methods,
+    register_module_subclass, runtime_class_allocate, runtime_class_dup, runtime_class_new,
+    runtime_class_new_with, runtime_module_dup, runtime_module_new, runtime_module_new_owned,
+    runtime_refine, runtime_singleton_class, set_temporary_class_name, with_pending_defs,
 };
 use watermark::{
     extended_class_method, extended_value_method, module_extendable_method_names,
@@ -1155,6 +1155,17 @@ static PIN_SWEEP_AT: AtomicUsize = AtomicUsize::new(64);
 /// and an object can never collide.
 fn class_identity(cid: ClassId) -> usize {
     cid.0 as usize | (1usize << 48)
+}
+
+/// Whether anything was `extend`ed at run time.
+pub(crate) fn any_extended() -> bool {
+    GATES.load(Ordering::Relaxed) & GATE_ANY_EXTENDED != 0
+}
+
+/// The class [`class_identity`] made `key` from.
+fn class_of_identity(key: usize) -> Option<ClassId> {
+    let id = key ^ (1usize << 48);
+    u32::try_from(id).ok().map(ClassId)
 }
 
 /// The key a receiver's extended-module list is filed under. `extend` accepts

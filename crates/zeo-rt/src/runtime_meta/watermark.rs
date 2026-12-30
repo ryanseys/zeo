@@ -319,6 +319,17 @@ pub(super) fn module_extendable_method_names(mid: ClassId) -> Vec<Symbol> {
 /// `&RObj` body has no way to run against a bare value and is skipped, the same
 /// posture `extended_class_method` takes for its own unreachable cases.
 pub(super) fn extended_value_method(mid: ClassId, name: Symbol) -> Option<RProc> {
+    // The body the run time installed last, before the compiled ones.
+    if let Some(body) = overlay_value_body(mid, name) {
+        return Some(RProc::with_self_and_block(
+            move |self_val: &RubyValue, args: &[RubyValue], block| {
+                call_value_body(mid, name, &body, self_val, args, block)
+            },
+            RubyValue::Nil,
+            -1,
+            true,
+        ));
+    }
     let f = crate::builtins::class_table(mid)
         .and_then(|t| t(&name.name()))
         .map(crate::dispatch::ValueImpl::Rust)

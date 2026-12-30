@@ -63,7 +63,6 @@ pub fn runtime_define_method(id: ClassId, name: Symbol, body: RProc) -> Result<R
     }
     crate::method_meta::record_runtime_params(id, crate::MethodKind::Instance, name, &body);
     let m = dynamic_from_proc(id, name, body.clone());
-    let copy = m.clone();
     let frame = current_frame_for(id);
     // Named BEFORE the write, and for the reason `replace_method_impl` gives:
     // "whose copy is this" is `method_owner`, and that walk reads the overlay
@@ -112,7 +111,7 @@ pub fn runtime_define_method(id: ClassId, name: Symbol, body: RProc) -> Result<R
     // A per-object `extend` COPIED this module's rows into that object's
     // singleton table, so the write above does not reach them --
     // `replace_method_impl` refreshes them for the same reason.
-    refresh_extended_copies(id, name, &copy);
+    refresh_extended_copies(id, name);
     for &host in &hosts {
         patch_class(host);
     }
@@ -175,6 +174,7 @@ pub fn register_singleton_surrogate(owner: ClassId, surrogate: ClassId) {
 /// report, exactly as for a statically-registered `def`.
 pub fn runtime_replace_method(id: ClassId, name: Symbol, f: crate::dispatch::MethodFn) {
     replace_method_impl(id, name, crate::dispatch::MethodImpl::Static(f));
+    refresh_extended_copies(id, name);
 }
 
 /// Whether a value-shaped receiver of `id` reads its methods through
@@ -198,7 +198,12 @@ pub fn runtime_replace_method_c(id: ClassId, name: Symbol, f: crate::capi::Value
     // A USER module mixed into a builtin needs the row on the MODULE, which
     // is where the retired host copy sends the walk -- so the module gets one
     // whenever a value-shaped host is going to ask it.
-    if dispatches_by_value(id) || hosts.iter().copied().any(dispatches_by_value) {
+    //
+    // Any value may be `extend`ed with a module, and that copies the same row.
+    if dispatches_by_value(id)
+        || crate::dispatch::class_is_module(id) == Some(true)
+        || hosts.iter().copied().any(dispatches_by_value)
+    {
         let body = RProc::with_self_and_block(
             crate::dispatch::ValueImpl::C(f).into_fn(),
             RubyValue::Nil,
@@ -209,6 +214,7 @@ pub fn runtime_replace_method_c(id: ClassId, name: Symbol, f: crate::capi::Value
         let e = w.entry(id.0).or_insert_with(OverlayEntry::delta);
         e.value_bodies.insert(name, body);
     }
+    refresh_extended_copies(id, name);
 }
 
 /// [`runtime_replace_method_c`]'s CLASS-METHOD twin: `f` becomes `id`'s
@@ -275,12 +281,6 @@ fn replace_method_impl(
                 .insert(name);
         }
     }
-    // A per-object `extend` COPIES the module's rows into that object's
-    // singleton table, so nothing above reaches them. `extended_names` records
-    // which module supplied each copied name, which is exactly what a
-    // refresh needs -- and an object whose OWN `def` later claimed the name
-    // has already been cleared from that table, so it keeps its own body.
-    refresh_extended_copies(id, name, &imp);
     for &host in &hosts {
         patch_class(host);
     }
@@ -289,25 +289,129 @@ fn replace_method_impl(
     hosts
 }
 
-/// Re-copy `name`'s new body into every per-object singleton table that took
-/// it from module `id`. A no-op for a class (nothing extends one per-object)
-/// and for a module nothing has extended.
-fn refresh_extended_copies(id: ClassId, name: Symbol, imp: &crate::dispatch::MethodImpl) {
-    let keys: Vec<usize> = {
-        let r = maps().extended_names.read().unwrap();
-        r.iter()
-            .filter(|(_, t)| t.get(&name) == Some(&id))
-            .map(|(&k, _)| k)
-            .collect()
-    };
-    if keys.is_empty() {
+/// Bring what module `id` now says about `name` to everything `extend`ed with
+/// it, or with a module that includes it. `extend` copies a module's rows,
+/// where ruby links the module in, so a method the module gains, changes or
+/// loses later has to be copied, or dropped, again. A name the receiver
+/// defines itself stays as it is.
+pub(crate) fn refresh_extended_copies(id: ClassId, name: Symbol) {
+    if !any_extended() {
         return;
     }
-    let mut w = maps().singletons.write().unwrap();
-    for key in keys {
-        if let Some(table) = w.get_mut(&key) {
-            table.insert(name, imp.clone());
+    let reaches = |m: ClassId| m == id || crate::dispatch::ancestors_of_value(m).contains(&id);
+    let receivers: Vec<(usize, Vec<ClassId>)> = maps()
+        .extended
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|(_, modules)| modules.iter().any(|&m| reaches(m)))
+        .map(|(&key, modules)| (key, modules.clone()))
+        .collect();
+    if receivers.is_empty() {
+        return;
+    }
+    for (key, modules) in receivers {
+        // The module extended last is the nearest.
+        let source = modules
+            .iter()
+            .rev()
+            .find_map(|&m| crate::dispatch::method_owner(m, name).map(|owner| (m, owner)));
+        match class_of_identity(key) {
+            Some(class) => refresh_extended_class_copy(class, name, source),
+            None => refresh_extended_object_copy(key, name, source),
         }
+    }
+    bump_patch_gen();
+}
+
+/// [`refresh_extended_copies`] for one object. `source` is the module it was
+/// extended with and the one of that module's ancestors that has the method.
+fn refresh_extended_object_copy(key: usize, name: Symbol, source: Option<(ClassId, ClassId)>) {
+    let copied = maps()
+        .extended_names
+        .read()
+        .unwrap()
+        .get(&key)
+        .is_some_and(|names| names.contains_key(&name));
+    let owner = source.map(|(_, owner)| owner);
+    let method = owner.and_then(|owner| module_own_method_impl(owner, name));
+    let value_method = owner.and_then(|owner| extended_value_method(owner, name));
+    let changed = put_copy(&maps().singletons, key, name, method, copied)
+        || put_copy(&maps().value_singletons, key, name, value_method, copied);
+    if !changed {
+        return;
+    }
+    let vis = owner
+        .and_then(|owner| crate::dispatch::instance_method_visibility(owner, name))
+        .filter(|&vis| vis != crate::dispatch::MethodVisibility::Public);
+    {
+        let mut marks = maps().singleton_vis.write().unwrap();
+        let marks = marks.entry(key).or_default();
+        match vis {
+            Some(vis) => marks.insert(name, vis),
+            None => marks.remove(&name),
+        };
+    }
+    match source {
+        Some((module, _)) => record_extended_names(key, module, &[name]),
+        None => clear_extended_name(key, name),
+    }
+}
+
+/// Make `body` the copy `key`'s table has for `name`, if this is the table
+/// `key` has, and say whether that was so. A row that is not a copy is the
+/// receiver's own, and stays.
+fn put_copy<T>(
+    tables: &OverlayLock<FMap<usize, FMap<Symbol, T>>>,
+    key: usize,
+    name: Symbol,
+    body: Option<T>,
+    copied: bool,
+) -> bool {
+    let mut tables = tables.write().unwrap();
+    let Some(table) = tables.get_mut(&key) else {
+        return false;
+    };
+    if !copied && table.contains_key(&name) {
+        return false;
+    }
+    match body {
+        Some(body) => table.insert(name, body),
+        None => table.remove(&name),
+    };
+    true
+}
+
+/// [`refresh_extended_copies`] for one class.
+fn refresh_extended_class_copy(class: ClassId, name: Symbol, source: Option<(ClassId, ClassId)>) {
+    if crate::dispatch::class_defines_own_class_method(class, name)
+        && !overlay_class_method_is_extended(class, name)
+        && crate::dispatch::class_method_extend_source(class, name).is_none()
+    {
+        return;
+    }
+    let body = source.and_then(|(_, owner)| extended_class_method(owner, name));
+    let private = source.is_some_and(|(_, owner)| {
+        crate::dispatch::instance_method_visibility(owner, name)
+            == Some(crate::dispatch::MethodVisibility::Private)
+    });
+    let mut classes = maps().classes.write().unwrap();
+    let entry = classes.entry(class.0).or_insert_with(OverlayEntry::delta);
+    match body {
+        Some(body) => {
+            entry.class_methods.insert(name, body);
+            entry.extended_class_methods.insert(name);
+        }
+        None => {
+            entry.class_methods.remove(&name);
+            entry.extended_class_methods.remove(&name);
+            entry.class_removed.insert(name);
+        }
+    }
+    if private {
+        entry.class_methods_vis.insert(name, true);
+    } else {
+        entry.class_methods_vis.remove(&name);
     }
 }
 
@@ -965,6 +1069,9 @@ pub fn runtime_remove_method(id: ClassId, args: &[RubyValue]) -> Result<RubyValu
     }
     patch_class(id);
     mark_live();
+    for &name in &removed_names {
+        refresh_extended_copies(id, name);
+    }
     for name in removed_names {
         fire_def_hook(DefTarget::Class(id), DefEvent::Removed, name)?;
     }
@@ -2246,6 +2353,18 @@ pub fn defer_extended_class_method(class: ClassId, name: Symbol) {
     }
 }
 
+/// The names in a singleton `table` that no `extend` copied there: the object
+/// defines them itself, in front of every module.
+fn own_singleton_names<T>(key: usize, table: &FMap<Symbol, T>) -> FSet<Symbol> {
+    let copies = maps().extended_names.read().unwrap();
+    let copies = copies.get(&key);
+    table
+        .keys()
+        .copied()
+        .filter(|name| !copies.is_some_and(|c| c.contains_key(name)))
+        .collect()
+}
+
 /// `Module#extend_object`'s default body -- the mixin itself, without the
 /// `extended` notification its caller owns. See [`runtime_extend`].
 pub fn extend_object_default(recv: &RubyValue, module_val: &RubyValue) -> Result<(), Signal> {
@@ -2284,8 +2403,11 @@ pub fn extend_object_default(recv: &RubyValue, module_val: &RubyValue) -> Result
             {
                 let mut w = maps().singletons.write().unwrap();
                 let table = w.entry(key).or_default();
+                let own = own_singleton_names(key, table);
                 for name in names {
-                    if let Some(m) = module_own_method_impl(*mid, name) {
+                    if !own.contains(&name)
+                        && let Some(m) = module_own_method_impl(*mid, name)
+                    {
                         table.insert(name, m);
                         copied.push(name);
                     }
@@ -2372,12 +2494,16 @@ pub fn extend_object_default(recv: &RubyValue, module_val: &RubyValue) -> Result
                 .into_iter()
                 .filter_map(|name| extended_value_method(*mid, name).map(|p| (name, p)))
                 .collect();
-            let copied: Vec<Symbol> = installs.iter().map(|(n, _)| *n).collect();
+            let mut copied = Vec::new();
             {
                 let mut w = maps().value_singletons.write().unwrap();
                 let table = w.entry(key).or_default();
+                let own = own_singleton_names(key, table);
                 for (name, proc_) in installs {
-                    table.insert(name, proc_);
+                    if !own.contains(&name) {
+                        table.insert(name, proc_);
+                        copied.push(name);
+                    }
                 }
             }
             record_extended_names(key, *mid, &copied);

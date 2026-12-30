@@ -74,6 +74,17 @@ pub(crate) fn reveal_unit(unit: u32) {
     if flag.swap(true, Ordering::AcqRel) {
         return;
     }
+    // An object extended with a module before this has no copy of what the
+    // module gains now.
+    if crate::runtime_meta::any_extended()
+        && let Some(rows) = ROWS.get()
+    {
+        for (&(class, name, class_side), &of) in rows {
+            if of == unit && !class_side {
+                crate::runtime_meta::refresh_extended_copies(crate::ClassId(class), name);
+            }
+        }
+    }
     // What a class resolves a revealed name to has changed.
     crate::runtime_meta::bump_patch_gen();
     // The window closes when the last concealing unit has run. Until then a
