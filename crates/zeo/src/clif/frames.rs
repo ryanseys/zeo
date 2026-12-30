@@ -46,6 +46,14 @@ pub(crate) fn fetch_frame_hot(fx: &mut Fx) -> ir::Value {
 /// below it -- to raise, or to derive a new thread's floor. The body returns
 /// its signal at once: no frame is pushed yet and nothing is owned.
 pub(crate) fn emit_stack_check(fx: &mut Fx) {
+    emit_stack_check_or(fx, |fx| {
+        let one = fx.b.ins().iconst(types::I32, 1);
+        fx.b.ins().return_(&[one]);
+    });
+}
+
+/// [`emit_stack_check`] with the signal's return spelled by `raise`.
+pub(crate) fn emit_stack_check_or(fx: &mut Fx, raise: impl FnOnce(&mut Fx)) {
     let ask = fx.b.create_block();
     let early = fx.b.create_block();
     let cont = fx.b.create_block();
@@ -69,8 +77,7 @@ pub(crate) fn emit_stack_check(fx: &mut Fx) {
     let status = fx.call_status("zeo_rt_stack_check", &[]);
     fx.b.ins().brif(status, early, &[], cont, &[]);
     fx.b.switch_to_block(early);
-    let one = fx.b.ins().iconst(types::I32, 1);
-    fx.b.ins().return_(&[one]);
+    raise(fx);
     fx.b.switch_to_block(cont);
 }
 

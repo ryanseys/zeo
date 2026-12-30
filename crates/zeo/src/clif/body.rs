@@ -285,13 +285,33 @@ fn bind_deferred(fx: &mut Fx, deferred: &[DeferredOpt]) -> CResult<()> {
 /// One compiled method body: `(self, p1..pn, out) -> i32`. A param the body
 /// assigns is copied into an owned slot, any other is read where the caller
 /// keeps it; the tail value moves into `out`; `return` jumps to the shared ok-exit.
+///
+/// A body with an int lane declared beside it is emitted a second time under
+/// that signature.
 pub(super) fn define_method_body(
     em: &mut Emitter,
     analyzed: &Analyzed,
     def: &BodyFnSpec<'_>,
 ) -> CResult<()> {
+    define_method_body_as(em, analyzed, def, None)?;
+    if let Some(&lane) = em.int_lanes.get(&def.func) {
+        define_method_body_as(em, analyzed, def, Some(lane))?;
+    }
+    Ok(())
+}
+
+fn define_method_body_as(
+    em: &mut Emitter,
+    analyzed: &Analyzed,
+    def: &BodyFnSpec<'_>,
+    lane: Option<FuncId>,
+) -> CResult<()> {
     let layout = super::params::layout_of(def.hir_params)?;
-    let sig = super::params::body_sig(em, layout.n_slots, def.has_blk);
+    let func_id = lane.unwrap_or(def.func);
+    let sig = match lane {
+        Some(l) => em.module.declarations().get_function_decl(l).signature.clone(),
+        None => super::params::body_sig(em, layout.n_slots, def.has_blk),
+    };
     let idx = em.next_fn_index();
     // A method materialized onto a carrier keeps its DEFINING class in the
     // frame label: CRuby names where the `def` was written (`M#mixed`,
@@ -360,7 +380,15 @@ pub(super) fn define_method_body(
     let entry = fx.b.current_block().expect("entry is current");
     let entry_params: Vec<ir::Value> = fx.b.block_params(entry).to_vec();
     let self_ptr = entry_params[0];
-    let out_ptr = *entry_params.last().expect("out is the last param");
+    // A lane's out comes third, ahead of its unboxed arguments.
+    let out_ptr = match lane {
+        Some(_) => entry_params[2],
+        None => *entry_params.last().expect("out is the last param"),
+    };
+    let dest = match lane {
+        Some(_) => super::operand::Dest::Lane,
+        None => super::operand::Dest::Mem(out_ptr),
+    };
     let blk_ptr = def.has_blk.then(|| entry_params[entry_params.len() - 2]);
     fx.self_ptr = Some(self_ptr);
     fx.method_class = Some(def.owner);
@@ -389,7 +417,7 @@ pub(super) fn define_method_body(
     fx.blk_ptr = blk_ptr;
     fx.ruby2_keywords = def.ruby2_keywords;
     let ret_ok = fx.b.create_block();
-    fx.ret = Some((out_ptr, ret_ok));
+    fx.ret = Some((dest, ret_ok));
     // The non-local-return home: pushed when a Proc built in this body (or
     // one running under a begin) can aim a `Signal::Return` here.
     let needs_return_catch =
@@ -399,7 +427,12 @@ pub(super) fn define_method_body(
 
     // Recursion guard BEFORE the frame exists: a failure returns without
     // pops.
-    super::frames::emit_stack_check(&mut fx);
+    if lane.is_some() {
+        super::int_lane::bind_entry(&mut fx, def.hir_params, &entry_params);
+        super::frames::emit_stack_check_or(&mut fx, super::int_lane::return_signal);
+    } else {
+        super::frames::emit_stack_check(&mut fx);
+    }
     if needs_return_catch {
         fx.call("zeo_rt_home_push", &[]);
     }
@@ -438,14 +471,17 @@ pub(super) fn define_method_body(
     // Always-present params bind now (no user code); optionals get their
     // storage and defer to after the frame exists (a default is user code
     // that can raise, and CRuby attributes it to the method).
-    let deferred = bind_param_slots(
-        &mut fx,
-        def.hir_params,
-        &entry_params,
-        blk_ptr,
-        &captured,
-        &hoisted_names,
-    );
+    let deferred = match lane {
+        Some(_) => Vec::new(),
+        None => bind_param_slots(
+            &mut fx,
+            def.hir_params,
+            &entry_params,
+            blk_ptr,
+            &captured,
+            &hoisted_names,
+        ),
+    };
     // The rest of them start as nil (cells when captured).
     for name in hoisted_names {
         if fx.locals.contains_key(&name) {
@@ -553,9 +589,9 @@ pub(super) fn define_method_body(
     }
     if def.discard_value {
         super::stmt::lower_stmts(&mut fx, def.body)?;
-        super::ownership::write_move_into(&mut fx, &super::operand::Operand::Nil, out_ptr);
+        super::stmt::deliver(&mut fx, &super::operand::Operand::Nil, dest);
     } else {
-        super::stmt::lower_value_body_into(&mut fx, def.body, out_ptr)?;
+        super::stmt::lower_value_body(&mut fx, def.body, dest)?;
     }
     fx.b.ins().jump(ret_ok, &[]);
 
@@ -604,7 +640,12 @@ pub(super) fn define_method_body(
         if publishes_cref {
             fx.call("zeo_rt_cref_pop", &[]);
         }
-        fx.b.ins().return_(&[epi_status]);
+        match lane {
+            Some(_) => super::int_lane::emit_return(fx),
+            None => {
+                fx.b.ins().return_(&[epi_status]);
+            }
+        }
     };
     fx.b.switch_to_block(ret_ok);
     goto_epi(&mut fx, 0);
@@ -632,6 +673,9 @@ pub(super) fn define_method_body(
         fx.b.switch_to_block(normal);
         goto_epi(&mut fx, 1);
     } else {
+        if lane.is_some() {
+            super::int_lane::answer_signal(&mut fx);
+        }
         goto_epi(&mut fx, 1);
     }
     epilogue(&mut fx);
@@ -642,8 +686,8 @@ pub(super) fn define_method_body(
     b.seal_all_blocks();
     b.finalize(cfg);
 
-    em.record_clif(def.func, &label, &func);
-    em.define(def.func, func, &label, true)?;
+    em.record_clif(func_id, &label, &func);
+    em.define(func_id, func, &label, true)?;
     Ok(())
 }
 
@@ -896,7 +940,9 @@ pub(crate) fn release_locals(fx: &mut Fx) {
                 let ptr = fx.cell_ptr(ss);
                 fx.call("zeo_rt_cell_release", &[ptr]);
             }
-            super::ctx::Local::Cell { owned: false, .. } | super::ctx::Local::Borrowed(_) => {}
+            super::ctx::Local::Cell { owned: false, .. }
+            | super::ctx::Local::Borrowed(_)
+            | super::ctx::Local::Int(_) => {}
         }
     }
 }

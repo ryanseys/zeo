@@ -28,6 +28,9 @@ pub(crate) enum Local {
     /// its suspended frame, or in the runtime's argv -- so a copy would only
     /// buy a count up and a count down.
     Borrowed(ir::Value),
+    /// A parameter of an int lane (`int_lane`): an unboxed Int nothing
+    /// assigns.
+    Int(ir::Value),
 }
 
 /// An enclosing native loop's jump targets. `result` is the loop's value
@@ -207,7 +210,9 @@ pub(crate) struct Fx<'e, 'f> {
     pub method_origin: Option<String>,
     /// A method body's `(out, ret_ok)`: `return` writes the value and
     /// jumps; `None` at the toplevel.
-    pub ret: Option<(ir::Value, ir::Block)>,
+    pub ret: Option<(super::operand::Dest, ir::Block)>,
+    /// The int lane being emitted, whose answer leaves in registers.
+    pub lane: Option<super::int_lane::Answer>,
     /// `retry` targets (a rescue clause's begin head), with their ensure
     /// and handling depths.
     pub retries: Vec<(ir::Block, usize, usize)>,
@@ -330,6 +335,7 @@ impl<'e, 'f> Fx<'e, 'f> {
             box_id: 0,
             method_origin: None,
             ret: None,
+            lane: None,
             retries: Vec::new(),
             ensure_depth: 0,
             ensure_jumps: 0,
@@ -838,7 +844,7 @@ impl<'e, 'f> Fx<'e, 'f> {
             for (name, l) in &self.locals {
                 let ss = match l {
                     Local::Slot(ss) | Local::Cell { ss, .. } => *ss,
-                    Local::Borrowed(_) => continue,
+                    Local::Borrowed(_) | Local::Int(_) => continue,
                 };
                 assert!(
                     init.contains(&ss),

@@ -7,7 +7,7 @@ use super::ownership;
 use crate::diagnostics::clif::CResult;
 use crate::hir::NodeId;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, types};
+use cranelift_codegen::ir::{Block, InstBuilder, MemFlagsData, StackSlot, Value, types};
 use zeo_abi::abi::{PAYLOAD_OFFSET, TAG_OFFSET, ValueTag};
 
 /// The operator set lowered inline (see `types.rs`'s
@@ -162,13 +162,7 @@ pub(super) fn binop(
     // Park an owned lhs BEFORE the rhs lowers: the rhs may raise, and the
     // raise landing never sees an operand that is owned but unpooled.
     let a = if a.owned() {
-        let pa = ownership::borrow_ptr(fx, &a);
-        pool_operand(fx, &a, pa);
-        Operand::Ptr {
-            addr: pa,
-            owned: false,
-            tag: a.tag(),
-        }
+        ownership::park(fx, a)
     } else {
         super::expr::park_reassignable(fx, Some(recv), a, &[arg])
     };
@@ -198,86 +192,194 @@ fn nil_eq_pristine(fx: &Fx) -> bool {
 }
 
 pub(super) fn operator_fast_path(fx: &Fx, name: &str) -> bool {
+    is_operator(&fx.an.compiler, name)
+}
+
+pub(super) fn is_operator(compiler: &crate::compiler::Compiler, name: &str) -> bool {
     BinOp::of(name).is_some()
-        && !fx.an.compiler.redefined_int_ops.contains(name)
-        && !fx.an.compiler.redefined_float_ops.contains(name)
+        && !compiler.redefined_int_ops.contains(name)
+        && !compiler.redefined_float_ops.contains(name)
 }
 
-fn store_int(fx: &mut Fx, v: cranelift_codegen::ir::Value, dst: cranelift_codegen::ir::Value) {
-    let fl = MemFlagsData::trusted();
-    let tag = fx.b.ins().iconst(types::I64, i64::from(ValueTag::Int as u8));
-    fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
-    fx.b.ins().store(fl, v, dst, PAYLOAD_OFFSET as i32);
+/// One operand of a site: its words are read from wherever they are, and it
+/// gets an address only in the arms that hand it to the runtime. A number in
+/// a register is then never written out on the way to an `add`.
+struct Side {
+    op: Operand,
+    /// Where an operand with no storage of its own is spilled.
+    spill: Option<StackSlot>,
 }
 
-fn store_bool_tag(fx: &mut Fx, v: cranelift_codegen::ir::Value, dst: cranelift_codegen::ir::Value) {
-    let fl = MemFlagsData::trusted();
-    let tag =
-        fx.b.ins()
-            .iconst(types::I64, i64::from(ValueTag::Bool as u8));
-    fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
-    let v = fx.b.ins().uextend(types::I64, v);
-    fx.b.ins().store(fl, v, dst, payload_off());
+impl Side {
+    /// `op`, borrowed: an owned one hands its value to the pool first.
+    fn new(fx: &mut Fx, op: Operand) -> Side {
+        Side {
+            op: ownership::park(fx, op),
+            spill: None,
+        }
+    }
+
+    /// The address, good in the current block and those it dominates.
+    fn addr(&mut self, fx: &mut Fx) -> Value {
+        match self.op {
+            Operand::Slot { .. } | Operand::Ptr { .. } | Operand::Regs { .. } => {
+                ownership::addr_of(fx, &self.op)
+            }
+            Operand::Nil | Operand::Int(_) | Operand::Float(_) | Operand::Bool(_) => {
+                let ss = *self.spill.get_or_insert_with(|| fx.temp_slot());
+                let dst = fx.slot_addr(ss, 0);
+                ownership::store_bits(fx, &self.op, dst);
+                dst
+            }
+        }
+    }
+
+    fn tag(&self, fx: &mut Fx) -> Value {
+        match self.op {
+            Operand::Slot { .. } | Operand::Ptr { .. } => {
+                let p = ownership::addr_of(fx, &self.op);
+                fx.b.ins()
+                    .load(types::I8, MemFlagsData::trusted(), p, TAG_OFFSET as i32)
+            }
+            _ => {
+                let (tag, _) = ownership::pair_of(fx, &self.op);
+                fx.b.ins().ireduce(types::I8, tag)
+            }
+        }
+    }
+
+    /// The payload word. An `i64` for an Int; [`Side::f64`] is the other
+    /// reading.
+    fn word(&self, fx: &mut Fx) -> Value {
+        match self.op {
+            Operand::Slot { .. } | Operand::Ptr { .. } => {
+                let p = ownership::addr_of(fx, &self.op);
+                fx.b.ins()
+                    .load(types::I64, MemFlagsData::trusted(), p, payload_off())
+            }
+            _ => ownership::pair_of(fx, &self.op).1,
+        }
+    }
+
+    /// The payload as an `f64`: a Float reads its own bits, an Int promotes
+    /// -- ruby's numeric tower, where `1 + 2.0` runs the Float operation on
+    /// both sides.
+    fn f64(&self, fx: &mut Fx, is_int: bool) -> Value {
+        if is_int {
+            let i = self.word(fx);
+            return fx.b.ins().fcvt_from_sint(types::F64, i);
+        }
+        match self.op {
+            Operand::Float(v) => v,
+            Operand::Slot { .. } | Operand::Ptr { .. } => {
+                let p = ownership::addr_of(fx, &self.op);
+                fx.b.ins()
+                    .load(types::F64, MemFlagsData::trusted(), p, payload_off())
+            }
+            _ => {
+                let w = self.word(fx);
+                fx.b.ins().bitcast(types::F64, MemFlagsData::new(), w)
+            }
+        }
+    }
+}
+
+/// Where a site's arms meet, taking the answer's tag and payload.
+#[derive(Clone, Copy)]
+struct Join {
+    block: Block,
+    ss: StackSlot,
+}
+
+impl Join {
+    fn new(fx: &mut Fx) -> Join {
+        let block = fx.b.create_block();
+        fx.b.append_block_param(block, types::I64);
+        fx.b.append_block_param(block, types::I64);
+        Join {
+            block,
+            ss: fx.temp_slot(),
+        }
+    }
+
+    /// Where a runtime call writes the answer; [`Join::written`] follows it.
+    fn dst(self, fx: &mut Fx) -> Value {
+        fx.slot_addr(self.ss, 0)
+    }
+
+    fn written(self, fx: &mut Fx) {
+        let dst = self.dst(fx);
+        let (tag, payload) = ownership::load_pair(fx, dst);
+        fx.b.ins().jump(self.block, &[tag.into(), payload.into()]);
+    }
+
+    /// Go there with an answer already in a register.
+    fn with(self, fx: &mut Fx, op: Operand) {
+        let (tag, payload) = ownership::pair_of(fx, &op);
+        fx.b.ins().jump(self.block, &[tag.into(), payload.into()]);
+    }
+
+    fn answer(self, fx: &mut Fx) -> Operand {
+        fx.b.switch_to_block(self.block);
+        fx.owned_created += 1;
+        let [tag, payload] = *fx.b.block_params(self.block) else {
+            unreachable!("the join takes the answer's two words");
+        };
+        Operand::Regs {
+            tag,
+            payload,
+            ss: self.ss,
+            owned: true,
+        }
+    }
 }
 
 fn payload_off() -> i32 {
     PAYLOAD_OFFSET as i32
 }
 
-/// The Int arm: both operands carry the `Int` tag, so both payloads are
-/// plain `i64`. Ends by jumping to `join`.
-fn int_arm(
-    fx: &mut Fx,
-    op: BinOp,
-    pa: cranelift_codegen::ir::Value,
-    pb: cranelift_codegen::ir::Value,
-    dst: cranelift_codegen::ir::Value,
-    join: cranelift_codegen::ir::Block,
-) {
-    let fl = MemFlagsData::trusted();
-    let payload = payload_off();
-    match op.int_shape() {
-        IntShape::Call(f) => {
-            let status = fx
-                .call(f, &[pa, pb, dst])
-                .expect("a fallible op returns one");
-            fx.fallible(status);
-            fx.b.ins().jump(join, &[]);
-        }
-        IntShape::Compare(cc) => {
-            let av = fx.b.ins().load(types::I64, fl, pa, payload);
-            let bv = fx.b.ins().load(types::I64, fl, pb, payload);
-            let c = fx.b.ins().icmp(cc, av, bv);
-            store_bool_tag(fx, c, dst);
-            fx.b.ins().jump(join, &[]);
-        }
+/// The answer of an Int operation that needs no block of its own, which is
+/// one that can neither overflow nor raise.
+fn int_total(fx: &mut Fx, op: BinOp, av: Value, bv: Value) -> Option<Operand> {
+    Some(match op.int_shape() {
+        IntShape::Compare(cc) => Operand::Bool(fx.b.ins().icmp(cc, av, bv)),
         IntShape::Spaceship => {
-            let av = fx.b.ins().load(types::I64, fl, pa, payload);
-            let bv = fx.b.ins().load(types::I64, fl, pb, payload);
             let gt = fx.b.ins().icmp(IntCC::SignedGreaterThan, av, bv);
             let lt = fx.b.ins().icmp(IntCC::SignedLessThan, av, bv);
             let gt = fx.b.ins().sextend(types::I64, gt);
             let lt = fx.b.ins().sextend(types::I64, lt);
             // Both are 0/1, so `gt - lt` is -1/0/1.
-            let c = fx.b.ins().isub(gt, lt);
-            store_int(fx, c, dst);
-            fx.b.ins().jump(join, &[]);
+            Operand::Int(fx.b.ins().isub(gt, lt))
         }
-        IntShape::Bits => {
-            let av = fx.b.ins().load(types::I64, fl, pa, payload);
-            let bv = fx.b.ins().load(types::I64, fl, pb, payload);
-            let v = match op {
-                BinOp::BAnd => fx.b.ins().band(av, bv),
-                BinOp::BOr => fx.b.ins().bor(av, bv),
-                BinOp::BXor => fx.b.ins().bxor(av, bv),
-                _ => unreachable!("only the bitwise operators take this shape"),
-            };
-            store_int(fx, v, dst);
-            fx.b.ins().jump(join, &[]);
+        IntShape::Bits => Operand::Int(match op {
+            BinOp::BAnd => fx.b.ins().band(av, bv),
+            BinOp::BOr => fx.b.ins().bor(av, bv),
+            BinOp::BXor => fx.b.ins().bxor(av, bv),
+            _ => unreachable!("only the bitwise operators take this shape"),
+        }),
+        IntShape::Call(_) | IntShape::Overflow(_) | IntShape::Floored { .. } => return None,
+    })
+}
+
+/// The Int arm: both operands carry the `Int` tag, so both payloads are
+/// plain `i64`. Ends by jumping to `join`.
+fn int_arm(fx: &mut Fx, op: BinOp, a: &mut Side, b: &mut Side, join: Join) {
+    let (av, bv) = (a.word(fx), b.word(fx));
+    if let Some(answer) = int_total(fx, op, av, bv) {
+        join.with(fx, answer);
+        return;
+    }
+    match op.int_shape() {
+        IntShape::Compare(_) | IntShape::Spaceship | IntShape::Bits => {
+            unreachable!("`int_total` answers these")
+        }
+        IntShape::Call(f) => {
+            let args = [a.addr(fx), b.addr(fx), join.dst(fx)];
+            let status = fx.call(f, &args).expect("a fallible op returns one");
+            fx.fallible(status);
+            join.written(fx);
         }
         IntShape::Overflow(slow) => {
-            let av = fx.b.ins().load(types::I64, fl, pa, payload);
-            let bv = fx.b.ins().load(types::I64, fl, pb, payload);
             let (v, ovf) = match op {
                 BinOp::Add => fx.b.ins().sadd_overflow(av, bv),
                 BinOp::Sub => fx.b.ins().ssub_overflow(av, bv),
@@ -286,17 +388,16 @@ fn int_arm(
             };
             let slow_b = fx.b.create_block();
             let ok = fx.b.create_block();
+            fx.b.set_cold_block(slow_b);
             fx.b.ins().brif(ovf, slow_b, &[], ok, &[]);
             fx.b.switch_to_block(ok);
-            store_int(fx, v, dst);
-            fx.b.ins().jump(join, &[]);
+            join.with(fx, Operand::Int(v));
             fx.b.switch_to_block(slow_b);
-            fx.call(slow, &[pa, pb, dst]);
-            fx.b.ins().jump(join, &[]);
+            let args = [a.addr(fx), b.addr(fx), join.dst(fx)];
+            fx.call(slow, &args);
+            join.written(fx);
         }
         IntShape::Floored { modulo, slow } => {
-            let av = fx.b.ins().load(types::I64, fl, pa, payload);
-            let bv = fx.b.ins().load(types::I64, fl, pb, payload);
             // A zero divisor raises; `i64::MIN op -1` is the one pair the
             // native instruction cannot answer, and the runtime promotes it.
             let zero = fx.b.ins().icmp_imm_s(IntCC::Equal, bv, 0);
@@ -326,11 +427,13 @@ fn int_arm(
             let overflows = fx.b.ins().band(min, neg1);
             let promote = fx.b.create_block();
             let native = fx.b.create_block();
+            fx.b.set_cold_block(promote);
             fx.b.ins().brif(overflows, promote, &[], native, &[]);
 
             fx.b.switch_to_block(promote);
-            fx.call(slow, &[pa, pb, dst]);
-            fx.b.ins().jump(join, &[]);
+            let args = [a.addr(fx), b.addr(fx), join.dst(fx)];
+            fx.call(slow, &args);
+            join.written(fx);
 
             fx.b.switch_to_block(native);
             // Ruby floors toward negative infinity, where the machine
@@ -350,27 +453,8 @@ fn int_arm(
                 let lowered = fx.b.ins().iadd_imm_s(q, -1);
                 fx.b.ins().select(adjust, lowered, q)
             };
-            store_int(fx, v, dst);
-            fx.b.ins().jump(join, &[]);
+            join.with(fx, Operand::Int(v));
         }
-    }
-}
-
-/// Load one operand's payload as an `f64`: a Float reads its own bits, an
-/// Int promotes -- ruby's numeric tower, where `1 + 2.0` runs the Float
-/// operation on both sides.
-fn as_f64(
-    fx: &mut Fx,
-    p: cranelift_codegen::ir::Value,
-    is_int: bool,
-) -> cranelift_codegen::ir::Value {
-    let fl = MemFlagsData::trusted();
-    let payload = payload_off();
-    if is_int {
-        let i = fx.b.ins().load(types::I64, fl, p, payload);
-        fx.b.ins().fcvt_from_sint(types::F64, i)
-    } else {
-        fx.b.ins().load(types::F64, fl, p, payload)
     }
 }
 
@@ -379,18 +463,15 @@ fn as_f64(
 fn float_arm(
     fx: &mut Fx,
     op: BinOp,
-    av: cranelift_codegen::ir::Value,
-    bv: cranelift_codegen::ir::Value,
-    dst: cranelift_codegen::ir::Value,
-    join: cranelift_codegen::ir::Block,
+    av: Value,
+    bv: Value,
+    join: Join,
 ) {
-    let fl = MemFlagsData::trusted();
-    let payload = payload_off();
     match op.float_shape() {
         FloatShape::None => unreachable!("an armless operator never reaches here"),
         FloatShape::Compare(cc) => {
             let c = fx.b.ins().fcmp(cc, av, bv);
-            store_bool_tag(fx, c, dst);
+            join.with(fx, Operand::Bool(c));
         }
         FloatShape::Arith => {
             let v = match op {
@@ -400,23 +481,22 @@ fn float_arm(
                 BinOp::Div => fx.b.ins().fdiv(av, bv),
                 _ => unreachable!("only the total arithmetic takes this shape"),
             };
-            let tag =
-                fx.b.ins()
-                    .iconst(types::I64, i64::from(ValueTag::Float as u8));
-            fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
-            fx.b.ins().store(fl, v, dst, payload);
+            join.with(fx, Operand::Float(v));
         }
         FloatShape::Spaceship => {
+            let dst = join.dst(fx);
             fx.call("zeo_rt_float_cmp", &[av, bv, dst]);
+            join.written(fx);
         }
         FloatShape::Fallible(f) => {
+            let dst = join.dst(fx);
             let status = fx
                 .call(f, &[av, bv, dst])
                 .expect("a fallible op returns one");
             fx.fallible(status);
+            join.written(fx);
         }
     }
-    fx.b.ins().jump(join, &[]);
 }
 
 /// The general three-arm shape over boxed operands. In `branch` mode the
@@ -432,19 +512,9 @@ fn boxed_binop(
     b_op: Operand,
     branch: bool,
 ) -> CResult<Operand> {
-    let fl = MemFlagsData::trusted();
-    // Owned operands hand ownership to the pool; every arm below only
-    // borrows the bytes.
-    let pa = ownership::borrow_ptr(fx, &a);
-    if a.owned() {
-        pool_operand(fx, &a, pa);
-    }
-    let pb = ownership::borrow_ptr(fx, &b_op);
-    if b_op.owned() {
-        pool_operand(fx, &b_op, pb);
-    }
-    let ss = fx.temp_slot();
-    let dst = fx.slot_addr(ss, 0);
+    // Every arm below only borrows the operands.
+    let mut a = Side::new(fx, a);
+    let mut b = Side::new(fx, b_op);
 
     // Static tag knowledge trims arms at COMPILE time: a literal operand
     // (`x + 1`, `i < 1000000`, `x == nil`) has a Known tag, so its tag
@@ -457,8 +527,8 @@ fn boxed_binop(
         TagInfo::Known(v) => Some(v),
         _ => None,
     };
-    let ka = known(a.tag());
-    let kb = known(b_op.tag());
+    let ka = known(a.op.tag());
+    let kb = known(b.op.tag());
     // BOTH sides Known and not both Int (literal-vs-literal mixed pairs,
     // rare): pretend both unknown so every arm keeps a runtime condition
     // and the block graph stays total. Both-Int returns above.
@@ -478,24 +548,13 @@ fn boxed_binop(
 
     // BOTH statically Int: the int arm IS the operation.
     if sa_int == Some(true) && sb_int == Some(true) {
-        if branch {
-            let IntShape::Compare(cc) = op.int_shape() else {
-                unreachable!("branch mode admits only comparisons");
-            };
-            let av = fx.b.ins().load(types::I64, fl, pa, payload_off());
-            let bv = fx.b.ins().load(types::I64, fl, pb, payload_off());
-            let bit = fx.b.ins().icmp(cc, av, bv);
-            return Ok(Operand::Bool(bit));
+        let (av, bv) = (a.word(fx), b.word(fx));
+        if let Some(answer) = int_total(fx, op, av, bv) {
+            return Ok(answer);
         }
-        let join = fx.b.create_block();
-        int_arm(fx, op, pa, pb, dst, join);
-        fx.b.switch_to_block(join);
-        fx.owned_created += 1;
-        return Ok(Operand::Slot {
-            ss,
-            owned: true,
-            tag: TagInfo::Unknown,
-        });
+        let join = Join::new(fx);
+        int_arm(fx, op, &mut a, &mut b, join);
+        return Ok(join.answer(fx));
     }
 
     // The int arm is DEAD when a side is statically non-Int; its block
@@ -505,13 +564,17 @@ fn boxed_binop(
     let b_int = int_live.then(|| fx.b.create_block());
     let not_int = fx.b.create_block();
     let b_dyn = fx.b.create_block();
-    let join = fx.b.create_block();
-    if branch {
-        fx.b.append_block_param(join, types::I8);
-    }
+    // In branch mode the arms meet on the condition bit alone.
+    let meet = if branch {
+        let bit = fx.b.create_block();
+        fx.b.append_block_param(bit, types::I8);
+        Meet::Bit(bit)
+    } else {
+        Meet::Value(Join::new(fx))
+    };
 
     // The tag bytes, loaded only for the sides not statically known.
-    let ta = (ka.is_none()).then(|| fx.b.ins().load(types::I8, fl, pa, TAG_OFFSET as i32));
+    let ta = ka.is_none().then(|| a.tag(fx));
     // `x == nil` / `x != nil` against a LITERAL nil, with NilClass's own
     // rows untouched: a receiver whose tag IS Nil answers the constant --
     // that answer is NilClass#=='s, which pristineness pins. Every other
@@ -520,7 +583,7 @@ fn boxed_binop(
     // operator's CallSite: a nil-terminated walk (`while n != nil`) was
     // NilClass|Node polymorphic, which a fill-once site can never serve.
     if matches!(op, BinOp::Eq | BinOp::Ne)
-        && matches!(b_op.tag(), TagInfo::Known(t) if t == ValueTag::Nil as u8)
+        && matches!(b.op.tag(), TagInfo::Known(t) if t == ValueTag::Nil as u8)
         && nil_eq_pristine(fx)
         && let Some(ta) = ta
     {
@@ -534,15 +597,10 @@ fn boxed_binop(
         let c =
             fx.b.ins()
                 .iconst(types::I8, i64::from(matches!(op, BinOp::Eq)));
-        if branch {
-            fx.b.ins().jump(join, &[c.into()]);
-        } else {
-            store_bool_tag(fx, c, dst);
-            fx.b.ins().jump(join, &[]);
-        }
+        meet.bool(fx, c);
         fx.b.switch_to_block(rest);
     }
-    let tb = (kb.is_none()).then(|| fx.b.ins().load(types::I8, fl, pb, TAG_OFFSET as i32));
+    let tb = kb.is_none().then(|| b.tag(fx));
     let int_tag = i64::from(ValueTag::Int as u8);
     // Per side: None = statically false (the compare is never emitted),
     // Some = the runtime bit. A statically-TRUE side contributes no test.
@@ -583,16 +641,16 @@ fn boxed_binop(
 
     if let Some(b_int) = b_int {
         fx.b.switch_to_block(b_int);
-        if branch {
-            let IntShape::Compare(cc) = op.int_shape() else {
-                unreachable!("branch mode admits only comparisons");
-            };
-            let av = fx.b.ins().load(types::I64, fl, pa, payload_off());
-            let bv = fx.b.ins().load(types::I64, fl, pb, payload_off());
-            let bit = fx.b.ins().icmp(cc, av, bv);
-            fx.b.ins().jump(join, &[bit.into()]);
-        } else {
-            int_arm(fx, op, pa, pb, dst, join);
+        match meet {
+            Meet::Bit(_) => {
+                let IntShape::Compare(cc) = op.int_shape() else {
+                    unreachable!("branch mode admits only comparisons");
+                };
+                let (av, bv) = (a.word(fx), b.word(fx));
+                let bit = fx.b.ins().icmp(cc, av, bv);
+                meet.bool(fx, bit);
+            }
+            Meet::Value(join) => int_arm(fx, op, &mut a, &mut b, join),
         }
     }
 
@@ -647,7 +705,7 @@ fn boxed_binop(
             if side_dead(a_is_int, ka) || side_dead(b_is_int, kb) {
                 continue;
             }
-            let mut cond: Option<cranelift_codegen::ir::Value> = None;
+            let mut cond: Option<Value> = None;
             for (is_int, k, ib, fb) in [(a_is_int, ka, a_i_bit, a_f), (b_is_int, kb, b_i_bit, b_f)]
             {
                 if k.is_some() {
@@ -669,8 +727,7 @@ fn boxed_binop(
             fx.b.ins().brif(cond, arm, &[], next, &[]);
             fx.b.switch_to_block(arm);
             if exact_pair && a_is_int != b_is_int {
-                let p_int = if a_is_int { pa } else { pb };
-                let i = fx.b.ins().load(types::I64, fl, p_int, payload_off());
+                let i = if a_is_int { a.word(fx) } else { b.word(fx) };
                 // `|i| <= 2**53`, as one unsigned compare on the biased value.
                 let biased = fx.b.ins().iadd_imm_s(i, 1 << 53);
                 let exact =
@@ -680,16 +737,17 @@ fn boxed_binop(
                 fx.b.ins().brif(exact, ok, &[], next, &[]);
                 fx.b.switch_to_block(ok);
             }
-            let av = as_f64(fx, pa, a_is_int);
-            let bv = as_f64(fx, pb, b_is_int);
-            if branch {
-                let FloatShape::Compare(fcc) = op.float_shape() else {
-                    unreachable!("branch mode admits only comparisons");
-                };
-                let bit = fx.b.ins().fcmp(fcc, av, bv);
-                fx.b.ins().jump(join, &[bit.into()]);
-            } else {
-                float_arm(fx, op, av, bv, dst, join);
+            let av = a.f64(fx, a_is_int);
+            let bv = b.f64(fx, b_is_int);
+            match meet {
+                Meet::Bit(_) => {
+                    let FloatShape::Compare(fcc) = op.float_shape() else {
+                        unreachable!("branch mode admits only comparisons");
+                    };
+                    let bit = fx.b.ins().fcmp(fcc, av, bv);
+                    meet.bool(fx, bit);
+                }
+                Meet::Value(join) => float_arm(fx, op, av, bv, join),
             }
             fx.b.switch_to_block(next);
         }
@@ -712,39 +770,58 @@ fn boxed_binop(
         let bx = fx.box_v();
         let one = fx.b.ins().iconst(fx.em.ptr, 1);
         let null = fx.b.ins().iconst(fx.em.ptr, 0);
+        let (pa, pb) = (a.addr(fx), b.addr(fx));
+        let dst = match meet {
+            Meet::Value(join) => join.dst(fx),
+            Meet::Bit(_) => {
+                let ss = fx.temp_slot();
+                fx.slot_addr(ss, 0)
+            }
+        };
         let status = fx.call_status(
             "zeo_rt_send_value_cached",
             &[cache, bx, pa, sym, pb, one, null, dst],
         );
         fx.fallible(status);
-        if branch {
+        match meet {
             // The boxed result only feeds the branch: pool it and reduce
             // to its truthiness, `ownership::truthy`'s exact order. The
             // send created an owned value in `dst`; the pool consumes it,
             // so the ledger records both.
-            fx.owned_created += 1;
-            ownership::pool_owned(fx, dst, TagInfo::Unknown);
-            let bit = fx.call_status("zeo_rt_truthy", &[dst]);
-            fx.b.ins().jump(join, &[bit.into()]);
-        } else {
-            fx.b.ins().jump(join, &[]);
+            Meet::Bit(_) => {
+                fx.owned_created += 1;
+                ownership::pool_owned(fx, dst, TagInfo::Unknown);
+                let bit = fx.call_status("zeo_rt_truthy", &[dst]);
+                meet.bool(fx, bit);
+            }
+            Meet::Value(join) => join.written(fx),
         }
     }
 
-    fx.b.switch_to_block(join);
-    if branch {
-        let bit = fx.b.block_params(join)[0];
-        return Ok(Operand::Bool(bit));
+    match meet {
+        Meet::Bit(block) => {
+            fx.b.switch_to_block(block);
+            Ok(Operand::Bool(fx.b.block_params(block)[0]))
+        }
+        Meet::Value(join) => Ok(join.answer(fx)),
     }
-    fx.owned_created += 1;
-    Ok(Operand::Slot {
-        ss,
-        owned: true,
-        tag: TagInfo::Unknown,
-    })
 }
 
-/// Hand an owned operand's value to the pool, keeping `addr` borrowable.
-fn pool_operand(fx: &mut Fx, op: &Operand, addr: cranelift_codegen::ir::Value) {
-    ownership::pool_owned(fx, addr, op.tag());
+/// Where the arms of [`boxed_binop`] meet.
+#[derive(Clone, Copy)]
+enum Meet {
+    Bit(Block),
+    Value(Join),
+}
+
+impl Meet {
+    /// Go there with the answer `bit`.
+    fn bool(self, fx: &mut Fx, bit: Value) {
+        match self {
+            Meet::Bit(block) => {
+                fx.b.ins().jump(block, &[bit.into()]);
+            }
+            Meet::Value(join) => join.with(fx, Operand::Bool(bit)),
+        }
+    }
 }

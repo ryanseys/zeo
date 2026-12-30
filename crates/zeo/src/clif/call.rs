@@ -12,28 +12,24 @@ use crate::hir::{ArrayElem, NodeId};
 use cranelift_codegen::ir::{InstBuilder, StackSlotData, StackSlotKind, types};
 use cranelift_module::Module;
 
-/// Evaluate plain positional args to borrowable pointers (owned temps hand
-/// their value to the pool -- alive until frame pop / loop latch).
-fn arg_ptrs(
+/// Evaluate plain positional args to operands the callee may borrow (owned
+/// temps hand their value to the pool -- alive until frame pop / loop latch).
+fn arg_ops(
     fx: &mut Fx,
     site: NodeId,
     args: &[ArrayElem],
     kwargs: &[crate::hir::KwArg],
-) -> CResult<Vec<cranelift_codegen::ir::Value>> {
-    let mut ptrs = Vec::with_capacity(args.len());
+) -> CResult<Vec<Operand>> {
+    let mut ops = Vec::with_capacity(args.len());
     for (i, arg) in args.iter().enumerate() {
         let ArrayElem::Single(id) = arg else {
             return fx.unsupported(site, "a splat argument");
         };
         let later = super::expr::later_nodes(&args[i + 1..], kwargs, None);
         let op = super::expr::lower_arg(fx, *id, &later)?;
-        let p = ownership::borrow_ptr(fx, &op);
-        if op.owned() {
-            ownership::pool_owned(fx, p, op.tag());
-        }
-        ptrs.push(p);
+        ops.push(ownership::park(fx, op));
     }
-    Ok(ptrs)
+    Ok(ops)
 }
 
 /// The call site's keyword keys as literal names, in written order.
@@ -117,7 +113,7 @@ pub(crate) fn direct_call_kw(
     block: Option<NodeId>,
 ) -> CResult<Operand> {
     let decl_has_blk = fx.em.methods[name].has_blk;
-    let ptrs = arg_ptrs(fx, site, args, kw.map_or(&[], |(rows, _)| rows))?;
+    let ops = arg_ops(fx, site, args, kw.map_or(&[], |(rows, _)| rows))?;
     // Keyword VALUES evaluate in written order (they are ordinary
     // argument expressions), and land in the callee's DECLARED order --
     // so they are lowered first and permuted after.
@@ -160,9 +156,22 @@ pub(crate) fn direct_call_kw(
     let fref = fx.em.module.declare_func_in_func(func_id, fx.b.func);
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
-    let mut call_args = Vec::with_capacity(ptrs.len() + kw_ptrs.len() + 3);
+    let answer = Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Unknown,
+    };
+    let lane = super::int_lane::try_call(fx, func_id, self_ptr, &ops, out);
+    if let Some(l) = &lane
+        && !l.falls_through
+    {
+        return Ok(super::int_lane::joined(fx, l.join, ss));
+    }
+    let mut call_args = Vec::with_capacity(ops.len() + kw_ptrs.len() + 3);
     call_args.push(self_ptr);
-    call_args.extend(ptrs);
+    for op in &ops {
+        call_args.push(ownership::borrow_ptr(fx, op));
+    }
     call_args.extend(kw_ptrs);
     if let Some(b) = blk_ptr {
         call_args.push(b);
@@ -179,12 +188,13 @@ pub(crate) fn direct_call_kw(
     } else {
         fx.fallible(status);
     }
+    if let Some(l) = lane {
+        let (tag, payload) = ownership::load_pair(fx, out);
+        fx.b.ins().jump(l.join, &[tag.into(), payload.into()]);
+        return Ok(super::int_lane::joined(fx, l.join, ss));
+    }
     fx.owned_created += 1;
-    Ok(Operand::Slot {
-        ss,
-        owned: true,
-        tag: TagInfo::Unknown,
-    })
+    Ok(answer)
 }
 
 /// A receiverless dynamic send on the current `self` -- the implicit-call
