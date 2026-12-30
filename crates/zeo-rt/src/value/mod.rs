@@ -28,7 +28,7 @@ pub(crate) mod value_ivars;
 use crate::builtins::{arg_error, type_error};
 use crate::collections::{RArray, RHash, RStr};
 use crate::dispatch::{
-    ARRAY_CLASS, CLASS_CLASS, ClassId, FALSE_CLASS, FIBER_CLASS, FLOAT_CLASS, HASH_CLASS,
+    ARRAY_CLASS, CLASS_CLASS, ClassId, FALSE_CLASS, FLOAT_CLASS, HASH_CLASS,
     INTEGER_CLASS, MATCH_DATA_CLASS, MODULE_CLASS, MUTEX_CLASS, NIL_CLASS, QUEUE_CLASS,
     RACTOR_CLASS, RANGE_CLASS, REGEXP_CLASS, SIZED_QUEUE_CLASS, STRING_CLASS, SYMBOL_CLASS,
     TRUE_CLASS,
@@ -828,7 +828,7 @@ impl RubyValue {
             RubyValue::Proc(p) => p.class_id(),
             RubyValue::Regexp(_) => REGEXP_CLASS,
             RubyValue::MatchData(_) => MATCH_DATA_CLASS,
-            RubyValue::Fiber(_) => FIBER_CLASS,
+            RubyValue::Fiber(f) => f.class_id(),
             RubyValue::Enumerator(e) => crate::builtins::enumerator::enumerator_class_id(e),
             RubyValue::Yielder(_) => crate::dispatch::YIELDER_CLASS,
             RubyValue::Thread(t) => crate::thread::thread_class_id(t),

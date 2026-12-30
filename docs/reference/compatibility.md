@@ -661,17 +661,14 @@ exception reachable from its own VM error slot; a reference count does not.
 
 ### `Fiber`
 
-The fiber surface is faithful (`test/compiler/builtins/gc_fiber_binding_rows.rb`), with two
-bounds:
+The fiber surface is faithful, `#transfer` between any two fibers included
+(`test/core/thread/fibers_transfer_between_each_other.rb`,
+`what_ends_a_fiber.rb`, `a_fiber_and_what_it_carries.rb`), with one bound:
 
 - **There is no fiber scheduler.** `.scheduler`/`.current_scheduler` answer
   nil, `.set_scheduler(nil)` succeeds and any other argument raises
   `NotImplementedError`, and `.schedule` raises the same `RuntimeError: No
   scheduler is available!` CRuby raises without one.
-- **`#backtrace`/`#backtrace_locations` answer `[]` for a fiber other than the
-  current one.** A suspended fiber keeps its frames in a saved execution
-  context (`crate::ec`) that the backtrace walk cannot enter. A terminated
-  fiber answers `[]` in CRuby too.
 
 ### `IO#timeout`
 

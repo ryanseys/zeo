@@ -31,7 +31,7 @@ pub use super::wait::WaitList;
 use super::wait::{Parked, WaitKind, Waiter, park};
 use crate::{RubyValue, Signal, Symbol};
 use parking_lot::Mutex as PlMutex;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -502,13 +502,13 @@ fn thread_is_asleep(t: &RThread) -> bool {
 /// map IS the thread's [`ThreadData::locals`] field.
 pub type FiberLocals = Arc<PlMutex<HashMap<Symbol, RubyValue>>>;
 
-std::thread_local!(static FIBER_LOCALS: PlMutex<Option<FiberLocals>> = const { PlMutex::new(None) });
+std::thread_local!(static FIBER_LOCALS: RefCell<Option<FiberLocals>> = const { RefCell::new(None) });
 
 /// Install the entering fiber's `Thread#[]` map, returning the suspended
 /// one -- an [`crate::ec::swap`] member. `None` restores "not yet bound":
 /// the next access re-seeds from the current thread's root map.
-pub fn swap_fiber_locals(new: Option<FiberLocals>) -> Option<FiberLocals> {
-    FIBER_LOCALS.with(|s| std::mem::replace(&mut *s.lock(), new))
+pub fn swap_fiber_locals(other: &mut Option<FiberLocals>) {
+    FIBER_LOCALS.with_borrow_mut(|s| std::mem::swap(s, other));
 }
 
 fn is_current_thread(t: &RThread) -> bool {
@@ -525,7 +525,7 @@ fn locals_of(t: &RThread) -> FiberLocals {
     if !is_current_thread(t) {
         return t.locals.clone();
     }
-    FIBER_LOCALS.with(|s| s.lock().get_or_insert_with(|| t.locals.clone()).clone())
+    FIBER_LOCALS.with(|s| s.borrow_mut().get_or_insert_with(|| t.locals.clone()).clone())
 }
 
 /// `Thread.current` -- the running thread's object, or the main thread's when
@@ -586,6 +586,7 @@ pub fn thread_start(data: &RThread, block: RubyValue, args: Vec<RubyValue>) -> b
     // threads-within-a-ractor model), so `Ractor.current` and the port
     // creator guards keep answering inside the child.
     let parent_ractor = crate::ractor::current_ractor();
+    let storage = crate::fiber::inherited_storage();
     // CRuby's `Thread.new` returns with the thread already RUNNING (the
     // creator waits for the new thread to start), which is what makes
     // `Thread.new { .. }; Thread.pass` a reliable handoff rather than a
@@ -608,6 +609,7 @@ pub fn thread_start(data: &RThread, block: RubyValue, args: Vec<RubyValue>) -> b
         let _held = gvl.hold();
         let _ = started_tx.send(());
         crate::ractor::install_current_ractor(parent_ractor);
+        crate::fiber::adopt_storage(storage);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // The frame stack needs no management here: this closure runs on
             // a brand-new OS thread whose `frames` TLS starts empty.
@@ -617,7 +619,6 @@ pub fn thread_start(data: &RThread, block: RubyValue, args: Vec<RubyValue>) -> b
             // its thread-locals are alive (see
             // `fiber::terminate_thread_fibers`).
             crate::fiber::terminate_thread_fibers();
-            crate::builtins::enumerator::terminate_thread_enum_fibers();
             conclude(&me, result)
         }));
         finish(
@@ -642,6 +643,16 @@ pub fn thread_start(data: &RThread, block: RubyValue, args: Vec<RubyValue>) -> b
     true
 }
 
+/// A `break` or `return` that reached the end of a thread's or a fiber's body
+/// had nowhere left to go: the block's home is not on this stack.
+pub(crate) fn stray_jump(sig: Signal) -> Signal {
+    match sig {
+        Signal::Break(_) => crate::builtins::local_jump_error!("break from proc-closure"),
+        Signal::Return(_) => crate::builtins::local_jump_error!("unexpected return"),
+        other => other,
+    }
+}
+
 /// What a finished body leaves behind: its value, nil for a kill, or the
 /// exception it died of -- reported, and passed on to the main thread where
 /// ruby does that.
@@ -649,20 +660,10 @@ fn conclude(t: &RThread, result: Result<RubyValue, Signal>) -> Result<RubyValue,
     let exc = match result {
         Ok(v) => return Ok(v),
         Err(sig) if is_kill(&sig) => return Ok(RubyValue::Nil),
-        Err(Signal::Raise(exc)) => exc,
-        // Control flow that had nowhere left to go when the block's home is
-        // not on this stack.
-        Err(Signal::Break(_)) => {
-            match crate::builtins::local_jump_error!("break from proc-closure") {
-                Signal::Raise(exc) => exc,
-                other => return Err(other),
-            }
-        }
-        Err(Signal::Return(_)) => match crate::builtins::local_jump_error!("unexpected return") {
+        Err(sig) => match stray_jump(sig) {
             Signal::Raise(exc) => exc,
             other => return Err(other),
         },
-        Err(other) => return Err(other),
     };
     let exits = crate::builtins::kernel::system_exit_status(&exc).is_some();
     if !exits && t.report_on_exception.load(Ordering::Relaxed) {
@@ -783,7 +784,7 @@ fn post(t: &RThread, p: Pending) {
 
 /// The unwinding a kill is: a throw to a tag no program can name. See the
 /// module docs.
-fn kill_signal() -> Signal {
+pub(crate) fn kill_signal() -> Signal {
     Signal::Throw(Box::new(crate::signal::Thrown {
         tag: kill_tag(),
         value: RubyValue::Nil,

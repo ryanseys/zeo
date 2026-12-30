@@ -212,7 +212,6 @@ where
         // later, and on Linux on a DIFFERENT thread, where a cross-thread
         // resume of these fibers was already a FiberError.
         crate::fiber::terminate_thread_fibers();
-        crate::builtins::enumerator::terminate_thread_enum_fibers();
         result
     };
     run_program(program)

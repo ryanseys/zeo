@@ -1081,7 +1081,7 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
             zeo_abi::abi::CLASS_VALUE_SUBCLASS
         } else if compiler.is_date_subclass(cid)
             || compiler.is_proc_subclass(cid)
-            || compiler.is_thread_subclass(cid)
+            || compiler.is_execution_subclass(cid)
         {
             zeo_abi::abi::CLASS_RECV_HONOURING
         } else if compiler.is_weakmap_subclass(cid) {

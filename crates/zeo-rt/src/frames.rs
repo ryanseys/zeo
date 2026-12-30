@@ -380,21 +380,21 @@ fn with_frames<R>(f: impl FnOnce(&[Frame]) -> R) -> R {
     })
 }
 
-/// Install `new` as this context's frame stack, returning the previous one
-/// -- the fiber ec-swap's slice of this cell (see `crate::ec`).
+/// Exchange `suspended` with this context's frame stack -- the fiber
+/// ec-swap's slice of this cell (see `crate::ec`). The buffer is reused.
 ///
 /// Copies, rather than handing a buffer over whole as a `Vec`-backed stack
 /// could. A fiber switch is a coroutine stack switch either side of this
 /// call, so a memcpy of the live frames does not register; an ordinary
 /// method call, which is what the split above is protecting, never gets
 /// here at all.
-pub fn swap_stack(new: Vec<Frame>) -> Vec<Frame> {
-    let previous = with_frames(|f| f.to_vec());
+pub fn swap_stack(suspended: &mut Vec<Frame>) {
+    let incoming = suspended.len();
+    with_frames(|f| suspended.extend_from_slice(f));
     STACK.with(|s| s.top.set(s.base.get()));
-    for fr in new {
-        push_frame(fr);
+    if incoming > 0 {
+        suspended.drain(..incoming).for_each(push_frame);
     }
-    previous
 }
 
 /// The RAII half: construction pushes, `Drop` pops -- bind it to a `let`
@@ -866,13 +866,18 @@ pub fn caller_lines(start: usize) -> Vec<String> {
 /// frames as `(file, line, method)` rather than pre-formatted strings, so each
 /// becomes a `Thread::Backtrace::Location` with real `#path`/`#lineno`/`#label`.
 pub fn caller_frames(start: usize) -> Vec<(&'static str, u32, &'static str)> {
-    with_frames(|f| {
-        f.iter()
-            .rev()
-            .skip(start)
-            .map(|fr| (display_file(fr.file), fr.line, fr.method()))
-            .collect()
-    })
+    with_frames(|f| rows_of(f, start))
+}
+
+/// [`caller_frames`] over a stack that is not the running one: a suspended
+/// fiber's.
+pub fn rows_of(frames: &[Frame], start: usize) -> Vec<(&'static str, u32, &'static str)> {
+    frames
+        .iter()
+        .rev()
+        .skip(start)
+        .map(|fr| (display_file(fr.file), fr.line, fr.method()))
+        .collect()
 }
 
 #[cfg(test)]
