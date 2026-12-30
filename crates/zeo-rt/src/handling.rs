@@ -117,6 +117,6 @@ pub(crate) fn propagating_leave_raw(pushed: bool) {
 /// the previous one -- `fiber::fiber_resume`'s entry/exit swap (see module
 /// docs). Not a general-purpose API: only the fiber boundary may call it,
 /// and always in save/restore pairs on the resumer's own stack.
-pub fn swap_handling(new: Vec<RubyValue>) -> Vec<RubyValue> {
-    HANDLING.with(|h| h.replace(new))
+pub fn swap_handling(other: &mut Vec<RubyValue>) {
+    HANDLING.with_borrow_mut(|h| std::mem::swap(h, other));
 }

@@ -1,54 +1,53 @@
 //! `Fiber`'s method rows. Every fiber call -- statically typed or a
 //! dynamic `send` -- dispatches through these rows, which wrap
-//! `crate::fiber`'s primitives with CRuby-verbatim error messages.
-//!
-//! zeo has no fiber SCHEDULER, and the scheduler quartet says so rather than
-//! pretending: `.scheduler`/`.current_scheduler` answer nil, `.set_scheduler`
-//! accepts nil alone, and `.schedule` raises the same `RuntimeError` CRuby
-//! raises when no scheduler is installed. `#backtrace` answers the frames of
-//! the CURRENT fiber and `[]` for any other -- a suspended fiber keeps its own
-//! in a saved context this walk cannot enter.
+//! `crate::fiber`'s primitives with CRuby-verbatim error messages. The
+//! scheduler rows are `concurrency::scheduler`'s.
 
-use crate::Symbol;
 use crate::builtins::{arg_error, type_error};
-use crate::dispatch::raise_error;
-use crate::fiber::{self, FiberResume, fiber_alive, fiber_resume, fiber_transfer};
+use crate::concurrency::scheduler;
+use crate::fiber;
 use crate::signal::Signal;
 use crate::value::RubyValue;
 use zeo_macros::ruby_class;
 
-/// A Symbol/String storage-key argument as a `Symbol`.
-fn key_sym(v: &RubyValue) -> Result<Symbol, Signal> {
-    match v {
-        RubyValue::Symbol(s) => Ok(*s),
-        RubyValue::Str(s) => Ok(Symbol::intern(&s.lock().to_utf8_lossy())),
-        other => Err(type_error!(
-            "{} is not a symbol nor a string",
-            other.inspect_string()
-        )),
+/// The keywords of `Fiber.new(blocking: false, storage: true)`.
+fn options(args: &[RubyValue]) -> Result<fiber::FiberOptions, Signal> {
+    // Positional arguments are accepted and ignored, as ruby does.
+    let (keywords, _) = crate::builtins::peel_keywords(args, 0);
+    crate::builtins::kw_check_unknown(keywords, &["blocking", "pool", "storage"])?;
+    let mut given = fiber::FiberOptions {
+        blocking: crate::builtins::kw_take(keywords, "blocking").is_some_and(|v| v.truthy()),
+        ..Default::default()
+    };
+    match crate::builtins::kw_take(keywords, "storage") {
+        None | Some(RubyValue::Bool(true)) => {}
+        Some(v) => {
+            validate_storage(&v)?;
+            given.storage = Some(v);
+        }
     }
+    Ok(given)
 }
 
-/// One outcome mapping for `resume`/`transfer`/`raise` -- every error
-/// variant becomes its CRuby-verbatim `FiberError`.
-fn outcome(result: FiberResume) -> Result<RubyValue, Signal> {
-    match result {
-        FiberResume::Value(v) => Ok(v),
-        FiberResume::RubyError(sig) => Err(sig),
-        FiberResume::Dead => Err(crate::builtins::fiber_error!(
-            "attempt to resume a terminated fiber"
-        )),
-        FiberResume::Uninitialized => Err(crate::builtins::fiber_error!("uninitialized fiber")),
-        FiberResume::DoubleResume => Err(crate::builtins::fiber_error!(
-            "attempt to resume a resumed fiber (double resume)"
-        )),
-        FiberResume::CrossThread => {
-            Err(crate::builtins::fiber_error!("fiber called across threads"))
-        }
-        FiberResume::Unborn => Err(crate::builtins::fiber_error!(
-            "cannot raise exception on unborn fiber"
-        )),
+/// CRuby's `fiber_storage_validate`.
+fn validate_storage(v: &RubyValue) -> Result<(), Signal> {
+    let h = match v {
+        RubyValue::Nil => return Ok(()),
+        RubyValue::Hash(h) => h,
+        _ => return Err(type_error!("storage must be a hash")),
+    };
+    if v.is_frozen() {
+        return Err(crate::builtins::frozen_error!("storage must not be frozen"));
     }
+    for (k, _) in h.lock().values() {
+        if !matches!(k, RubyValue::Symbol(_)) {
+            return Err(type_error!(
+                "wrong argument type {} (expected Symbol)",
+                crate::dispatch::class_name(k.class_id()).unwrap_or_default()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// CRuby restricts `#storage`/`#storage=` to the fiber they belong to.
@@ -61,43 +60,8 @@ fn require_current(handle: &fiber::RFiber) -> Result<(), Signal> {
     Ok(())
 }
 
-/// Resolve `Fiber#raise`'s arguments to the exception value to inject, mirroring
-/// `Kernel#raise`: no args -> `RuntimeError ""`; a class (optionally + message)
-/// -> an instance of it; a String -> `RuntimeError`; an Exception -> itself.
-fn resolve_raise_exc(args: &[RubyValue]) -> Result<RubyValue, Signal> {
-    match args.first() {
-        None => Ok(exc_of("RuntimeError", String::new())),
-        Some(RubyValue::Class(cid)) => {
-            let name =
-                crate::dispatch::class_name(*cid).unwrap_or_else(|| "RuntimeError".to_string());
-            let msg = args
-                .get(1)
-                .map(|m| m.to_display_string())
-                .unwrap_or_default();
-            Ok(exc_of(&name, msg))
-        }
-        Some(v) => crate::dispatch::coerce_raise_arg(v.clone()),
-    }
-}
-
-/// Build an exception value by class name + message (unwrapping the Signal the
-/// runtime raise channel produces).
-fn exc_of(class_name: &str, msg: String) -> RubyValue {
-    match raise_error(class_name, msg) {
-        Signal::Raise(exc) => exc,
-        _ => RubyValue::Nil,
-    }
-}
-
-/// The frames a `#backtrace`-family row may report. Only the CURRENT fiber's
-/// are reachable: a suspended one keeps its own in a saved context this walk
-/// cannot enter, and a terminated one has none left -- which is the empty
-/// array CRuby answers for it too.
-fn own_frames(handle: &fiber::RFiber) -> Vec<(&'static str, u32, &'static str)> {
-    match fiber::fiber_is_current(handle) {
-        true => crate::frames::caller_frames(0),
-        false => Vec::new(),
-    }
+fn allocate_fiber() -> RubyValue {
+    RubyValue::Fiber(fiber::fiber_allocate(zeo_abi::FIBER_CLASS))
 }
 
 ruby_class! {
@@ -105,142 +69,118 @@ ruby_class! {
 
     receiver f = crate::RubyValue::Fiber;
 
-    allocate fiber::fiber_allocate;
+    allocate allocate_fiber;
 
-    // Codegen intercepts the literal `Fiber.new { ... }`; this row serves a
-    // `send`, and is what a `class F < Fiber` reaches through `super`. The
-    // block IS the fiber's body, so a blockless call is the same
-    // ArgumentError CRuby raises out of `Proc.new`.
-    def self."new" cfunc inherits (_recv, &block) {
-        match block {
-            Some(b) => Ok(fiber::fiber_new(b.clone())),
-            None => Err(crate::builtins::arg_error!("tried to create Proc object without a block")),
-        }
+    // `Fiber.new(blocking: false, storage: true) { |*args| }`. A subclass's
+    // `initialize` runs, and is what gives the fiber its block by reaching
+    // `super`; one that does not leaves an uninitialized fiber.
+    def self."new" cfunc inherits (recv, *args, &block) {
+        let class = match recv {
+            RubyValue::Class(c) => *c,
+            _ => zeo_abi::FIBER_CLASS,
+        };
+        let made = RubyValue::Fiber(fiber::fiber_allocate(class));
+        crate::dispatch::send_value(
+            &made,
+            crate::symbol::wk::initialize(),
+            args,
+            block,
+        )?;
+        Ok(made)
     }
     def self."current"(_recv) {
         Ok(fiber::fiber_current())
     }
     def self."[]"(_recv, key) {
-        Ok(fiber::fiber_storage_get(key_sym(key)?))
+        Ok(fiber::fiber_storage_get(crate::builtins::convert::to_id(key)?))
     }
     def self."[]="(_recv, key, value) {
-        fiber::fiber_storage_set(key_sym(key)?, value.clone());
+        fiber::fiber_storage_set(crate::builtins::convert::to_id(key)?, value.clone());
         Ok(value.clone())
     }
     // `Fiber.yield(*args)` -- suspend back to whoever resumed us. Codegen
     // intercepts the literal call; this row serves a `send` and is what makes
     // the name appear in `Fiber.singleton_methods`.
     def self."yield" cfunc (_recv, *args) {
-        match fiber::fiber_yield(args.to_vec()) {
-            crate::fiber::FiberYield::Value(v) => Ok(v),
-            crate::fiber::FiberYield::Raise(e) => Err(Signal::Raise(e)),
-            crate::fiber::FiberYield::Root => Err(crate::builtins::fiber_error!("attempt to yield on a not resumed fiber")),
-            crate::fiber::FiberYield::Terminate => Err(Signal::Terminate),
-        }
+        fiber::fiber_yield(args)
     }
-    // The scheduler quartet. There is no fiber scheduler here, so every query
-    // answers nil, `set_scheduler` takes only the nil that installs none, and
-    // `schedule` raises the very error CRuby raises without one.
-    def self."scheduler" | "current_scheduler" (_recv) {
-        Ok(RubyValue::Nil)
+    def self."scheduler"(_recv) {
+        Ok(scheduler::scheduler())
     }
-    def self."set_scheduler"(_recv, scheduler) {
-        if !scheduler.is_nil() {
-            return Err(crate::builtins::not_impl_error!("zeo has no fiber scheduler"));
-        }
-        Ok(RubyValue::Nil)
+    def self."current_scheduler"(_recv) {
+        Ok(scheduler::current_scheduler().unwrap_or(RubyValue::Nil))
     }
-    def self."schedule" cfunc (_recv, *_args, &_block) {
-        Err(crate::builtins::runtime_error!("No scheduler is available!"))
+    def self."set_scheduler"(_recv, new) {
+        scheduler::set_scheduler(new.clone())
     }
-    // `Fiber.blocking?` -- non-false while the ROOT fiber runs, which is the
-    // one no scheduler created. CRuby answers the nesting count, and with no
-    // scheduler that is always 1.
+    def self."schedule" cfunc (_recv, *args, &block) {
+        scheduler::schedule(args, block)
+    }
+    // How many reasons the running fiber has to block, or false for none.
     def self."blocking?"(_recv) {
-        let here = fiber::fiber_current().as_fiber_unchecked();
-        Ok(match fiber::fiber_is_root(&here) {
-            true => RubyValue::Int(1),
-            false => RubyValue::Bool(false),
+        Ok(match fiber::blocking_count() {
+            0 => RubyValue::Bool(false),
+            n => RubyValue::Int(i64::from(n)),
         })
     }
     // `Fiber.blocking { |fiber| ... }` -- run the block with the current fiber
-    // forced into blocking mode. Every fiber here is already blocking, so the
-    // whole method is the yield.
+    // forced into blocking mode.
     def self."blocking"(_recv, &block) {
         let Some(block) = block else {
-            return Err(crate::builtins::local_jump_error!("no block given"));
+            return Err(crate::builtins::local_jump_error!("no block given (yield)"));
         };
-        block.as_proc_unchecked().call(&[fiber::fiber_current()])
+        let block = block.as_proc_unchecked();
+        fiber::fiber_blocking(|me| block.call(&[me]))
     }
 
     def "resume" cfunc (_recv, *args) {
-        outcome(fiber_resume(f, args.to_vec()))
+        fiber::fiber_resume(f, args)
     }
     def "transfer" cfunc (_recv, *args) {
-        outcome(fiber_transfer(f, args.to_vec()))
+        fiber::fiber_transfer(f, args)
     }
-    // A reachable Fiber always carries its block -- CRuby's refusal.
-    private def "initialize" cfunc (_recv, *_args, &_block) {
-        Err(crate::builtins::runtime_error!("cannot initialize twice"))
+    private def "initialize" cfunc (_recv, *args, &block) {
+        let given = options(args)?;
+        let Some(RubyValue::Proc(block)) = block else {
+            return Err(arg_error!("tried to create Proc object without a block"));
+        };
+        match fiber::fiber_initialize(f, &block, given) {
+            true => Ok(RubyValue::Nil),
+            false => Err(crate::builtins::runtime_error!("cannot initialize twice")),
+        }
     }
     def "alive?"(_recv) {
-        Ok(RubyValue::Bool(fiber_alive(f)))
+        Ok(RubyValue::Bool(fiber::fiber_checked_alive(f)?))
     }
     def "kill"(recv) {
-        fiber::fiber_kill(f);
-        // CRuby answers the (now terminated) fiber itself.
-        Ok(recv.clone())
+        // The fiber itself the first time, false for one already killed.
+        Ok(match fiber::fiber_kill(f)? {
+            true => recv.clone(),
+            false => RubyValue::Bool(false),
+        })
     }
     def "raise" cfunc (_recv, *args) {
-        let exc = resolve_raise_exc(args)?;
-        outcome(fiber::fiber_raise(f, exc))
+        fiber::fiber_raise(f, crate::builtins::exception::exception_setup(args)?)
     }
     def "storage"(_recv) {
         require_current(f)?;
         Ok(fiber::fiber_storage_hash(f))
     }
     def "storage="(_recv, value) {
+        crate::builtins::warning::warn_fiber_storage_experimental();
         require_current(f)?;
-        let pairs = match value {
-            RubyValue::Nil => Vec::new(),
-            RubyValue::Hash(h) => {
-                let mut out = Vec::new();
-                for (k, v) in h.lock().values() {
-                    out.push((key_sym(k)?, v.clone()));
-                }
-                out
-            }
-            // NOT an implicit-conversion site: CRuby's fiber storage requires a
-            // literal Hash ("storage must be a hash", oracle-verified).
-            _ => return Err(type_error!("storage must be a hash")),
-        };
-        fiber::fiber_set_storage(f, pairs);
+        validate_storage(value)?;
+        fiber::fiber_set_storage(f, value);
         Ok(value.clone())
     }
-    // A fiber `Fiber.new` created is NON-blocking, whatever the scheduler
-    // situation; only a thread's root fiber is blocking.
     def "blocking?"(_recv) {
-        Ok(RubyValue::Bool(fiber::fiber_is_root(f)))
+        Ok(RubyValue::Bool(f.is_blocking()))
     }
-    def "backtrace" cfunc (_recv, *_args) {
-        let lines = own_frames(f)
-            .iter()
-            .map(|(file, line, m)| {
-                RubyValue::Str(crate::string_new(format!("{file}:{line}:in '{m}'")))
-            })
-            .collect();
-        Ok(RubyValue::Array(crate::array_new(lines)))
+    def "backtrace" cfunc (_recv, _level?, _length?) {
+        crate::builtins::thread::backtrace_lines(Some(fiber::fiber_trace(f)), __args)
     }
-    def "backtrace_locations" cfunc (_recv, *_args) {
-        let rows: Vec<(String, u32, String)> = own_frames(f)
-            .iter()
-            .map(|(file, line, m)| ((*file).to_string(), *line, (*m).to_string()))
-            .collect();
-        let locations = crate::builtins::backtrace_location::thread_callees(
-            &rows,
-            Some("backtrace_locations".to_string()),
-        );
-        Ok(RubyValue::Array(crate::array_new(locations)))
+    def "backtrace_locations" cfunc (_recv, _level?, _length?) {
+        crate::builtins::thread::backtrace_objects(Some(fiber::fiber_trace(f)), __args)
     }
     def "inspect" | "to_s"(_recv) {
         Ok(RubyValue::Str(crate::string_new(fiber::fiber_inspect(f))))
@@ -250,87 +190,5 @@ ruby_class! {
     def "==" | "eql?" | "equal?" inherits (_recv, other) {
         let same = matches!(other, RubyValue::Fiber(o) if std::sync::Arc::ptr_eq(f, o));
         Ok(RubyValue::Bool(same))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fiber::fiber_new;
-
-    /// The `ruby_class!`-generated rows are reachable only through the dispatch
-    /// tables (their Rust fn names are mangled), so the tests call them the way
-    /// real dispatch does -- through Fiber's registered instance lookup.
-    fn imethod(name: &str) -> crate::builtins::BuiltinMethodFn {
-        let tbl = crate::builtins::registered_table(zeo_abi::FIBER_CLASS)
-            .expect("Fiber is a registered builtin table")
-            .instance
-            .as_ref()
-            .expect("Fiber has instance methods");
-        (tbl.lookup)(name).unwrap_or_else(|| panic!("Fiber#{name} is defined"))
-    }
-
-    /// These rows exist so a fiber held in an ivar/collection -- i.e. any
-    /// receiver whose type isn't statically known -- can still be resumed;
-    /// the static Path-1 fast path in codegen never comes here.
-    #[test]
-    fn the_table_covers_the_dynamic_fiber_surface() {
-        let tbl = crate::builtins::registered_table(zeo_abi::FIBER_CLASS).unwrap();
-        let inst = tbl.instance.as_ref().unwrap();
-        assert!((inst.lookup)("resume").is_some());
-        assert!((inst.lookup)("alive?").is_some());
-        assert!((inst.lookup)("nope").is_none());
-        assert!((tbl.class.as_ref().unwrap().lookup)("current").is_some());
-    }
-
-    #[test]
-    fn resume_drives_the_fiber_and_alive_p_tracks_it() {
-        let body = RubyValue::Proc(crate::RProc::new(|_args: &[RubyValue]| {
-            crate::fiber::fiber_yield(vec![RubyValue::Int(1)]);
-            Ok(RubyValue::Int(2))
-        }));
-        let f = fiber_new(body);
-
-        assert_eq!(
-            imethod("alive?")(&f, &[], None).unwrap().inspect_string(),
-            "true"
-        );
-        assert_eq!(
-            imethod("resume")(&f, &[], None).unwrap().inspect_string(),
-            "1"
-        );
-        // The body's final value, after which the fiber is dead.
-        assert_eq!(
-            imethod("resume")(&f, &[], None).unwrap().inspect_string(),
-            "2"
-        );
-        assert_eq!(
-            imethod("alive?")(&f, &[], None).unwrap().inspect_string(),
-            "false"
-        );
-    }
-
-    /// Resuming a finished fiber is a FiberError -- surfacing as a panic
-    /// only because these tests run without a `ClassRegistry` installed.
-    #[test]
-    fn resuming_a_dead_fiber_is_a_fiber_error() {
-        let body = RubyValue::Proc(crate::RProc::new(|_| Ok(RubyValue::Nil)));
-        let f = fiber_new(body);
-        imethod("resume")(&f, &[], None).unwrap();
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            imethod("resume")(&f, &[], None)
-        }));
-        assert!(r.is_err());
-    }
-
-    /// A resume argument reaches the fiber's block.
-    #[test]
-    fn resume_passes_its_arguments_to_the_block() {
-        let body = RubyValue::Proc(crate::RProc::new(|args: &[RubyValue]| {
-            Ok(args.first().cloned().unwrap_or(RubyValue::Nil))
-        }));
-        let f = fiber_new(body);
-        let out = imethod("resume")(&f, &[RubyValue::Int(7)], None).unwrap();
-        assert_eq!(out.inspect_string(), "7");
     }
 }

@@ -206,13 +206,20 @@ where
         crate::builtins::signal::install();
         let _held = crate::gvl::process_gvl().hold();
         let result = body();
+        // The fibers a scheduler still has run to their end before anything
+        // else the program's end does. An error of its is reported and goes
+        // no further, whatever `body` ended with.
+        if let Err(Signal::Raise(exc)) =
+            crate::concurrency::scheduler::set_scheduler(RubyValue::Nil)
+        {
+            crate::builtins::exception::report_exception(&exc, None);
+        }
         // Tear down this thread's suspended fibers HERE, while every
         // thread-local is alive -- the Terminate protocol, not a stack
         // unwind (see `fiber::terminate_thread_fibers`). `at_exit` runs
         // later, and on Linux on a DIFFERENT thread, where a cross-thread
         // resume of these fibers was already a FiberError.
         crate::fiber::terminate_thread_fibers();
-        crate::builtins::enumerator::terminate_thread_enum_fibers();
         result
     };
     run_program(program)

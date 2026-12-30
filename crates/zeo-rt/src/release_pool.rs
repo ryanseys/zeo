@@ -178,30 +178,31 @@ pub(crate) fn reset(mark: usize) {
     let _ = STACK.try_with(|s| drain_to(s, mark));
 }
 
-/// Install `new` as this context's pool, returning the previous one -- the
-/// fiber ec-swap's slice of this cell (see `crate::ec`).
-pub fn swap_pool(new: Vec<RubyValue>) -> Vec<RubyValue> {
-    STACK
-        .try_with(|s| {
-            let live = len_of(s);
-            let base = s.pool_base.get();
-            let mut previous = Vec::with_capacity(live);
-            // SAFETY: the live range MOVES out bitwise; `pool_top` rewinds
-            // to base so nothing double-drops. Guarded: an unused pool has
-            // a null base and nothing live.
-            if live > 0 {
-                unsafe {
-                    ptr::copy_nonoverlapping(base, previous.as_mut_ptr(), live);
-                    previous.set_len(live);
-                }
+/// Exchange `suspended` with this context's pool -- the fiber ec-swap's
+/// slice of this cell (see `crate::ec`). The buffer is reused.
+pub fn swap_pool(suspended: &mut Vec<RubyValue>) {
+    let _ = STACK.try_with(|s| {
+        let live = len_of(s);
+        let base = s.pool_base.get();
+        let incoming = suspended.len();
+        if live == 0 && incoming == 0 {
+            return;
+        }
+        // SAFETY: the live range MOVES out bitwise, into room reserved for
+        // it; `pool_top` rewinds to base so nothing double-drops. Guarded: an
+        // unused pool has a null base and nothing live.
+        if live > 0 {
+            suspended.reserve(live);
+            unsafe {
+                ptr::copy_nonoverlapping(base, suspended.as_mut_ptr().add(incoming), live);
+                suspended.set_len(incoming + live);
             }
-            if !base.is_null() {
-                s.pool_top.set(base);
-            }
-            for v in new {
-                push(v);
-            }
-            previous
-        })
-        .unwrap_or_default()
+        }
+        if !base.is_null() {
+            s.pool_top.set(base);
+        }
+        if incoming > 0 {
+            suspended.drain(..incoming).for_each(push);
+        }
+    });
 }

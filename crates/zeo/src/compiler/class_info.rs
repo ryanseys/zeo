@@ -607,8 +607,8 @@ impl Compiler {
             && !self.is_date_subclass(cid)
             // A Proc subclass's instances are still `RubyValue::Proc`.
             && !self.is_proc_subclass(cid)
-            // And a Thread subclass's `RubyValue::Thread`.
-            && !self.is_thread_subclass(cid)
+            // And a Thread or Fiber subclass's, the thread or fiber.
+            && !self.is_execution_subclass(cid)
     }
 
     /// Walks the recorded `parent` (superclass) links from `cid` toward the
@@ -707,17 +707,17 @@ impl Compiler {
         self.superclass_chain(cid).any(|a| a == PROC_CLASS)
     }
 
-    /// Whether `cid` is a user `class T < Thread`. Its class rides in the
-    /// `ThreadData`, for the same reason a Proc subclass's does: what
+    /// Whether `cid` is a user `class T < Thread` or `class F < Fiber`. The
+    /// class rides in the thread or the fiber, for the same reason a Proc subclass's does: what
     /// `Thread.current` answers inside one has to BE the object `T.new`
     /// answered, and a wrapper around the thread would be another.
-    pub fn is_thread_subclass(&self, cid: ClassId) -> bool {
+    pub fn is_execution_subclass(&self, cid: ClassId) -> bool {
         let ci = self.class(cid);
         if ci.is_module || ci.is_builtin || ci.is_bootstrap {
             return false;
         }
         self.superclass_chain(cid)
-            .any(|a| a == zeo_abi::THREAD_CLASS)
+            .any(|a| matches!(a, zeo_abi::THREAD_CLASS | zeo_abi::FIBER_CLASS))
     }
 
     /// Whether the program defines ANY `class P < Proc`. A `RubyValue::Proc`
@@ -812,7 +812,7 @@ impl Compiler {
             || self.is_weakmap_subclass(cid)
             || self.is_date_subclass(cid)
             || self.is_proc_subclass(cid)
-            || self.is_thread_subclass(cid)
+            || self.is_execution_subclass(cid)
     }
 
     /// Whether `cid` is a user subclass of an INSTANCE-LESS builtin -- an

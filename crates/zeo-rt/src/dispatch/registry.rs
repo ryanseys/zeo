@@ -973,9 +973,9 @@ impl ClassRegistry {
     }
 
     /// Files an object-channel row on the VALUE channel too when `id` is a
-    /// subclass of `Proc` or `Thread`.
+    /// subclass of `Proc`, `Thread` or `Fiber`.
     ///
-    /// Their instances are the native `RubyValue::Proc`/`Thread`, which
+    /// Their instances are the native value itself, which
     /// dispatch looks up as bare values, so a method on the object channel
     /// alone would be listed by `instance_methods` and never answer. The row
     /// is not noted in `own_value_names`: `methods` already says who owns it.
@@ -985,7 +985,7 @@ impl ClassRegistry {
             && entry
                 .ancestors
                 .iter()
-                .any(|a| matches!(*a, zeo_abi::PROC_CLASS | zeo_abi::THREAD_CLASS))
+                .any(|a| zeo_abi::is_bare_value_root(*a))
         {
             entry.value_methods.insert((0, name), ValueImpl::C(f));
         }

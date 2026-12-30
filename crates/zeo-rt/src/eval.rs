@@ -117,13 +117,13 @@ thread_local! {
 
 /// See [`crate::ec`] -- the stack is per-fiber, like every other
 /// frame-shaped piece of ambient state.
-pub(crate) fn swap_eval_homes(next: Vec<EvalHome>) -> Vec<EvalHome> {
-    EVAL_HOMES.with(|h| std::mem::replace(&mut *h.borrow_mut(), next))
+pub(crate) fn swap_eval_homes(other: &mut Vec<EvalHome>) {
+    EVAL_HOMES.with_borrow_mut(|h| std::mem::swap(h, other));
 }
 
 /// See [`crate::ec`] -- per-fiber, like `swap_eval_homes`.
-pub(crate) fn swap_cref_stack(next: Vec<Vec<zeo_abi::ClassId>>) -> Vec<Vec<zeo_abi::ClassId>> {
-    CREF_STACK.with(|h| std::mem::replace(&mut *h.borrow_mut(), next))
+pub(crate) fn swap_cref_stack(other: &mut Vec<Vec<zeo_abi::ClassId>>) {
+    CREF_STACK.with_borrow_mut(|h| std::mem::swap(h, other));
 }
 
 pub fn cref_push(chain: Vec<zeo_abi::ClassId>) {
