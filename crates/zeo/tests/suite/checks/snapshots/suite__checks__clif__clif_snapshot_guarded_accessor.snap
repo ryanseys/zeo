@@ -1869,33 +1869,33 @@ block44:
     brif v175, block43, block45
 
 block45:
-    v176 = symbol_value.i64 gv7
-    v177 = load.i64 notrap aligned v176+48
-    v178 = iconst.i64 0x0020_0000
-    v179 = band v177, v178  ; v178 = 0x0020_0000
-    brif v179, block43, block46
-
-block46:
-    v180 = load.i64 notrap aligned v167+16
-    v181 = load.i64 notrap aligned v8+72
-    v182 = icmp eq v180, v181
-    brif v182, block48, block49
-
-block48:
-    v183 = load.i64 notrap aligned v167+8
-    v185 = load.i32 notrap aligned v183+16
-    jump block50(v185)
-
-block49 cold:
-    v186 = call fn18(v167)
-    jump block50(v186)
-
-block50(v184: i32):
-    v187 = iconst.i32 405
-    v188 = icmp eq v184, v187  ; v187 = 405
-    brif v188, block47, block43
+    v176 = load.i64 notrap aligned v167+16
+    v177 = load.i64 notrap aligned v8+72
+    v178 = icmp eq v176, v177
+    brif v178, block47, block48
 
 block47:
+    v179 = load.i64 notrap aligned v167+8
+    v181 = load.i32 notrap aligned v179+16
+    jump block49(v181)
+
+block48 cold:
+    v182 = call fn18(v167)
+    jump block49(v182)
+
+block49(v180: i32):
+    v183 = iconst.i32 405
+    v184 = icmp eq v180, v183  ; v183 = 405
+    brif v184, block50, block43
+
+block50:
+    v185 = symbol_value.i64 gv7
+    v186 = load.i64 notrap aligned v185+48
+    v187 = iconst.i64 0x0020_0000
+    v188 = band v186, v187  ; v187 = 0x0020_0000
+    brif v188, block43, block46
+
+block46:
     v189 = call fn19(v167, v168)
     brif v189, block1, block52
 
@@ -2005,33 +2005,33 @@ block64:
     brif v242, block63, block65
 
 block65:
-    v243 = symbol_value.i64 gv7
-    v244 = load.i64 notrap aligned v243+48
-    v245 = iconst.i64 0x0020_0000
-    v246 = band v244, v245  ; v245 = 0x0020_0000
-    brif v246, block63, block66
-
-block66:
-    v247 = load.i64 notrap aligned v234+16
-    v248 = load.i64 notrap aligned v8+72
-    v249 = icmp eq v247, v248
-    brif v249, block68, block69
-
-block68:
-    v250 = load.i64 notrap aligned v234+8
-    v252 = load.i32 notrap aligned v250+16
-    jump block70(v252)
-
-block69 cold:
-    v253 = call fn18(v234)
-    jump block70(v253)
-
-block70(v251: i32):
-    v254 = iconst.i32 405
-    v255 = icmp eq v251, v254  ; v254 = 405
-    brif v255, block67, block63
+    v243 = load.i64 notrap aligned v234+16
+    v244 = load.i64 notrap aligned v8+72
+    v245 = icmp eq v243, v244
+    brif v245, block67, block68
 
 block67:
+    v246 = load.i64 notrap aligned v234+8
+    v248 = load.i32 notrap aligned v246+16
+    jump block69(v248)
+
+block68 cold:
+    v249 = call fn18(v234)
+    jump block69(v249)
+
+block69(v247: i32):
+    v250 = iconst.i32 405
+    v251 = icmp eq v247, v250  ; v250 = 405
+    brif v251, block70, block63
+
+block70:
+    v252 = symbol_value.i64 gv7
+    v253 = load.i64 notrap aligned v252+48
+    v254 = iconst.i64 0x0020_0000
+    v255 = band v253, v254  ; v254 = 0x0020_0000
+    brif v255, block63, block66
+
+block66:
     v256 = call fn21(v234, v235)
     brif v256, block1, block72
 
