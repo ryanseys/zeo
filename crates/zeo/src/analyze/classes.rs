@@ -47,6 +47,7 @@ pub(super) fn resolve_or_create_container(
         false => lexical_parent,
     };
     ci.box_id = box_id;
+    ci.forward_shell = true;
     Some(cid)
 }
 
@@ -637,6 +638,7 @@ fn check_reopen_compatibility(
         ci.qualified_def = false;
         ci.cref_parent = target.lexical_parent;
     }
+    compiler.claim_forward_shell(cid);
     Ok(cid)
 }
 

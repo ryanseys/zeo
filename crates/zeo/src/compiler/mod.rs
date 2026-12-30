@@ -383,6 +383,10 @@ pub struct Compiler {
     /// but not PROMISED -- see `register_method`'s `runtime_conditional`
     /// marking, which reads this.
     pub unit_walk: bool,
+    /// The forward shells the unit being walked has defined so far -- see
+    /// [`Compiler::claim_forward_shell`]. They sit below the range of classes
+    /// the unit itself added, so its index has to be written to them by name.
+    pub(crate) claimed_shells: Vec<ClassId>,
     /// Scopes registered DURING the unit walk -- consulted by
     /// `analyze::add_own_method_at`'s last-def-wins replacement: a unit's
     /// `def` never displaces an EAGER def of the same name. The unit walk
@@ -698,6 +702,7 @@ impl Compiler {
                 is_builtin: false,
                 builtin_overlay: None,
                 feature_gate: None,
+                forward_shell: false,
                 runtime_conditional: false,
                 unit: None,
                 imported_pkg: None,
@@ -729,6 +734,7 @@ impl Compiler {
             pkg_unresolved_refinements: Vec::new(),
             runtime_mixin_super_names: FSet::default(),
             unit_walk: false,
+            claimed_shells: Vec::new(),
             unit_scopes: FSet::default(),
             unit_stream: None,
             scope_stream: FMap::default(),

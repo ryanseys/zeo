@@ -21,7 +21,7 @@ pub(crate) fn const_read(fx: &mut Fx, id: NodeId, name: &str) -> CResult<Operand
         .hir
         .has_flag(id, crate::hir::NodeFlag::RUNTIME_CONST);
     if !asks_run_time && let Some(cid) = super::boxes::resolve_class_here(fx, name) {
-        return class_value_of(fx, id, name, cid);
+        return class_value_of(fx, name, cid);
     }
     // A PATH whose leaf is not a class -- `M::ALIAS` where the constant only
     // HOLDS one -- is the scope operator's question, not the bare-name cref
@@ -265,20 +265,20 @@ pub(super) fn scoped_const_read(
         // leaf up. Only `class_value_of` touched, so `Holder::Composed`
         // alone ran the unit and `Holder::Composed::MARK` raised
         // `uninitialized constant` for a constant the unit assigns.
-        autoload_touch(fx, scope_cid);
+        class_read_for_effect(fx, scope, scope_cid)?;
         emit_private_constant_guard(fx, scope_cid, name);
     }
     // `Scope::NAME` naming a nested class/module is a Class immediate.
     let path = format!("{scope}::{name}");
     if let Some(cid) = super::boxes::resolve_class_here(fx, &path) {
-        return class_value_of(fx, id, &path, cid);
+        return class_value_of(fx, &path, cid);
     }
     // A top-level anchor `::Name` lowers with scope "Object", where the
     // name may be an ordinary top-level class.
     if scope == "Object"
         && let Some(cid) = fx.an.compiler.resolve_class(name, &[], 0)
     {
-        return class_value_of(fx, id, name, cid);
+        return class_value_of(fx, name, cid);
     }
     let Some(scope_cid) = super::boxes::resolve_class_here(fx, scope) else {
         return runtime_scope_const_read(fx, id, scope, name);
@@ -463,10 +463,42 @@ pub(super) fn autoload_touch(fx: &mut Fx, cid: crate::compiler::ClassId) {
     }
 }
 
+/// Reads the class at `path` for what the read DOES, and drops the value:
+/// runs an `autoload` it owes, hands a class whose file has not run yet to
+/// its scope's `const_missing`, and raises the `NameError` when neither
+/// brings it into being.
+///
+/// For the reads a compile-time answer would otherwise swallow. `A::B::C`
+/// reads `A::B` before it asks it for `C`, and `B` can be registered from
+/// startup while the file that defines it is still unrun. coderay's
+/// `Encoders::Terminal::TOKEN_COLORS` is the case: `Terminal` comes from
+/// `Encoders.const_missing`, which requires the file.
+///
+/// Outermost scope first, which is ruby's order and what names the segment
+/// that is really missing.
+pub(super) fn class_read_for_effect(
+    fx: &mut Fx,
+    path: &str,
+    cid: crate::compiler::ClassId,
+) -> CResult<()> {
+    if let (Some(scope), _) = crate::hir::split_const_path(path)
+        && !scope.is_empty()
+        && let Some(scope_cid) = super::boxes::resolve_class_here(fx, scope)
+    {
+        class_read_for_effect(fx, scope, scope_cid)?;
+    }
+    if !fx.an.compiler.constant_is_positional(cid) {
+        autoload_touch(fx, cid);
+        return Ok(());
+    }
+    let read = class_value_of(fx, path, cid)?;
+    ownership::discard(fx, read);
+    Ok(())
+}
+
 /// The Class-immediate materialization for an already-resolved id.
 fn class_value_of(
     fx: &mut Fx,
-    _id: NodeId,
     name: &str,
     cid: crate::compiler::ClassId,
 ) -> CResult<Operand> {

@@ -1048,7 +1048,7 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                 // `autoload` would never run: `Foo.new` READS `Foo`, and a
                 // read is what runs the target. The touch `class_value_of`
                 // would have emitted goes here instead.
-                super::consts::autoload_touch(fx, cid);
+                super::consts::class_read_for_effect(fx, &class_name, cid)?;
                 let elems: Vec<ArrayElem> = args.iter().map(|&a| ArrayElem::Single(a)).collect();
                 let blk = match block {
                     Some(b) => super::blocks::BlockChannel::Literal(b),
