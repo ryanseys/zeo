@@ -386,14 +386,7 @@ pub(super) fn define_method_body(
 
     // Recursion guard BEFORE the frame exists: a failure returns without
     // pops.
-    let status = fx.call_status("zeo_rt_stack_check", &[]);
-    let early = fx.b.create_block();
-    let cont = fx.b.create_block();
-    fx.b.ins().brif(status, early, &[], cont, &[]);
-    fx.b.switch_to_block(early);
-    let one = fx.b.ins().iconst(types::I32, 1);
-    fx.b.ins().return_(&[one]);
-    fx.b.switch_to_block(cont);
+    super::frames::emit_stack_check(&mut fx);
     if needs_return_catch {
         fx.call("zeo_rt_home_push", &[]);
     }
@@ -467,9 +460,17 @@ pub(super) fn define_method_body(
             fx.call("zeo_rt_svar_scope_push", &[]);
             fx.check_ints();
         } else {
-            super::frames::emit_frame_enter(&mut fx, &args);
+            // Nothing runs between the push and the first statement unless a
+            // parameter default or a destructuring does.
+            let first_line = (deferred.is_empty() && def.hir_params.destructures.is_empty())
+                .then(|| super::stmt::claim_first_line(&mut fx, def.body, file))
+                .flatten();
+            super::frames::emit_frame_enter(&mut fx, &args, first_line);
         }
     } else {
+        // The stack check fetched the header, but a body that pushes no
+        // frame has none of its own to stamp or pop through it.
+        fx.frame_hot = None;
         if needs_svar {
             fx.call("zeo_rt_svar_scope_push", &[]);
         }
@@ -761,6 +762,7 @@ pub(super) fn define_toplevel(
         super::frames::emit_frame_enter(
             &mut fx,
             &[file_ptr, file_len, label_ptr, label_len, zero, zero],
+            None,
         );
     } else {
         fx.check_ints();

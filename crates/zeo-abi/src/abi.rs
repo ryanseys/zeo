@@ -118,13 +118,15 @@ pub const SITE_ALIGN: usize = 8;
 // offsets. Pinned by `zeo-rt`'s `frame_hot_layout` test -- including the
 // `&str` (ptr, len) fat-pointer layout the two text fields assume.
 
-/// `FrameHot` field offsets: the frame trio, then the pool trio.
+/// `FrameHot` field offsets: the frame trio, the pool trio, then the stack
+/// floor a prologue compares its stack pointer against.
 pub const FRAMEHOT_TOP: usize = 0;
 pub const FRAMEHOT_BASE: usize = 8;
 pub const FRAMEHOT_END: usize = 16;
 pub const FRAMEHOT_POOL_TOP: usize = 24;
 pub const FRAMEHOT_POOL_BASE: usize = 32;
 pub const FRAMEHOT_POOL_END: usize = 40;
+pub const FRAMEHOT_STACK_FLOOR: usize = 48;
 
 /// One `Frame`'s size and field offsets.
 pub const FRAME_SIZE: usize = 48;
@@ -140,6 +142,12 @@ pub const FRAME_POOL_MARK: usize = 40;
 pub const FRAME_CALLEE: usize = 44;
 /// `Frame.pool_mark`'s "no pool scope" sentinel.
 pub const FRAME_NO_MARK: u32 = u32::MAX;
+
+/// A release-pool watermark is the byte distance from the pool's base
+/// shifted right by this: a count of 8-byte words, not of values. The pool
+/// never divides by `VALUE_SIZE` to make one, and the `u32` a frame keeps
+/// still spans 32 GiB of pooled temporaries.
+pub const POOL_MARK_SHIFT: u32 = 3;
 
 /// The `zeo_rt_gates` bit emitted frame prologues test
 /// (`GATE_FRAMES_INDIRECT` in `zeo-rt`): set = frame push/pop/set_line

@@ -218,6 +218,10 @@ pub struct FrameHot {
     pub(crate) pool_top: Cell<*mut crate::RubyValue>,
     pub(crate) pool_base: Cell<*mut crate::RubyValue>,
     pub(crate) pool_end: Cell<*mut crate::RubyValue>,
+    /// The lowest stack address a call may start from -- see
+    /// [`crate::stack_guard`], which owns its meaning. It sits here so a
+    /// prologue reads it through the header it fetches anyway.
+    pub(crate) stack_floor: Cell<usize>,
 }
 
 impl FrameHot {
@@ -246,6 +250,7 @@ std::thread_local!(pub(crate) static STACK: FrameHot = const {
         pool_top: Cell::new(ptr::null_mut()),
         pool_base: Cell::new(ptr::null_mut()),
         pool_end: Cell::new(ptr::null_mut()),
+        stack_floor: Cell::new(crate::stack_guard::UNSET),
     }
 });
 
@@ -891,6 +896,10 @@ mod layout_tests {
         assert_eq!(
             std::mem::offset_of!(FrameHot, pool_end),
             a::FRAMEHOT_POOL_END
+        );
+        assert_eq!(
+            std::mem::offset_of!(FrameHot, stack_floor),
+            a::FRAMEHOT_STACK_FLOOR
         );
         assert_eq!(std::mem::offset_of!(Frame, file), a::FRAME_FILE_PTR);
         assert_eq!(std::mem::offset_of!(Frame, method_ptr), a::FRAME_METHOD_PTR);

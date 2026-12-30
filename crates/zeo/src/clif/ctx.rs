@@ -364,6 +364,20 @@ impl<'e, 'f> Fx<'e, 'f> {
         f
     }
 
+    /// Runtime-owned data as a global value -- [`Fx::fref`]'s rule for data:
+    /// the object links against the archive that defines it, so its address
+    /// is a direct relocation and not a load through the GOT.
+    fn runtime_data(&mut self, id: cranelift_module::DataId) -> ir::GlobalValue {
+        let gv = self.em.module.declare_data_in_func(id, self.b.func);
+        if matches!(self.em.module, super::module::ClifModule::Object(_))
+            && let ir::GlobalValueData::Symbol { colocated, .. } =
+                &mut self.b.func.global_values[gv]
+        {
+            *colocated = true;
+        }
+        gv
+    }
+
     /// Call capi `name`; the single result when it has one.
     pub fn call(&mut self, name: &'static str, args: &[ir::Value]) -> Option<ir::Value> {
         let f = self.fref(name);
@@ -541,14 +555,10 @@ impl<'e, 'f> Fx<'e, 'f> {
     /// could pair an inline push with a traced pop.
     pub fn gates_base(&mut self) -> ir::Value {
         use cranelift_codegen::ir::InstBuilder;
-        use cranelift_module::Module;
         let gv = match self.gates_gv {
             Some(gv) => gv,
             None => {
-                let gv = self
-                    .em
-                    .module
-                    .declare_data_in_func(self.em.gates_id, self.b.func);
+                let gv = self.runtime_data(self.em.gates_id);
                 self.gates_gv = Some(gv);
                 gv
             }
@@ -704,14 +714,10 @@ impl<'e, 'f> Fx<'e, 'f> {
     /// declare-once/materialize-per-site rule.
     pub fn patched_bits_base(&mut self) -> ir::Value {
         use cranelift_codegen::ir::InstBuilder;
-        use cranelift_module::Module;
         let gv = match self.patched_bits_gv {
             Some(gv) => gv,
             None => {
-                let gv = self
-                    .em
-                    .module
-                    .declare_data_in_func(self.em.patched_bits_id, self.b.func);
+                let gv = self.runtime_data(self.em.patched_bits_id);
                 self.patched_bits_gv = Some(gv);
                 gv
             }
@@ -746,10 +752,7 @@ impl<'e, 'f> Fx<'e, 'f> {
     /// races a post sees it at the next checkpoint, same as the called
     /// form did.
     pub fn check_ints(&mut self) {
-        let gv = self
-            .em
-            .module
-            .declare_data_in_func(self.em.pending_id, self.b.func);
+        let gv = self.runtime_data(self.em.pending_id);
         let base = self.b.ins().symbol_value(self.em.ptr, gv);
         let pending = self
             .b

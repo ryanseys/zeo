@@ -1797,6 +1797,34 @@ pub(crate) fn stamp_call_line(fx: &mut Fx, site: NodeId) {
     super::frames::emit_set_line(fx, v);
 }
 
+/// The line `body`'s first statement would stamp, claimed for the frame push
+/// that runs right before it: the statement's own [`stamp_line`] then finds
+/// the line already current. `None` where that stamp does more than write a
+/// line (coverage), writes none (an endless `def`), or belongs to another
+/// file or frame.
+pub(super) fn claim_first_line(fx: &mut Fx, body: &[NodeId], file: &str) -> Option<u32> {
+    let &first = body.first()?;
+    if fx.em.cov_active
+        || fx.skip_line_stamps
+        || matches!(fx.an.compiler.hir[first], HirNode::FileEnd(_))
+        || fx
+            .an
+            .compiler
+            .hir
+            .singleton_frame_stmts
+            .contains_key(&first)
+    {
+        return None;
+    }
+    let (at, line) = fx.location(first)?;
+    if at != file {
+        return None;
+    }
+    fx.prev_line = Some(line);
+    fx.prev_file = Some(file.to_string());
+    Some(line)
+}
+
 /// Stamp a `set_line` only when the statement's line differs from the
 /// previous stamp.
 pub(super) fn stamp_line(fx: &mut Fx, stmt: NodeId) {

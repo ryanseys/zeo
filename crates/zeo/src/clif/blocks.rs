@@ -762,6 +762,7 @@ fn define_block_fn(
         super::frames::emit_frame_enter(
             &mut bfx,
             &[file_ptr, file_len, label_ptr, label_len, line_v, line_v],
+            None,
         );
     } else {
         bfx.check_ints();
