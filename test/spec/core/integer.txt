@@ -1,93 +1,11 @@
 # The examples of ruby/spec's core/integer that zeo does not pass.
 # `cargo xtask spec --write core/integer` writes this file.
-bit_and_spec.rb
-  Integer#& fixnum coerces the rhs and calls #coerce
-bit_or_spec.rb
-  Integer#| fixnum coerces the rhs and calls #coerce
-bit_xor_spec.rb
-  Integer#^ fixnum coerces the rhs and calls #coerce
 chr_spec.rb
-  Integer#chr with an encoding argument raises a RangeError is self is less than 0
   Integer#chr with an encoding argument returns a String encoding self interpreted as a codepoint in the CESU-8 encoding
-  Integer#chr without argument raises a RangeError is self is less than 0
-  Integer#chr without argument when Encoding.default_internal is nil raises a RangeError is self is greater than 255
   Integer#chr without argument when Encoding.default_internal is not nil and self is greater than 255 returns a String encoding self interpreted as a codepoint in the default internal encoding
   Integer#chr without argument when Encoding.default_internal is not nil and self is greater than 255 returns a String with the default internal encoding
-comparison_spec.rb
-  Integer#<=> bignum with an Object calls #coerce on other
-  Integer#<=> bignum with an Object lets the exception go through if #coerce raises an exception
-  Integer#<=> bignum with an Object raises an exception if #coerce raises a non-StandardError exception
-  Integer#<=> bignum with an Object returns -1 if the coerced value is larger
-  Integer#<=> bignum with an Object returns 0 if the coerced value is equal
-  Integer#<=> bignum with an Object returns 1 if the coerced value is smaller
-  Integer#<=> bignum with an Object returns nil if #coerce does not return an Array
-div_spec.rb
-  Integer#div bignum calls #coerce and #div if argument responds to #coerce
-  Integer#div bignum looses precision if passed Float argument
-  Integer#div bignum means (x / y).floor
-  Integer#div bignum raises ZeroDivisionError if the argument is 0 and is a Float
-  Integer#div bignum returns a result of integer division of self by a float argument
-  Integer#div fixnum calls #coerce and #div if argument responds to #coerce
-  Integer#div fixnum raises a ZeroDivisionError when the given argument is 0 and a Float
-divide_spec.rb
-  Integer#/ coerces the RHS and calls #coerce
-  Integer#/ coerces the RHS and calls #coerce even if it's private
-  Integer#/ does not rescue exception raised in other#coerce
-downto_spec.rb
-  Integer#downto [stop] when self and stop are Integers when no block is given returned Enumerator size raises an ArgumentError for invalid endpoints
-element_reference_spec.rb
-  Integer#[] fixnum when range passed ignores upper boundary smaller than lower boundary
-  Integer#[] fixnum when range passed when passed (..i) returns 0 if all i bits equal 0
-exponent_spec.rb
-  ! does not finish
-fdiv_spec.rb
-  Integer#fdiv follows the coercion protocol
-  Integer#fdiv performs floating-point division between self bignum and a bignum
-  Integer#fdiv rounds to the correct float for bignum denominators
-  Integer#fdiv rounds to the correct value for bignums
-gt_spec.rb
-  Integer#> bignum dispatches the correct operator after coercion
-  Integer#> does not rescue exception raised in other#coerce
-gte_spec.rb
-  Integer#>= bignum dispatches the correct operator after coercion
-  Integer#>= does not rescue exception raised in other#coerce
-left_shift_spec.rb
-  Integer#<< (with n << m) when m is a bignum or larger than int returns 0 when m > 0 bignum and n == 0
-  Integer#<< (with n << m) when m is a bignum or larger than int returns 0 when m > 0 long and n == 0
-lt_spec.rb
-  Integer#< bignum dispatches the correct operator after coercion
-  Integer#< does not rescue exception raised in other#coerce
-lte_spec.rb
-  Integer#<= bignum dispatches the correct operator after coercion
-  Integer#<= does not rescue exception raised in other#coerce
-minus_spec.rb
-  Integer#- coerces the RHS and calls #coerce
-  Integer#- coerces the RHS and calls #coerce even if it's private
-  Integer#- does not rescue exception raised in other#coerce
-multiply_spec.rb
-  Integer#* does not rescue exception raised in other#coerce
-plus_spec.rb
-  Integer#+ coerces the RHS and calls #coerce
-  Integer#+ coerces the RHS and calls #coerce even if it's private
-  Integer#+ does not rescue exception raised in other#coerce
-pow_spec.rb
-  ! does not finish
-remainder_spec.rb
-  Integer#remainder bignum returns the remainder of dividing self by other
-right_shift_spec.rb
-  Integer#>> (with n >> m) when m is a bignum or larger than int returns 0 when m < 0 bignum and n == 0
-  Integer#>> (with n >> m) when m is a bignum or larger than int returns 0 when m < 0 long and n == 0
-round_spec.rb
-  Integer#round calls #to_int on the argument to convert it to an Integer
-  Integer#round raises a RangeError when passed Float::INFINITY
-  Integer#round raises a RangeError when passed a beyond signed int
-  Integer#round raises a RangeError when passed a big negative value
-to_r_spec.rb
-  Integer#to_r raises an ArgumentError if given any arguments
 to_s_spec.rb
   Integer#to_s bignum returns a String in US-ASCII encoding when Encoding.default_internal is nil
   Integer#to_s bignum returns a String in US-ASCII encoding when Encoding.default_internal is not nil
   Integer#to_s fixnum returns a String in US-ASCII encoding when Encoding.default_internal is nil
   Integer#to_s fixnum returns a String in US-ASCII encoding when Encoding.default_internal is not nil
-upto_spec.rb
-  Integer#upto [stop] when self and stop are Integers when no block is given returned Enumerator size raises an ArgumentError for non-numeric endpoints
