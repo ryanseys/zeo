@@ -168,29 +168,27 @@ pub fn kernel_print(args: &[RubyValue]) -> Result<RubyValue, Signal> {
     Ok(RubyValue::Nil)
 }
 
-/// `Kernel#format`/`sprintf`.
+/// `Kernel#format`/`sprintf`. The template converts through `to_str`.
 pub fn kernel_format(args: &[RubyValue]) -> Result<RubyValue, Signal> {
-    let Some((first, rest)) = args.split_first() else {
-        return Err(type_error!("no format string given"));
+    let Some((template, args)) = args.split_first() else {
+        return Err(arg_error!("too few arguments"));
     };
-    // The FORMAT STRING runs the `to_str` protocol, as `rb_f_sprintf`'s
-    // `StringValue` does. Only a value with no `to_str` is the TypeError.
-    let template = match first {
-        RubyValue::Str(s) => s.clone(),
-        other => crate::builtins::convert::to_rstr(other)?,
-    };
-    crate::builtins::format::sprintf_encoded(&template, rest)
+    let template = crate::builtins::convert::to_rstr(template)?;
+    crate::builtins::format::sprintf(&template, args, None).map(RubyValue::Str)
 }
 
-/// `Kernel#printf`.
+/// `Kernel#printf`: to `$stdout`, or to a first argument that is not a String.
 pub fn kernel_printf(args: &[RubyValue]) -> Result<RubyValue, Signal> {
-    if args.is_empty() {
-        return Ok(RubyValue::Nil);
+    match args {
+        [] => Ok(RubyValue::Nil),
+        [RubyValue::Str(_), ..] => printf_to(&crate::builtins::io::current_stdout(), args),
+        [out, args @ ..] => printf_to(out, args),
     }
-    let formatted = kernel_format(args)?;
-    crate::builtins::io::write_str(
-        &crate::builtins::io::current_stdout(),
-        &formatted.to_display_string(),
-    )?;
+}
+
+/// Formats `args` and hands the String to `out`'s own `write`.
+pub(crate) fn printf_to(out: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, Signal> {
+    let text = kernel_format(args)?;
+    crate::dispatch::send_value(out, crate::symbol::wk::write(), &[text], None)?;
     Ok(RubyValue::Nil)
 }

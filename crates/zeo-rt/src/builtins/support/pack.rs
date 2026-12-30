@@ -599,7 +599,7 @@ fn pack_directives(
 }
 
 /// `rb_obj_as_string`, keeping the bytes `to_s` answered with.
-fn to_s(v: &RubyValue) -> Result<RStr, Signal> {
+pub(super) fn to_s(v: &RubyValue) -> Result<RStr, Signal> {
     if let RubyValue::Str(s) = v {
         return Ok(s.clone());
     }
