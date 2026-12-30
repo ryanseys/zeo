@@ -2068,8 +2068,9 @@ pub fn install_boot_singleton(recv: &RubyValue, name: Symbol, body: RProc) {
         .entry(key)
         .or_default()
         .insert(name, body);
-    mark_singletons_for(recv);
-    mark_live();
+    // Deliberately no `mark_live`/`mark_singletons_for`: see BOOT_SINGLETON.
+    let seated = super::BOOT_SINGLETON.set((key, name));
+    debug_assert!(seated.is_ok(), "one boot singleton per process");
 }
 
 /// `recv.extend(Mod)` -- mix a module's instance methods into the receiver's

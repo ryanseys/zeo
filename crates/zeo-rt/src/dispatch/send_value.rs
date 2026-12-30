@@ -404,9 +404,9 @@ fn send_value_in_reason_inner(
     }
     // A singleton method installed directly on this VALUE (`def SOME_ARRAY.[]`)
     // is closer than anything its class offers, so it is probed first -- and,
-    // like every other overlay probe, only once something was defined at
-    // runtime, so the ordinary path is untouched.
-    if crate::runtime_meta::gates_live(g)
+    // like every other overlay probe, only where one can exist, so the
+    // ordinary path is untouched.
+    if crate::runtime_meta::singletons_may_answer(crate::runtime_meta::gates_live(g), recv)
         && let Some(m) = crate::runtime_meta::value_singleton_method(recv, name)
     {
         // Through the frame pusher, not `call_with_self_and_block` directly:

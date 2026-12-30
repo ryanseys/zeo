@@ -264,7 +264,9 @@ fn cached_send_core_inner(
                 }
                 RubyValue::Object(_) => {}
                 _ => {
-                    if let Some(Some(hit)) = REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
+                    if !crate::runtime_meta::is_boot_singleton(name)
+                        && let Some(Some(hit)) =
+                            REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
                     {
                         note_dispatch_gated(gates, name);
                         let _ = site.hit.set((id.0, Cached::Value(hit.f, hit.frame_label)));
@@ -905,7 +907,9 @@ pub fn send_value_dyn_cached(
                 }
                 RubyValue::Object(_) => {}
                 _ => {
-                    if let Some(Some(hit)) = REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
+                    if !crate::runtime_meta::is_boot_singleton(name)
+                        && let Some(Some(hit)) =
+                            REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
                     {
                         note_dispatch_gated(gates, name);
                         let _ = site
