@@ -50,7 +50,11 @@ pub unsafe extern "C" fn zeo_rt_class_new_instance(
     // object has to be a TypedData. The emitter's gate is a compile-time
     // decision and cannot see a run-time `Init_`, so the interception is
     // here, at the one entry every static `Foo.new` reaches.
-    if let Some(alloc) = crate::capi_hooks::c_allocate(id) {
+    let allocated = match crate::capi_hooks::c_allocate(id) {
+        Ok(allocated) => allocated,
+        Err(sig) => return status_out(|| Err(sig), out),
+    };
+    if let Some(alloc) = allocated {
         let args = if argc == 0 {
             &[]
         } else {
@@ -62,15 +66,11 @@ pub unsafe extern "C" fn zeo_rt_class_new_instance(
             super::leakcheck::consumed(unsafe { &*blk });
             Some(unsafe { std::ptr::read(blk) })
         };
-        let init = ||
+        let init = || {
             crate::dispatch::send_value(&alloc, crate::Symbol::intern("initialize"), args, block)
-                .map(|_| alloc);
+                .map(|_| alloc)
+        };
         return status_out(init, out);
-    }
-    // A `None` with a parked signal is a REFUSAL (an undef'd allocator, or a
-    // raise inside one), not an invitation to allocate the compiled shape.
-    if let Some(sig) = crate::signal::take_pending() {
-        return status_out(|| Err(sig), out);
     }
     let layout = match compiled_object::layout_of(id) {
         Some(l) => l,
@@ -113,11 +113,16 @@ pub unsafe extern "C" fn zeo_rt_class_new_instance_cached(
     out: *mut RubyValue,
 ) -> i32 {
     let id = ClassId(cid);
-    if let Some(alloc) = crate::capi_hooks::c_allocate(id) {
+    let allocated = match crate::capi_hooks::c_allocate(id) {
+        Ok(allocated) => allocated,
+        Err(sig) => return status_out(|| Err(sig), out),
+    };
+    if let Some(alloc) = allocated {
         let (args, block) = unsafe { super::dispatch::call_views(argv, argc, blk) };
-        let init = ||
+        let init = || {
             crate::dispatch::send_value(&alloc, crate::Symbol::intern("initialize"), args, block)
-                .map(|_| alloc);
+                .map(|_| alloc)
+        };
         return status_out(init, out);
     }
     let (args, block) = unsafe { super::dispatch::call_views(argv, argc, blk) };
@@ -268,14 +273,16 @@ pub unsafe extern "C" fn zeo_rt_attr_write(
     }
     let name = crate::Symbol::from_u32(sym);
     status_out(
-        || crate::dispatch::send_value_explicit_in(
-            0,
-            r,
-            name,
-            std::slice::from_ref(value),
-            None,
-            caller,
-        ),
+        || {
+            crate::dispatch::send_value_explicit_in(
+                0,
+                r,
+                name,
+                std::slice::from_ref(value),
+                None,
+                caller,
+            )
+        },
         out,
     )
 }
@@ -353,7 +360,9 @@ pub unsafe extern "C" fn zeo_rt_autoload_touch(
     name_len: usize,
 ) -> i32 {
     super::dispatch::caught(|| {
-        if !crate::builtins::rmodule::ANY_PENDING_AUTOLOAD.load(std::sync::atomic::Ordering::Relaxed) {
+        if !crate::builtins::rmodule::ANY_PENDING_AUTOLOAD
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return STATUS_OK;
         }
         let name = unsafe { super::str_slice(name, name_len) };
@@ -382,7 +391,9 @@ pub unsafe extern "C" fn zeo_rt_autoload_touch_value(
     name_len: usize,
 ) -> i32 {
     super::dispatch::caught(|| {
-        if !crate::builtins::rmodule::ANY_PENDING_AUTOLOAD.load(std::sync::atomic::Ordering::Relaxed) {
+        if !crate::builtins::rmodule::ANY_PENDING_AUTOLOAD
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return STATUS_OK;
         }
         let RubyValue::Class(owner) = (unsafe { &*scope }) else {
@@ -1056,7 +1067,13 @@ pub unsafe extern "C" fn zeo_rt_scope_const_set(
 ) -> i32 {
     let name = unsafe { super::str_slice(name, name_len) };
     status_out(
-        || crate::builtins::rmodule::scope_const_set(unsafe { &*scope }, name, unsafe { &*v }.clone()),
+        || {
+            crate::builtins::rmodule::scope_const_set(
+                unsafe { &*scope },
+                name,
+                unsafe { &*v }.clone(),
+            )
+        },
         out,
     )
 }
@@ -1223,14 +1240,16 @@ pub unsafe extern "C" fn zeo_rt_define_in_default_definee(
         _ => None,
     };
     super::dispatch::status_out(
-        || crate::dispatch::define_in_default_definee_vis(
-            unsafe { &*cref },
-            unsafe { &*slf },
-            crate::Symbol::from_u32(name),
-            body,
-            private != 0,
-            body_vis,
-        ),
+        || {
+            crate::dispatch::define_in_default_definee_vis(
+                unsafe { &*cref },
+                unsafe { &*slf },
+                crate::Symbol::from_u32(name),
+                body,
+                private != 0,
+                body_vis,
+            )
+        },
         out,
     )
 }
@@ -1310,15 +1329,17 @@ pub unsafe extern "C" fn zeo_rt_eval_class_body(
         n => unsafe { std::slice::from_raw_parts(outer_cref, n) },
     };
     super::dispatch::status_out(
-        || crate::eval::class_body(
-            unsafe { &*class_val },
-            src,
-            file,
-            line,
-            label,
-            box_id,
-            outer,
-        ),
+        || {
+            crate::eval::class_body(
+                unsafe { &*class_val },
+                src,
+                file,
+                line,
+                label,
+                box_id,
+                outer,
+            )
+        },
         out,
     )
 }
@@ -1334,7 +1355,10 @@ pub unsafe extern "C" fn zeo_rt_eval_definee(
     slf: *const RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    super::dispatch::status_out(|| crate::dispatch::eval_definee(mode, unsafe { &*slf }), out)
+    super::dispatch::status_out(
+        || crate::dispatch::eval_definee(mode, unsafe { &*slf }),
+        out,
+    )
 }
 
 /// The visibility a runtime-installed `def` carries from its class body's

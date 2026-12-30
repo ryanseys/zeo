@@ -46,10 +46,13 @@ impl LoadOpts {
         if self.allows(class) {
             return Ok(());
         }
-        Err(raise_error(
-            "Psych::DisallowedClass",
-            format!("Tried to load unspecified class: {class}"),
-        ))
+        // Its `initialize` takes the two halves of the message, as psych's own.
+        let words = ["load", class].map(|w| RubyValue::Str(string_new(w.to_string())));
+        let refusal = crate::dispatch::class_id_by_name("Psych::DisallowedClass")
+            .expect("psych.rb defines it");
+        let new = crate::Symbol::intern("new");
+        let exc = crate::dispatch::send_value(&RubyValue::Class(refusal), new, &words, None)?;
+        Err(Signal::Raise(crate::dispatch::raise_with_cause(exc)))
     }
 }
 

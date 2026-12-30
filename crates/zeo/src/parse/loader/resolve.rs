@@ -133,6 +133,14 @@ impl Loader {
                 if self.packaged_features.contains(feature) {
                     return false;
                 }
+                // The mirror of that, inside a package build: another gem
+                // owns the file, so the host answers this require. A name
+                // zeo also builds in (`monitor`) is no exception, or the
+                // artifact would claim it loaded and its Ruby half, which
+                // only the host can carry, would never run.
+                if self.pkg_foreign.borrow().contains(feature) {
+                    return false;
+                }
                 synthetic_shim_source(feature).is_some() || {
                     let bare = feature
                         .strip_suffix(".so")

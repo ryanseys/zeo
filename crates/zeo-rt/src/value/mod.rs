@@ -23,7 +23,7 @@
 pub mod collections;
 pub(crate) mod ivars;
 pub(crate) mod recursion;
-pub(crate) mod value_ivars;
+pub mod value_ivars;
 
 use crate::builtins::{arg_error, type_error};
 use crate::collections::{RArray, RHash, RStr};

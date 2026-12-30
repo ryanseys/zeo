@@ -72,8 +72,7 @@ crate::cext_fn! {
     fn rb_define_class_id_under(outer: Value, id: Id, superclass: Value) -> Value {
         let home = unsafe { as_class(outer)? };
         let sup = unsafe { value_of(superclass) };
-        to_value(&zeo_rt::runtime_meta::runtime_class_new(Some(sup), None)?)
-            .and_then(|v| name_and_home(v, home, symbol_of(id).name_str()))
+        super::method::new_class(home, symbol_of(id).name_str(), Some(sup))
     }
 
     fn rb_define_module_id(id: Id) -> Value {
@@ -83,14 +82,14 @@ crate::cext_fn! {
 
     fn rb_define_module_id_under(outer: Value, id: Id) -> Value {
         let home = unsafe { as_class(outer)? };
-        to_value(&zeo_rt::runtime_meta::runtime_module_new(None)?)
-            .and_then(|v| name_and_home(v, home, symbol_of(id).name_str()))
+        super::method::new_module(home, symbol_of(id).name_str())
     }
 
     fn rb_define_method_id(klass: Value, id: Id, f: super::method::MethodPtr, argc: c_int) -> () {
         let owner = unsafe { as_class(klass)? };
         // SAFETY: the caller promised the shape `argc` names.
-        let body = unsafe { super::method::method_proc(f, argc)? };
+        let label = super::method::frame_label(owner, symbol_of(id));
+        let body = unsafe { super::method::method_proc(f, argc, &label)? };
         zeo_rt::runtime_meta::runtime_define_method(owner, symbol_of(id), body)?;
         Ok(())
     }
@@ -104,12 +103,13 @@ crate::cext_fn! {
         f: super::method::MethodPtr,
         argc: c_int,
     ) -> () {
-        let owner = unsafe { as_class(module)? };
-        let sym = Symbol::intern(&unsafe { cstr(name) });
+        // Two bodies, because a backtrace names them differently: `M#f` and
+        // `M.f`.
         // SAFETY: the caller promised the shape.
-        let body = unsafe { super::method::method_proc(f, argc)? };
-        zeo_rt::runtime_meta::runtime_define_method(owner, sym, body)?;
-        zeo_rt::runtime_meta::runtime_module_function(owner, &[RubyValue::Symbol(sym)])?;
+        unsafe {
+            super::method::rb_define_private_method(module, name, f, argc);
+            super::method::rb_define_singleton_method(module, name, f, argc);
+        }
         Ok(())
     }
 
@@ -122,7 +122,9 @@ crate::cext_fn! {
     ) -> () {
         let sym = Symbol::intern(&unsafe { cstr(name) });
         // SAFETY: the caller promised the shape.
-        let body = unsafe { super::method::method_proc(f, argc)? };
+        // MRI defines these on `Kernel`, and a backtrace says so.
+        let label = super::method::frame_label(zeo_abi::KERNEL_CLASS, sym);
+        let body = unsafe { super::method::method_proc(f, argc, &label)? };
         zeo_rt::runtime_meta::runtime_define_method(zeo_abi::OBJECT_CLASS, sym, body)?;
         zeo_rt::runtime_meta::runtime_set_visibility(
             zeo_abi::OBJECT_CLASS,
@@ -208,8 +210,8 @@ crate::cext_fn! {
     /// warning `rb_ivar_get` can emit. Both answer nil for a missing one.
     fn rb_attr_get(obj: Value, id: Id) -> Value {
         let recv = unsafe { value_of(obj) };
-        let name = RubyValue::Symbol(symbol_of(id));
-        to_value(&zeo_rt::dispatch::instance_variable_get(&recv, &name).unwrap_or(RubyValue::Nil))
+        let read = super::object::ivar_read(&recv, symbol_of(id).name_str());
+        to_value(&read.unwrap_or(RubyValue::Nil))
     }
 
     /// `rb_set_class_path(klass, under, name)`: give an anonymous class a
@@ -756,7 +758,7 @@ crate::cext_fn! {
     /// name for.
     fn rb_id_attrset(id: Id) -> Id {
         let name = symbol_of(id).name_str();
-        Ok(Symbol::intern(&format!("{name}=")).to_u32() as Id)
+        Ok(super::symbol::intern(&format!("{name}=")))
     }
 
     fn rb_sym_all_symbols() -> Value {
@@ -910,7 +912,7 @@ fn register_slot(
 pub(super) fn slot_get(name: &str) -> Option<Value> {
     with_slots(|s| {
         let row = s.get(name)?;
-        let id = Symbol::intern(name).to_u32() as Id;
+        let id = super::symbol::intern(name);
         if let Some(get) = row.get {
             // SAFETY: the extension's own getter, on its own slot.
             return Some(unsafe { get(id, row.addr as *mut Value) });
@@ -940,7 +942,7 @@ pub(super) fn slot_set(name: &str, v: Value) -> Result<bool, Signal> {
             "{name} is a read-only variable"
         ));
     }
-    let id = Symbol::intern(name).to_u32() as Id;
+    let id = super::symbol::intern(name);
     if let Some(set) = set {
         // SAFETY: the extension's own setter, on its own slot.
         unsafe { set(v, id, addr as *mut Value) };

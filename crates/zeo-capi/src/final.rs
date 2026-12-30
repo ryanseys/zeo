@@ -9,8 +9,8 @@
 //!
 //! It takes a Hash, a table of `ID`s, how many are required and how many are
 //! optional, and fills a `VALUE` array. The subtleties are all in the
-//! counting: a negative `optional` means "and collect the rest into a Hash",
-//! an absent optional is `Qundef` rather than `Qnil` -- so the callee can
+//! counting: a negative `optional` means "and leave the rest in the Hash", an
+//! absent optional is `Qundef` rather than `Qnil` -- so the callee can
 //! tell "not given" from "given as nil" -- and a leftover key is an
 //! `ArgumentError` unless the rest-Hash was asked for.
 
@@ -29,6 +29,19 @@ fn a_string(text: &str) -> RubyValue {
 fn class_named(name: &str) -> Result<RubyValue, Signal> {
     zeo_rt::constants::const_get(zeo_abi::OBJECT_CLASS.0, name)
         .ok_or_else(|| zeo_rt::builtins::name_error!("uninitialized constant {name}"))
+}
+
+/// MRI's `rb_keyword_error`: `missing keywords: :a, :b`.
+fn keyword_error(kind: &str, keys: &[RubyValue]) -> Signal {
+    let plural = if keys.len() == 1 { "" } else { "s" };
+    let mut names = Vec::with_capacity(keys.len());
+    for key in keys {
+        match send(key, "inspect", &[]) {
+            Ok(text) => names.push(text.to_display_string()),
+            Err(raised) => return raised,
+        }
+    }
+    zeo_rt::builtins::arg_error!("{kind} keyword{plural}: {}", names.join(", "))
 }
 
 crate::cext_fn! {
@@ -56,11 +69,22 @@ crate::cext_fn! {
         let recv = unsafe { value_of(v) };
         let meth = unsafe { cstr(method) };
         let tname = unsafe { cstr(tname) };
-        let out = send(&recv, &meth, &[]).map_err(|_| no_conversion(&recv, &tname))?;
+        // SAFETY: the caller's live `VALUE`.
+        if unsafe { super::handles::type_tag(v) } as c_int == want {
+            return Ok(v);
+        }
+        if !zeo_rt::dispatch::responds_to_value(&recv, Symbol::intern(&meth), true) {
+            return Err(no_conversion(&recv, &tname, &meth));
+        }
+        let out = send(&recv, &meth, &[])?;
         let raw = to_value(&out)?;
         // SAFETY: `raw` was just pinned.
-        if want != 0 && unsafe { super::handles::type_tag(raw) } as c_int != want {
-            return Err(no_conversion(&recv, &tname));
+        if unsafe { super::handles::type_tag(raw) } as c_int != want {
+            let class = |v: &RubyValue| zeo_rt::dispatch::class_name(v.class_id()).unwrap_or_default();
+            let (from, got) = (class(&recv), class(&out));
+            return Err(zeo_rt::builtins::type_error!(
+                "can't convert {from} to {tname} ({from}#{meth} gives {got})"
+            ));
         }
         Ok(raw)
     }
@@ -133,7 +157,7 @@ crate::cext_fn! {
     /// does.
     fn rb_external_str_new_with_enc(p: *const c_char, len: c_long, e: *const c_void) -> Value {
         let bytes = unsafe { super::string::borrow_bytes(p, len) };
-        let id = super::misc::encoding_of(e);
+        let id = super::encoding_struct::encoding_of(e);
         to_value(&RubyValue::Str(zeo_rt::string_from_bytes(bytes, id)))
     }
 
@@ -228,10 +252,11 @@ crate::cext_fn! {
 
     /// `rb_get_kwargs(hash, table, required, optional, values)`.
     ///
-    /// A negative `optional` means "take `-optional - 1` optionals and
-    /// collect the rest into a Hash in the last slot". An optional that is
-    /// absent is `Qundef`, not `Qnil`, so a callee can tell "not given" from
-    /// "given as nil". Answers how many slots were filled.
+    /// Answers how many keywords were GIVEN, so a caller reads 0 as "the
+    /// defaults". Each one found leaves the Hash for its slot; an absent
+    /// optional is `Qundef`, which tells "not given" from "given as nil". A
+    /// negative `optional` means "`-optional - 1` optionals, and leave the
+    /// others in the Hash" rather than raise for them.
     fn rb_get_kwargs(
         hash: Value,
         table: *const Id,
@@ -239,54 +264,50 @@ crate::cext_fn! {
         optional: c_int,
         values: *mut Value,
     ) -> c_int {
+        // SAFETY: the extension's own Hash, or nil for no keywords at all.
         let h = match unsafe { value_of(hash) } {
             RubyValue::Hash(h) => h,
             RubyValue::Nil => zeo_rt::value::collections::hash_new(Vec::new()),
             other => return Err(wrong_arg_type(&other, "Hash")),
         };
-        let rest_wanted = optional < 0;
-        let opt = if rest_wanted { -optional - 1 } else { optional };
-        let named = (required.max(0) + opt.max(0)) as usize;
-        let mut taken: Vec<Symbol> = Vec::with_capacity(named);
-        for i in 0..named {
-            // SAFETY: the caller promised `required + |optional|` IDs.
-            let id = unsafe { table.add(i).read() };
-            let sym = symbol_of(id);
-            taken.push(sym);
+        let required = required.max(0) as usize;
+        let rest = optional < 0;
+        let optional = if rest { -1 - optional } else { optional } as usize;
+        let hash = RubyValue::Hash(h.clone());
+        let mut given = 0;
+        let mut missing = Vec::new();
+        for i in 0..required + optional {
+            // SAFETY: the caller promised `required + optional` IDs.
+            let sym = symbol_of(unsafe { table.add(i).read() });
             let key = RubyValue::Symbol(sym);
             let found = zeo_rt::value::collections::hash_lookup(&h, &key);
-            let slot = match (found, i < required.max(0) as usize) {
-                (Some(v), _) => to_value(&v)?,
-                // A missing REQUIRED key is an error naming it.
-                (None, true) => {
-                    return Err(zeo_rt::builtins::arg_error!("missing keyword: :{}", sym.name_str()));
+            given += c_int::from(found.is_some());
+            if found.is_none() && i < required {
+                missing.push(key.clone());
+            }
+            if values.is_null() {
+                continue;
+            }
+            let slot = match found {
+                Some(v) => {
+                    send(&hash, "delete", &[key])?;
+                    to_value(&v)?
                 }
-                (None, false) => value::Q_UNDEF,
+                None => value::Q_UNDEF,
             };
-            if !values.is_null() {
-                // SAFETY: the caller promised that many writable slots.
-                unsafe { values.add(i).write(slot) };
-            }
+            // SAFETY: the caller promised that many writable slots.
+            unsafe { values.add(i).write(slot) };
         }
-        // What is left over: a rest-Hash if asked for, an error if not.
-        let rest: Vec<(RubyValue, RubyValue)> = h
-            .lock()
-            .iter()
-            .filter(|(_, (k, _))| !matches!(k, RubyValue::Symbol(s) if taken.contains(s)))
-            .map(|(_, (k, v))| (k.clone(), v.clone()))
-            .collect();
-        if rest_wanted {
-            let leftover = RubyValue::Hash(zeo_rt::value::collections::hash_new(rest));
-            if !values.is_null() {
-                // SAFETY: one more slot, which a negative `optional` asks for.
-                unsafe { values.add(named).write(to_value(&leftover)?) };
-            }
-            return Ok(named as c_int + 1);
+        if !missing.is_empty() {
+            return Err(keyword_error("missing", &missing));
         }
-        if let Some((k, _)) = rest.first() {
-            return Err(zeo_rt::builtins::arg_error!("unknown keyword: {}", k.to_display_string()));
+        // With nowhere to put them the found ones are still in the Hash.
+        let expected = if values.is_null() { given as usize } else { 0 };
+        let left: Vec<RubyValue> = h.lock().iter().map(|(_, (k, _))| k.clone()).collect();
+        if !rest && left.len() > expected {
+            return Err(keyword_error("unknown", &left));
         }
-        Ok(named as c_int)
+        Ok(given)
     }
 
     /// `rb_extract_keywords(&hash)`: split a trailing keyword Hash off. The
@@ -503,11 +524,15 @@ crate::cext_fn! {
     // ---- the entries that only raise -------------------------------------
 
     fn rb_notimplement() -> () {
-        Err(zeo_rt::builtins::not_impl_error!("the platform does not support this method"))
+        let name = zeo_rt::frames::current_frame_method().unwrap_or_default();
+        Err(zeo_rt::builtins::not_impl_error!(
+            "{name}() function is unimplemented on this machine"
+        ))
     }
 
     fn rb_out_of_int(n: c_long) -> () {
-        Err(zeo_rt::builtins::range_error!("integer {n} too big to convert to `int'"))
+        Err(zeo_rt::builtins::range_error!("integer {n} too {} to convert to 'int'",
+            if n < 0 { "small" } else { "big" }))
     }
 
     fn rb_unexpected_type(v: Value, want: c_int) -> () {
@@ -1126,11 +1151,21 @@ pub struct ArithSeq {
     pub exclude_end: c_int,
 }
 
-fn no_conversion(recv: &RubyValue, tname: &str) -> Signal {
-    zeo_rt::builtins::type_error!(
-        "can't convert {} into {tname}",
-        zeo_rt::dispatch::class_name(recv.class_id()).unwrap_or("Object".into())
-    )
+/// MRI words the implicit conversions and the explicit ones differently.
+fn no_conversion(recv: &RubyValue, tname: &str, meth: &str) -> Signal {
+    const IMPLICIT: &[&str] = &[
+        "to_int", "to_ary", "to_str", "to_sym", "to_hash", "to_proc", "to_io",
+    ];
+    let how = match IMPLICIT.contains(&meth) {
+        true => "no implicit conversion of",
+        false => "can't convert",
+    };
+    let from = match recv {
+        RubyValue::Nil => "nil".into(),
+        RubyValue::Bool(b) => b.to_string(),
+        v => zeo_rt::dispatch::class_name(v.class_id()).unwrap_or("Object".into()),
+    };
+    zeo_rt::builtins::type_error!("{how} {from} into {tname}")
 }
 
 fn cmperr(a: Value, b: Value) -> Signal {
@@ -1204,7 +1239,7 @@ fn collect_constants(m: Value, data: *mut c_void, own_only: bool) -> Result<*mut
         for name in a.lock().iter() {
             let RubyValue::Symbol(s) = name else { continue };
             // SAFETY: a table this function owns or the caller passed in.
-            unsafe { super::st::rb_st_insert(tbl, s.to_u32() as usize, 0) };
+            unsafe { super::st::rb_st_insert(tbl, super::symbol::id_of(*s), 0) };
         }
     }
     Ok(tbl.cast())

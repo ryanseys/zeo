@@ -596,10 +596,12 @@ pub static GLOBALS: &[(&str, &Global)] = &[
 
 /// Read one, for a caller that has the name rather than the symbol.
 pub fn global(name: &str) -> Option<usize> {{
-    GLOBALS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, g)| g.load(Ordering::Relaxed))
+    slot(name).map(|g| g.load(Ordering::Relaxed))
+}}
+
+/// The variable itself, for the loader, which writes it.
+pub fn slot(name: &str) -> Option<&'static Global> {{
+    GLOBALS.iter().find(|(n, _)| *n == name).map(|(_, g)| *g)
 }}
 
 {unimplemented_fn}

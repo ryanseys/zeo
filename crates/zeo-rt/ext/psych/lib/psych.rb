@@ -34,7 +34,11 @@ module Psych
   class SyntaxError < Exception
     attr_reader :file, :line, :column, :offset, :problem, :context
   end
-  class DisallowedClass < Exception; end
+  class DisallowedClass < Exception
+    def initialize action, klass_name
+      super "Tried to #{action} unspecified class: #{klass_name}"
+    end
+  end
   class BadAlias < Exception; end
   class AliasesNotEnabled < BadAlias; end
   class AnchorNotDefined < BadAlias; end
@@ -47,6 +51,66 @@ module Psych
   self.load_tags = {}
   self.dump_tags = {}
   self.domain_types = {}
+
+  # The entry points upstream's psych.rb builds out of the ones above.
+  def self.load_file filename, **kwargs
+    File.open(filename, 'r:bom|utf-8') { |f|
+      self.load f, filename: filename, **kwargs
+    }
+  end
+
+  def self.safe_load_file filename, **kwargs
+    File.open(filename, 'r:bom|utf-8') { |f|
+      self.safe_load f, filename: filename, **kwargs
+    }
+  end
+
+  def self.unsafe_load_file filename, **kwargs
+    File.open(filename, 'r:bom|utf-8') { |f|
+      self.unsafe_load f, filename: filename, **kwargs
+    }
+  end
+
+  def self.parse_file filename, fallback: false
+    result = File.open filename, 'r:bom|utf-8' do |f|
+      parse f, filename: filename
+    end
+    result || fallback
+  end
+
+  def self.safe_load_stream yaml, filename: nil, permitted_classes: [], aliases: false
+    documents = parse_stream(yaml, filename: filename).children.map do |child|
+      stream = Psych::Nodes::Stream.new
+      stream.children << child
+      safe_load(stream.to_yaml, permitted_classes: permitted_classes, aliases: aliases)
+    end
+
+    if block_given?
+      documents.each { |doc| yield doc }
+      nil
+    else
+      documents
+    end
+  end
+
+  def self.safe_dump o, io = nil, options = {}
+    if Hash === io
+      options = io
+      io      = nil
+    end
+
+    visitor = Psych::Visitors::RestrictedYAMLTree.create options
+    visitor << o
+    visitor.tree.yaml io, options
+  end
+
+  def self.dump_stream *objects
+    visitor = Psych::Visitors::YAMLTree.create({})
+    objects.each do |o|
+      visitor << o
+    end
+    visitor.tree.yaml
+  end
 end
 
 # A date or timestamp scalar builds a real Date or Time, so the loader

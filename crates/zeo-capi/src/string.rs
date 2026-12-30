@@ -380,7 +380,7 @@ crate::cext_fn! {
 
     fn rb_enc_str_new_static(p: *const c_char, len: c_long, e: *const std::ffi::c_void) -> Value {
         let bytes = unsafe { borrow_bytes(p, len) };
-        to_value(&new_str(bytes, super::misc::encoding_of(e)))
+        to_value(&new_str(bytes, super::encoding_struct::encoding_of(e)))
     }
 
     /// `rb_str_freeze`. Answers the receiver, as MRI does.
@@ -439,7 +439,7 @@ crate::cext_fn! {
         if x.is_empty() {
             return Ok(0);
         }
-        let step = code_unit_width(super::misc::encoding_of(enc));
+        let step = code_unit_width(super::encoding_struct::encoding_of(enc));
         Ok(y
             .windows(x.len())
             .step_by(step)
@@ -921,10 +921,7 @@ fn string_value_in(slot: *mut Value) -> Result<Value, zeo_rt::Signal> {
     if matches!(v, RubyValue::Str(_)) {
         return Ok(raw);
     }
-    let out = super::object::send(&v, "to_str", &[])?;
-    if !matches!(out, RubyValue::Str(_)) {
-        return Err(zeo_rt::builtins::wrong_arg_type(&v, "String"));
-    }
+    let out = zeo_rt::builtins::convert::to_str(&v)?;
     let converted = to_value(&out)?;
     // SAFETY: the caller's own slot again.
     unsafe { slot.write(converted) };

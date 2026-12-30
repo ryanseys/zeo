@@ -241,7 +241,12 @@ pub(crate) fn builtin_row_impl(id: ClassId, name: Symbol) -> Option<MethodImpl> 
         return None;
     }
     let f = crate::builtins::class_table(id)?(name.name_str())?;
-    Some(MethodImpl::Dynamic(std::sync::Arc::new(
+    Some(row_impl(id, name, ValueImpl::Rust(f)))
+}
+
+/// `f`, the row `id` holds under `name`, as a method an object can be sent.
+pub(super) fn row_impl(id: ClassId, name: Symbol, f: ValueImpl) -> MethodImpl {
+    MethodImpl::Dynamic(std::sync::Arc::new(
         move |recv: &RObj, args: &[RubyValue], block: Option<RubyValue>| {
             // The same payload bridge the main walk runs: a value-subclass
             // instance (`Class.new(Array)`) carries a `RubyValue::Array`
@@ -255,7 +260,7 @@ pub(crate) fn builtin_row_impl(id: ClassId, name: Symbol) -> Option<MethodImpl> 
                 if let Some(k) = crate::builtins::value_subclass::wrapper_row(name) {
                     return k(&RubyValue::Object(recv.clone()), args, block);
                 }
-                let result = f(&p, args, block)?;
+                let result = f.call(&p, args, block)?;
                 return Ok(crate::builtins::value_subclass::rewrap_self_return(
                     result,
                     &p,
@@ -263,9 +268,9 @@ pub(crate) fn builtin_row_impl(id: ClassId, name: Symbol) -> Option<MethodImpl> 
                     name.name_str(),
                 ));
             }
-            f(&RubyValue::Object(recv.clone()), args, block)
+            f.call(&RubyValue::Object(recv.clone()), args, block)
         },
-    )))
+    ))
 }
 
 pub(super) fn value_fn_impl(f: ValueImpl) -> MethodImpl {

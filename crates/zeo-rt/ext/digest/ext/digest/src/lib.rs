@@ -18,6 +18,7 @@
 
 mod algorithm;
 mod digest_module;
+mod instance;
 
 use crate::builtins::{BuiltinClassTable, MethodTable};
 use crate::dispatch::{RObj, RubyObject};
@@ -252,13 +253,13 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 /// Shared body of the instance `hexdigest`/`digest`: an optional
-/// string arg is appended, the buffer hashed, and (per CRuby) the object reset
-/// when an arg was supplied.
+/// string arg is hashed ALONE and leaves the object reset, as in CRuby; without
+/// one the state is hashed and kept.
 pub(crate) fn finalize(recv: &RubyValue, data: Option<&RubyValue>) -> Result<Vec<u8>, Signal> {
     let d = digest_of(recv);
     let mut buf = d.buf.lock();
     if let Some(arg) = data {
-        buf.extend_from_slice(&in_bytes(arg)?);
+        *buf = in_bytes(arg)?;
     }
     let out = d.algo.raw(&buf);
     if data.is_some() {

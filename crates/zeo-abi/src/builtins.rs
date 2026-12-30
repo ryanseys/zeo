@@ -45,6 +45,9 @@ pub const NOT_PAYLOAD_ROOTS: &[ClassId] = &[
     // A NAMESPACE slot whose class body is Ruby (see `WEAKREF_CLASS`): there is
     // no native payload to wrap, and its subclasses are ordinary objects.
     WEAKREF_CLASS,
+    // The framework an algorithm written in Ruby plugs into. It holds no
+    // state of its own.
+    DIGEST_CLASS_CLASS,
     // Constructors that already honour the RECEIVER class, so the subclass
     // IS the native type rather than a wrapper around one.
     WEAKMAP_CLASS,
@@ -528,7 +531,11 @@ pub const BUILTINS: &[BuiltinClass] = &[
         name: "StringIO",
         is_module: false,
         superclass: Some(OBJECT_CLASS),
-        includes: &[ENUMERABLE_CLASS],
+        includes: &[
+            ENUMERABLE_CLASS,
+            IO_GENERIC_READABLE_MODULE,
+            IO_GENERIC_WRITABLE_MODULE,
+        ],
         feature: Some("stringio"),
     },
     BuiltinClass {
@@ -653,16 +660,13 @@ pub const BUILTINS: &[BuiltinClass] = &[
         includes: &[],
         feature: Some("openssl"),
     },
-    // `YAML` is `Psych` under Ruby's `yaml.rb` (`YAML = Psych`); it shares the
-    // `psych` feature so `require "yaml"` (canonicalized to `psych` by the
-    // loader) makes both constants resolve, and both dispatch to `ext::psych`.
     BuiltinClass {
-        id: YAML_MODULE,
-        name: "YAML",
+        id: IO_GENERIC_WRITABLE_MODULE,
+        name: "IO::generic_writable",
         is_module: true,
         superclass: None,
         includes: &[],
-        feature: Some("psych"),
+        feature: Some("stringio"),
     },
     BuiltinClass {
         id: RANDOM_CLASS,
@@ -1658,5 +1662,13 @@ pub const BUILTINS: &[BuiltinClass] = &[
         superclass: None,
         includes: &[],
         feature: Some("io/console"),
+    },
+    BuiltinClass {
+        id: IO_GENERIC_READABLE_MODULE,
+        name: "IO::generic_readable",
+        is_module: true,
+        superclass: None,
+        includes: &[],
+        feature: Some("stringio"),
     },
 ];

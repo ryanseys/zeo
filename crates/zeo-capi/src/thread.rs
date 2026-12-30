@@ -33,6 +33,7 @@
 //! `std::thread::sleep`, so a sleeping C extension is interruptible by
 //! `Thread#raise` and `Thread#kill` exactly as sleeping Ruby is.
 
+use super::call::with_keywords;
 use super::convert::{to_value, value_of};
 use super::object::{args_of, send};
 use super::symbol::{Id, symbol_of};
@@ -356,16 +357,26 @@ crate::cext_fn! {
         fiber_send(fiber, "resume", argc, argv)
     }
 
-    fn rb_fiber_resume_kw(fiber: Value, argc: c_int, argv: *const Value, _kw: c_int) -> Value {
-        fiber_send(fiber, "resume", argc, argv)
+    fn rb_fiber_resume_kw(fiber: Value, argc: c_int, argv: *const Value, kw: c_int) -> Value {
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                fiber_send(fiber, "resume", argc, argv)
+            })
+        }
     }
 
     fn rb_fiber_transfer(fiber: Value, argc: c_int, argv: *const Value) -> Value {
         fiber_send(fiber, "transfer", argc, argv)
     }
 
-    fn rb_fiber_transfer_kw(fiber: Value, argc: c_int, argv: *const Value, _kw: c_int) -> Value {
-        fiber_send(fiber, "transfer", argc, argv)
+    fn rb_fiber_transfer_kw(fiber: Value, argc: c_int, argv: *const Value, kw: c_int) -> Value {
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                fiber_send(fiber, "transfer", argc, argv)
+            })
+        }
     }
 
     fn rb_fiber_raise(fiber: Value, argc: c_int, argv: *mut Value) -> Value {
@@ -379,8 +390,13 @@ crate::cext_fn! {
         to_value(&send(&class_named("Fiber")?, "yield", &args)?)
     }
 
-    fn rb_fiber_yield_kw(argc: c_int, argv: *const Value, _kw: c_int) -> Value {
-        unsafe { Ok(rb_fiber_yield(argc, argv)) }
+    fn rb_fiber_yield_kw(argc: c_int, argv: *const Value, kw: c_int) -> Value {
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(rb_fiber_yield(argc, argv))
+            })
+        }
     }
 }
 

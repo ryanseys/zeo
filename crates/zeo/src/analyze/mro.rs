@@ -557,15 +557,18 @@ fn resolve_aliases(compiler: &mut Compiler, class_id: ClassId) -> Result<(), Ana
 /// private copy is why an includer answers `respond_to?` false while `send`
 /// still reaches it (oracle-verified), and it has to be an own copy rather than
 /// the inherited original, whose visibility belongs to the module that defined
-/// it. A name that resolves nowhere is left alone -- a `module_function` naming
-/// a builtin has no body to clone.
+/// it.
+///
+/// A name with no body here is a builtin's, or belongs to a module a C
+/// extension or `const_set` makes at run time. The directive becomes the
+/// call it was written as, and runs at its own position.
 fn resolve_module_functions(
     compiler: &mut Compiler,
     class_id: ClassId,
 ) -> Result<(), AnalyzeError> {
     let pending =
         std::mem::take(&mut compiler.classes[class_id.0 as usize].pending_module_functions);
-    for name in pending {
+    for (name, stmt) in pending {
         let ancestors = compiler.class(class_id).ancestors.clone();
         let source = ancestors.iter().find_map(|&anc| {
             compiler
@@ -575,7 +578,23 @@ fn resolve_module_functions(
                 .find(|&&s| compiler.scope(s).name == name)
                 .copied()
         });
-        let Some(sid) = source else { continue };
+        let Some(sid) = source else {
+            // `alias getwd pwd` after `module_function :pwd` copies a method
+            // that is already a module function, so nothing is left to do.
+            let class = compiler.class(class_id);
+            if class
+                .own_class_methods
+                .iter()
+                .any(|&s| compiler.scope(s).name == name)
+            {
+                continue;
+            }
+            let send = crate::lower::defs::runtime_directive_spelling(&mut compiler.hir, stmt)?
+                .expect("`module_function` has a runtime spelling");
+            compiler.hir[stmt] = compiler.hir[send].clone();
+            compiler.runtime_patches.insert(name);
+            continue;
+        };
         let scope = compiler.scope(sid);
         let (def_node, params, body) = (scope.def_node, scope.params.clone(), scope.body.clone());
         for (is_class_method, visibility) in

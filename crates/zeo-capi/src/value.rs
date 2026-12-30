@@ -122,7 +122,7 @@ pub fn immediate_of(v: &RubyValue) -> Option<Value> {
         RubyValue::Bool(false) => Q_FALSE,
         RubyValue::Int(n) if fits_fixnum(*n) => fixnum(*n),
         RubyValue::Float(f) => flonum(*f)?,
-        RubyValue::Symbol(s) => static_symbol(s.to_u32()),
+        RubyValue::Symbol(s) => static_symbol(super::symbol::id_of(*s) as u32),
         _ => return None,
     })
 }
@@ -141,7 +141,7 @@ pub fn from_immediate(v: Value) -> Option<RubyValue> {
         _ if is_fixnum(v) => RubyValue::Int(fixnum_value(v)),
         _ if is_flonum(v) => RubyValue::Float(flonum_value(v)),
         _ if is_static_symbol(v) => {
-            RubyValue::Symbol(zeo_rt::Symbol::from_u32(static_symbol_id(v)))
+            RubyValue::Symbol(super::symbol::symbol_of(static_symbol_id(v) as usize))
         }
         _ => return None,
     })

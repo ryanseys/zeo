@@ -338,7 +338,13 @@ pub fn call_root_class_method(
     let table = crate::builtins::class_method_table(root)
         .expect("root_class_method_target proved the table exists");
     let f = table(name).expect("root_class_method_target proved the row exists");
-    let result = f(&RubyValue::Class(root), args, block)?;
+    // `StringIO.open` hands its block the instance it made, so it has to make
+    // the subclass's own.
+    let receiver = match root {
+        zeo_abi::STRINGIO_CLASS => class_id,
+        _ => root,
+    };
+    let result = f(&RubyValue::Class(receiver), args, block)?;
     match crate::builtins::builtin_class_method_allocs(root, name) && result.class_id() == root {
         true => Ok(RubyValue::Object(ValueSubclass::alloc(
             class_id, root, result,
@@ -426,6 +432,10 @@ fn empty_payload(root: ClassId) -> RubyValue {
         ARRAY_CLASS => RubyValue::Array(array_new(Vec::new())),
         STRING_CLASS => RubyValue::Str(string_new(String::new())),
         HASH_CLASS => RubyValue::Hash(hash_new(Vec::new())),
+        // One that never calls `super` stays unopened, as Ruby's does.
+        zeo_abi::STRINGIO_CLASS => {
+            crate::builtins::rclass::builtin_allocate(root).unwrap_or(RubyValue::Nil)
+        }
         // A scanner over the empty string -- built through the root's own
         // constructor, since the native object isn't a `RubyValue` variant.
         // Built through the root's own constructor: the native object is not
@@ -434,7 +444,7 @@ fn empty_payload(root: ClassId) -> RubyValue {
         // the empty path is a real Pathname (`Pathname.new("")` is legal, and
         // answers `""` from `to_s`). A subclass with its own `initialize`
         // re-seats it through `super`, which replaces the stored path in place.
-        zeo_abi::STRING_SCANNER_CLASS | zeo_abi::STRINGIO_CLASS | zeo_abi::PATHNAME_CLASS => {
+        zeo_abi::STRING_SCANNER_CLASS | zeo_abi::PATHNAME_CLASS => {
             let empty = RubyValue::Str(string_new(String::new()));
             construct_root_payload(root, &[empty], None).unwrap_or(RubyValue::Nil)
         }
@@ -654,13 +664,14 @@ pub fn rewrap_self_return(
     }
 }
 
-/// The `Arc` identity of a payload-kind value (`Array`/`Hash`/`String`), for the
-/// self-return check. A different `Arc` means a freshly-built collection.
+/// The `Arc` identity of a payload-kind value, for the self-return check. A
+/// different `Arc` means a freshly-built collection.
 fn value_identity(v: &RubyValue) -> Option<usize> {
     match v {
         RubyValue::Array(a) => Some(Arc::as_ptr(a) as usize),
         RubyValue::Hash(h) => Some(Arc::as_ptr(h) as usize),
         RubyValue::Str(s) => Some(Arc::as_ptr(s) as *const () as usize),
+        RubyValue::Object(o) => Some(Arc::as_ptr(o) as *const () as usize),
         _ => None,
     }
 }

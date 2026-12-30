@@ -128,27 +128,71 @@ fn bad_argc(argc: c_int) -> Signal {
     zeo_rt::builtins::arg_error!("arity out of range: {argc} for -2..{MAX_FIXED_ARITY}")
 }
 
-/// The `RProc` zeo's dispatch installs for a C method body.
+/// What a backtrace calls a C method: `Foo#bar`, `Foo.bar` for one on a
+/// class's singleton, and the bare name on any other object's.
+pub(super) fn frame_label(owner: ClassId, name: Symbol) -> String {
+    let class = zeo_rt::dispatch::class_name(owner).unwrap_or_default();
+    match class
+        .strip_prefix("#<Class:")
+        .and_then(|c| c.strip_suffix('>'))
+    {
+        Some(of) if of.starts_with("#<") => name.to_string(),
+        Some(of) => format!("{of}.{name}"),
+        None => format!("{class}#{name}"),
+    }
+}
+
+/// [`frame_label`] for `obj`'s own singleton method.
+fn singleton_label(obj: &RubyValue, name: Symbol) -> String {
+    match obj {
+        RubyValue::Class(cid) => {
+            let class = zeo_rt::dispatch::class_name(*cid).unwrap_or_default();
+            format!("{class}.{name}")
+        }
+        _ => name.to_string(),
+    }
+}
+
+/// The `RProc` zeo's dispatch installs for a C method body. `label` is the
+/// name its frame carries: a backtrace prints it, and `rb_frame_this_func`
+/// reads the method's name back out of it, which is how `RETURN_ENUMERATOR`
+/// names the method the enumerator will call.
 ///
 /// # Safety
 ///
 /// `f` must be a C function of the shape `argc` names, and must live as long
 /// as the process -- which is true of every function in a loaded extension.
-pub unsafe fn method_proc(f: MethodPtr, argc: c_int) -> Result<RProc, Signal> {
+pub unsafe fn method_proc(f: MethodPtr, argc: c_int, label: &str) -> Result<RProc, Signal> {
     if !legal_argc(argc) {
         return Err(bad_argc(argc));
     }
     // `usize` rather than the pointer, so the closure is `Send + Sync`. The
     // function lives in the extension's image for the life of the process.
     let addr = f as usize;
+    let label = zeo_rt::frames::intern_label(label);
     Ok(zeo_rt::rproc::ProcBuilder::from_rust(
         move |recv, args, block| {
+            let _c_frame = zeo_rt::frames::synthetic_c_frame(label);
             let scope = Scope::enter();
             // `rb_yield` reads the FRAME's block, and this trampoline IS the
             // C method's frame.
             let _block = super::call::BlockFrame::enter(block.clone());
             // `rb_call_super` reads the receiver from here.
-            let _frame = super::call::MethodFrame::enter(recv.clone());
+            // Keywords arrive as a marked Hash. The frame remembers them for
+            // `rb_keyword_given_p`, and the body gets a Hash like any other:
+            // passing it on makes it positional, as in MRI.
+            let keywords = matches!(args.last(), Some(RubyValue::Hash(h))
+                if zeo_rt::value::collections::hash_is_kwargs(h));
+            let _frame = super::call::MethodFrame::enter(recv.clone(), keywords);
+            let unmarked;
+            let args = if keywords {
+                let mut own = args.to_vec();
+                zeo_rt::value::collections::unmark_kwargs_tail(&mut own);
+                unmarked = own;
+                &unmarked[..]
+            } else {
+                args
+            };
             let this = to_value(recv)?;
             let raw: Vec<Value> = args.iter().map(to_value).collect::<Result<_, _>>()?;
 
@@ -205,17 +249,18 @@ static ALLOC_FUNCS: parking_lot::Mutex<Option<zeo_rt::FMap<u32, usize>>> =
 /// A raise from inside the allocator travels: it is an ordinary Ruby raise
 /// by the time it leaves `protect`, which is what a `rescue` around
 /// `Foo.new` expects.
-pub fn c_allocate(owner: ClassId) -> Option<RubyValue> {
-    let addr = resolved_alloc_func(owner)?;
+pub fn c_allocate(owner: ClassId) -> Result<Option<RubyValue>, Signal> {
+    let Some(addr) = resolved_alloc_func(owner) else {
+        return Ok(None);
+    };
     if addr == ALLOC_UNDEF {
-        zeo_rt::signal::set_pending(zeo_rt::builtins::type_error!(
+        return Err(zeo_rt::builtins::type_error!(
             "allocator undefined for {}",
             zeo_rt::dispatch::class_name(owner).unwrap_or_else(|| format!("#<Class:{}>", owner.0))
         ));
-        return None;
     }
     let scope = Scope::enter();
-    let this = to_value(&RubyValue::Class(owner)).ok()?;
+    let this = to_value(&RubyValue::Class(owner))?;
     // SAFETY: the extension registered this function for exactly this call,
     // and it lives in the loaded image for the life of the process.
     let out = super::unwind::protect(|| {
@@ -223,21 +268,9 @@ pub fn c_allocate(owner: ClassId) -> Option<RubyValue> {
             unsafe { std::mem::transmute(addr as *const c_void) };
         unsafe { f(this) }
     });
-    match out {
-        Ok(v) => {
-            scope.keep(v);
-            let answer = unsafe { value_of(v) };
-            drop(scope);
-            Some(answer)
-        }
-        Err(sig) => {
-            drop(scope);
-            // `allocate_of` answers an Option, so the raise has to travel the
-            // other way -- the pending slot is how every capi entry does it.
-            zeo_rt::signal::set_pending(sig);
-            None
-        }
-    }
+    let v = out?;
+    scope.keep(v);
+    Ok(Some(unsafe { value_of(v) }))
 }
 
 fn remember_alloc_func(owner: ClassId, addr: usize) {
@@ -309,13 +342,17 @@ fn install(owner: ClassId, name: Symbol, body: RProc) -> Result<(), Signal> {
 /// Mint a class and give it a name and a home, the way `rb_define_class_id_under`
 /// does: the constant is what makes it findable, and the name is what
 /// `#inspect` prints.
-fn new_class(outer: ClassId, name: &str, superclass: Option<RubyValue>) -> Result<Value, Signal> {
+pub(super) fn new_class(
+    outer: ClassId,
+    name: &str,
+    superclass: Option<RubyValue>,
+) -> Result<Value, Signal> {
     // MRI REOPENS: `rb_define_class` answers the existing constant when it
     // is already a class. Every gem whose Ruby half and C half share a
     // namespace depends on that -- creating a second class would leave the
     // constant pointing at whichever half ran last, and the other half's
     // methods invisible.
-    if let Some(existing) = reopen_target(outer, name) {
+    if let Some(existing) = reopen_target(outer, name)? {
         return to_value(&existing);
     }
     let cls = zeo_rt::runtime_meta::runtime_class_new(superclass, None)?;
@@ -341,17 +378,23 @@ fn new_class(outer: ClassId, name: &str, superclass: Option<RubyValue>) -> Resul
 /// "Engine", ...)` answered a fresh id, the extension's rows went there, and
 /// the program's own `PB::Engine` -- folded to the compiled id -- had none of
 /// them. bcrypt is the corpus case (`BCrypt::Engine.__bc_salt`).
-fn reopen_target(outer: ClassId, name: &str) -> Option<RubyValue> {
+///
+/// A pending `autoload` of the name runs first, as in MRI: the C half reopens
+/// what the Ruby file defines, superclass included.
+fn reopen_target(outer: ClassId, name: &str) -> Result<Option<RubyValue>, Signal> {
+    zeo_rt::features::run_pending_autoload(outer.0, name)?;
     if let Some(existing @ RubyValue::Class(_)) = zeo_rt::constants::const_get_own(outer.0, name) {
-        return Some(existing);
+        return Ok(Some(existing));
     }
     let full = qualified(outer, name);
-    let cid = zeo_rt::dispatch::registered_class_id_by_name(&full)?;
+    let Some(cid) = zeo_rt::dispatch::registered_class_id_by_name(&full) else {
+        return Ok(None);
+    };
     // The define MAKES it exist, so a class still concealed (its compiled body
     // has not run) is revealed here, exactly as `rb_define_class_under` makes
     // one exist in CRuby. Its own body reopens it when it runs.
     zeo_rt::constants::reveal_class(cid.0);
-    Some(RubyValue::Class(cid))
+    Ok(Some(RubyValue::Class(cid)))
 }
 
 fn qualified(outer: ClassId, name: &str) -> String {
@@ -391,13 +434,13 @@ crate::cext_fn! {
     fn rb_define_method(klass: Value, name: *const c_char, f: MethodPtr, argc: c_int) -> () {
         let owner = unsafe { as_class(klass)? };
         let name = Symbol::intern(&unsafe { cname(name) });
-        install(owner, name, unsafe { method_proc(f, argc)? })
+        install(owner, name, unsafe { method_proc(f, argc, &frame_label(owner, name))? })
     }
 
     fn rb_define_private_method(klass: Value, name: *const c_char, f: MethodPtr, argc: c_int) -> () {
         let owner = unsafe { as_class(klass)? };
         let sym = Symbol::intern(&unsafe { cname(name) });
-        install(owner, sym, unsafe { method_proc(f, argc)? })?;
+        install(owner, sym, unsafe { method_proc(f, argc, &frame_label(owner, sym))? })?;
         zeo_rt::runtime_meta::runtime_set_visibility(
             owner,
             &[RubyValue::Symbol(sym)],
@@ -409,7 +452,7 @@ crate::cext_fn! {
     fn rb_define_protected_method(klass: Value, name: *const c_char, f: MethodPtr, argc: c_int) -> () {
         let owner = unsafe { as_class(klass)? };
         let sym = Symbol::intern(&unsafe { cname(name) });
-        install(owner, sym, unsafe { method_proc(f, argc)? })?;
+        install(owner, sym, unsafe { method_proc(f, argc, &frame_label(owner, sym))? })?;
         zeo_rt::runtime_meta::runtime_set_visibility(
             owner,
             &[RubyValue::Symbol(sym)],
@@ -424,7 +467,7 @@ crate::cext_fn! {
         zeo_rt::runtime_meta::runtime_define_singleton_method(
             &recv,
             sym,
-            unsafe { method_proc(f, argc)? },
+            unsafe { method_proc(f, argc, &singleton_label(&recv, sym))? },
         )?;
         Ok(())
     }
@@ -477,21 +520,19 @@ crate::cext_fn! {
 
     fn rb_ivar_get(obj: Value, id: Id) -> Value {
         let recv = unsafe { value_of(obj) };
-        let name = RubyValue::Symbol(symbol_of(id));
-        to_value(&zeo_rt::dispatch::instance_variable_get(&recv, &name)?)
+        to_value(&super::object::ivar_read(&recv, symbol_of(id).name_str())?)
     }
 
     fn rb_ivar_set(obj: Value, id: Id, val: Value) -> Value {
         let recv = unsafe { value_of(obj) };
-        let name = RubyValue::Symbol(symbol_of(id));
-        zeo_rt::dispatch::instance_variable_set(&recv, &name, unsafe { value_of(val) })?;
+        super::object::ivar_write(&recv, symbol_of(id).name_str(), unsafe { value_of(val) })?;
         Ok(val)
     }
 }
 
-fn new_module(outer: ClassId, name: &str) -> Result<Value, Signal> {
+pub(super) fn new_module(outer: ClassId, name: &str) -> Result<Value, Signal> {
     // Reopen, for the reason `new_class` states.
-    if let Some(existing) = reopen_target(outer, name) {
+    if let Some(existing) = reopen_target(outer, name)? {
         return to_value(&existing);
     }
     let m = zeo_rt::runtime_meta::runtime_module_new(None)?;
@@ -567,7 +608,7 @@ mod tests {
         assert!(!legal_argc(-3), "-3 is not one of the two negative shapes");
         for argc in [ARGC_ARRAY, ARGC_VARIADIC, 0, MAX_FIXED_ARITY] {
             assert!(legal_argc(argc), "argc {argc} was refused");
-            assert!(unsafe { method_proc(zero_args as MethodPtr, argc) }.is_ok());
+            assert!(unsafe { method_proc(zero_args as MethodPtr, argc, "T#m") }.is_ok());
         }
     }
 
@@ -577,7 +618,7 @@ mod tests {
     #[test]
     fn a_call_releases_the_handles_it_pinned_for_its_arguments() {
         let before = super::super::handles::live_count();
-        let p = unsafe { method_proc(two_args as MethodPtr, 2) }.expect("argc 2 is legal");
+        let p = unsafe { method_proc(two_args as MethodPtr, 2, "T#m") }.expect("argc 2 is legal");
         let out = p.call(&[RubyValue::Int(20), RubyValue::Int(22)]);
         assert!(matches!(out, Ok(RubyValue::Int(42))), "got {out:?}");
         assert_eq!(
@@ -596,7 +637,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "ArgumentError: wrong number of arguments")]
     fn a_wrong_argument_count_raises_rather_than_reading_a_missing_slot() {
-        let p = unsafe { method_proc(two_args as MethodPtr, 2) }.expect("argc 2 is legal");
+        let p = unsafe { method_proc(two_args as MethodPtr, 2, "T#m") }.expect("argc 2 is legal");
         let _ = p.call(&[RubyValue::Int(1)]);
     }
 
@@ -626,7 +667,7 @@ mod tests {
             super::super::call::current_receiver().is_none(),
             "a receiver outlived an earlier call"
         );
-        let p = unsafe { method_proc(seen as MethodPtr, 0) }.expect("argc 0 is legal");
+        let p = unsafe { method_proc(seen as MethodPtr, 0, "T#m") }.expect("argc 0 is legal");
         assert!(p.call(&[]).is_ok(), "the trampoline refused");
         // The trampoline's own receiver, NOT `main`.
         assert!(

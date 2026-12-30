@@ -259,14 +259,11 @@ ruby_class! {
         // A C extension's registered allocator replaces the builtin's own
         // blank -- same rule as `Class#new`'s unfused road above.
         if crate::capi_hooks::has_alloc_func(cid) {
-            return match crate::dispatch::allocate_of(cid) {
-                Some(v) => Ok(v),
-                None => Err(crate::signal::take_pending().unwrap_or_else(|| {
-                    let n = crate::dispatch::class_name(cid)
-                        .unwrap_or_else(|| format!("#<Class:{}>", cid.0));
-                    type_error!("allocator undefined for {n}")
-                })),
-            };
+            return crate::dispatch::allocate_of(cid)?.ok_or_else(|| {
+                let n = crate::dispatch::class_name(cid)
+                    .unwrap_or_else(|| format!("#<Class:{}>", cid.0));
+                type_error!("allocator undefined for {n}")
+            });
         }
         if let Some(v) = builtin_allocate(cid) {
             return Ok(v);
@@ -277,7 +274,7 @@ ruby_class! {
         if crate::dispatch::ancestors_of_value(cid).contains(&zeo_abi::EXCEPTION_CLASS) {
             return crate::builtins::exception::exception_construct(cid, &[], None);
         }
-        match crate::dispatch::allocate_of(cid) {
+        match crate::dispatch::allocate_of(cid)? {
             Some(v) => Ok(v),
             None => {
                 let n = crate::dispatch::class_name(cid)

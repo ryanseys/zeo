@@ -3,12 +3,13 @@
 //! `rb_intern` is the single most-called function in the census -- 816 uses
 //! across the 23 C-extension gems, more than twice the next -- because every
 //! `rb_funcall(obj, rb_intern("each"), 0)` pays for one. So an `ID` is zeo's
-//! own `Symbol` id and nothing else: interning is the interner, and there is
-//! no second table to keep in step.
+//! own `Symbol` id moved up by [`FIRST_NAMED_ID`]: interning is the interner,
+//! and there is no second table to keep in step.
 //!
-//! That also makes `rb_id2sym` and `rb_sym2id` pure arithmetic, since a
-//! static Symbol `VALUE` is `(id << 8) | 0x0c` and the `id` in it IS the
-//! `Symbol`'s.
+//! The move leaves room for MRI's operator IDs. A one-character operator's
+//! `ID` IS its character there, and extensions spell it that way --
+//! `rb_funcall(x, '+', 1, y)` is the documented idiom, and date, bigdecimal
+//! and openssl all use it. It also keeps `0` free, which is C's "no such ID".
 
 use super::convert::{to_value, value_of};
 use super::value::{self, Value};
@@ -36,11 +37,42 @@ unsafe fn name_of(p: *const c_char, len: Option<usize>) -> String {
 }
 
 pub(super) fn intern(name: &str) -> Id {
-    Symbol::intern(name).to_u32() as Id
+    id_of(Symbol::intern(name))
 }
 
+/// The operators whose `ID` is their own character, from MRI's
+/// `template/id.h.tmpl`.
+const CHARACTER_OPERATORS: &[u8] = b"+-*/%<>!~^&|`";
+
+/// The first `ID` that is not an operator. MRI's own named IDs start past its
+/// last token number, which is under 256 too.
+const FIRST_NAMED_ID: Id = 256;
+
+/// The `ID` of a Symbol.
+pub(super) fn id_of(sym: Symbol) -> Id {
+    use std::sync::OnceLock;
+    static OPERATORS: OnceLock<Vec<(Symbol, Id)>> = OnceLock::new();
+    let operators = OPERATORS.get_or_init(|| {
+        let row = |&c: &u8| {
+            (
+                Symbol::intern(char::from(c).encode_utf8(&mut [0; 4])),
+                Id::from(c),
+            )
+        };
+        CHARACTER_OPERATORS.iter().map(row).collect()
+    });
+    operators
+        .iter()
+        .find(|(op, _)| *op == sym)
+        .map_or_else(|| sym.to_u32() as Id + FIRST_NAMED_ID, |(_, id)| *id)
+}
+
+/// The Symbol an `ID` names, the inverse of [`id_of`].
 pub(super) fn symbol_of(id: Id) -> Symbol {
-    Symbol::from_u32(id as u32)
+    match u8::try_from(id) {
+        Ok(c) => Symbol::intern(char::from(c).encode_utf8(&mut [0; 4])),
+        Err(_) => Symbol::from_u32((id - FIRST_NAMED_ID) as u32),
+    }
 }
 
 /// Truncating an out-of-range integer is the failure mode that turns a gem's
@@ -94,7 +126,7 @@ crate::cext_fn! {
         match unsafe { value_of(v) } {
             RubyValue::Str(s) => {
                 let (bytes, enc) = { let g = s.lock(); (g.bytes().to_vec(), g.encoding()) };
-                Ok(Symbol::intern_bytes(&bytes, enc).to_u32() as Id)
+                Ok(id_of(Symbol::intern_bytes(&bytes, enc)))
             }
             other => Err(zeo_rt::builtins::type_error!("{} is not a symbol nor a string",
                     zeo_rt::dispatch::class_name(other.class_id()).unwrap_or("Object".into()))),
@@ -107,7 +139,7 @@ crate::cext_fn! {
 
     fn rb_sym2id(v: Value) -> Id {
         match unsafe { value_of(v) } {
-            RubyValue::Symbol(s) => Ok(s.to_u32() as Id),
+            RubyValue::Symbol(s) => Ok(id_of(s)),
             other => Err(zeo_rt::builtins::type_error!("{} is not a symbol",
                     zeo_rt::dispatch::class_name(other.class_id()).unwrap_or("Object".into()))),
         }
@@ -218,14 +250,28 @@ mod tests {
     use crate::scope::Scope;
 
     #[test]
-    fn an_id_is_the_symbol_id_and_round_trips_through_the_value() {
+    fn an_id_round_trips_through_the_symbol_and_the_value() {
         let _scope = Scope::enter();
         let id = unsafe { rb_intern(c"each".as_ptr()) };
-        assert_eq!(id, Symbol::intern("each").to_u32() as Id);
+        assert_eq!(symbol_of(id), Symbol::intern("each"));
         let sym = unsafe { rb_id2sym(id) };
         assert!(value::is_static_symbol(sym));
         assert_eq!(unsafe { rb_sym2id(sym) }, id);
         assert_eq!(unsafe { rb_intern(c"each".as_ptr()) }, id, "not interned");
+    }
+
+    #[test]
+    fn a_one_character_operator_is_its_own_id() {
+        let _scope = Scope::enter();
+        for &c in CHARACTER_OPERATORS {
+            let name = char::from(c).to_string();
+            assert_eq!(intern(&name), Id::from(c), "{name}");
+            assert_eq!(symbol_of(Id::from(c)), Symbol::intern(&name));
+            let sym = unsafe { rb_id2sym(Id::from(c)) };
+            assert_eq!(unsafe { rb_sym2id(sym) }, Id::from(c), "{name}");
+        }
+        assert!(intern("**") >= FIRST_NAMED_ID);
+        assert!(intern("a") >= FIRST_NAMED_ID);
     }
 
     #[test]

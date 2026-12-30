@@ -160,13 +160,122 @@ impl Loader {
         let library = library.display().to_string();
         self.built_cexts
             .insert(memo_key, (library.clone(), init.clone()));
+        let siblings: Vec<(String, String)> = self.native_exts[gem]
+            .features()
+            .filter(|(i, _)| *i != idx)
+            .filter_map(|(i, name)| Some((name, libraries.get(i)?.display().to_string())))
+            .collect();
+        for (name, library) in siblings {
+            self.sibling_ext_unit(hir, name, &library);
+        }
+        let mut loaded = loaded_cext(hir, &library, init);
         self.record_gem(crate::gems::report::GemRecord {
             name: gem.to_string(),
             by: crate::gems::report::SatisfiedBy::CompiledExt {
                 library: library.clone(),
             },
         });
-        Ok(Some(loaded_cext(hir, &library, init)))
+        let ext = &self.native_exts[gem];
+        if let Some(source) = ext
+            .extconfs
+            .get(idx)
+            .and_then(|extconf| ext.gem_dir.join(extconf).parent().map(Path::to_path_buf))
+        {
+            self.demand_c_requires(hir, &source);
+            loaded.extend(self.c_superclasses(hir, gem, idx, &source)?);
+        }
+        Ok(Some(loaded))
+    }
+
+    /// The superclasses the extension's C declares, compiled in as Ruby that
+    /// runs right after the load -- see [`crate::cext::declared`].
+    fn c_superclasses(
+        &mut self,
+        hir: &mut Hir,
+        gem: &str,
+        idx: usize,
+        source: &Path,
+    ) -> PResult<Vec<NodeId>> {
+        // A class of a library zeo carries, once something here requires it.
+        let known = |name: &str| {
+            zeo_abi::BUILTINS.iter().any(|c| {
+                c.name == name && c.feature.is_none_or(|f| hir.activated_features.contains(f))
+            })
+        };
+        let Some(text) = crate::cext::declared::ruby_declarations(source, &known) else {
+            return Ok(Vec::new());
+        };
+        let file = LoadedFile {
+            canonical: PathBuf::from(format!("<zeo-cext>/{gem}-{idx}.rb")),
+            required_from: None,
+            package: Some(gem.to_string()),
+            box_id: 0,
+            // No file of the gem's, so `$LOADED_FEATURES` does not name it.
+            is_unit: true,
+        };
+        self.splice_source(hir, file, text.into(), None)
+    }
+
+    /// Makes another extension of a built gem answer a `require` only the
+    /// running program can name. Digest's `const_missing` builds
+    /// `"digest/md5"` from the constant, so no compile sees that feature,
+    /// though the gem build made its shared object along with this one's.
+    fn sibling_ext_unit(&mut self, hir: &mut Hir, feature: String, library: &str) {
+        // A Ruby file of that name comes first, as on ruby's load path
+        // (`digest/sha2` is both), and requires the extension itself.
+        let ruby_file = matches!(self.resolve_require(&feature), Ok(Some(_)));
+        if ruby_file
+            || self.builtin_wins(&feature)
+            || hir
+                .loader
+                .feature_units
+                .iter()
+                .any(|u| u.feature == feature)
+        {
+            return;
+        }
+        let library_path = Path::new(library);
+        let Some(init) = library_path.file_stem().and_then(|s| s.to_str()) else {
+            return;
+        };
+        let body = loaded_cext(hir, library, init.to_string());
+        hir.loader.feature_units.push(crate::hir::FeatureUnit {
+            feature,
+            aliases: Vec::new(),
+            absolute: library_path.with_extension("").display().to_string(),
+            body,
+        });
+    }
+
+    /// Compiles in what the extension's C requires by name.
+    ///
+    /// oj calls `rb_require("date")` and then reads `Date`. No Ruby in the
+    /// program says so, and a library nothing requires is left out of the
+    /// binary, so the run-time require found nothing to load. The C is on
+    /// disk here, and the name is a literal in it.
+    fn demand_c_requires(&mut self, hir: &mut Hir, source: &Path) {
+        for feature in crate::cext::c_requires(source) {
+            // One this compile cannot resolve is the run-time require's
+            // `LoadError` to raise.
+            let Ok(resolved) = self.resolve_require(&feature) else {
+                continue;
+            };
+            if self.builtin_wins(&feature) {
+                hir.activate_feature(canonical_ext_feature(&feature));
+            }
+            let Some((path, package)) = resolved else {
+                continue;
+            };
+            let Ok(canonical) = path.canonicalize() else {
+                continue;
+            };
+            if !self.required.contains(&(0, canonical.clone())) {
+                self.unit_only_targets.insert(canonical.clone());
+                hir.loader
+                    .single_unit_demand
+                    .insert((package, canonical, feature));
+            }
+        }
     }
 
     /// Whether a `require` of `feature` would reach a C extension THIS compile

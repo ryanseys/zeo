@@ -191,6 +191,41 @@ pub(crate) fn internal(name: &str) -> bool {
     name.starts_with("__")
 }
 
+/// The key a C extension's `@`-less name is filed under. The NUL keeps it
+/// apart from every name Ruby can spell.
+fn hidden_key(name: &str) -> String {
+    format!("__\0{name}")
+}
+
+/// Whether `name` is one [`hidden_key`] made.
+pub(crate) fn hidden(name: &str) -> bool {
+    name.starts_with("__\0")
+}
+
+/// `rb_ivar_get` for a name without an `@`: a value a C extension keeps on an
+/// object where Ruby code cannot see it.
+pub fn hidden_get(v: &RubyValue, name: &str) -> Option<RubyValue> {
+    let key = hidden_key(name);
+    match v {
+        RubyValue::Class(cid) => match crate::civars::class_ivar_get(cid.0, &key) {
+            RubyValue::Nil => None,
+            held => Some(held),
+        },
+        _ => get(v, &key),
+    }
+}
+
+/// `rb_ivar_set` for the same names.
+pub fn hidden_set(v: &RubyValue, name: &str, value: RubyValue) -> Result<(), crate::Signal> {
+    let key = hidden_key(name);
+    if let RubyValue::Class(cid) = v {
+        return crate::civars::class_ivar_set(cid.0, &key, value);
+    }
+    crate::builtins::check_frozen(v)?;
+    set(v, &key, value);
+    Ok(())
+}
+
 /// `v`'s ivar names (bare, no `@`) in assignment order, minus the internal
 /// ones.
 pub(crate) fn names(v: &RubyValue) -> Vec<String> {
@@ -286,6 +321,15 @@ mod tests {
         // The copy is independent: writing one must not touch the other.
         set(&to, "k", RubyValue::Int(5));
         assert!(matches!(get(&from, "k"), Some(RubyValue::Int(4))));
+    }
+
+    #[test]
+    fn a_hidden_name_is_kept_but_not_listed() {
+        let a = RubyValue::Array(array_new(Vec::new()));
+        assert!(hidden_set(&a, "io", RubyValue::Int(3)).is_ok());
+        assert!(matches!(hidden_get(&a, "io"), Some(RubyValue::Int(3))));
+        assert!(get(&a, "io").is_none());
+        assert!(names(&a).is_empty());
     }
 
     #[test]

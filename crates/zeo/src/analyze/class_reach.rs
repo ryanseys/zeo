@@ -443,6 +443,12 @@ fn mentioned_classes(hir: &Hir, set: &mut FSet<ClassId>) {
             | HirNode::Prepend(n)
             | HirNode::ClassMethodPrepend(n)
             | HirNode::Using(n) => note(n, &mut names),
+            // A reopened `class Time` runs its body with that class as `self`.
+            // Only the class it opens: zeo's own `class Encoding::...Error`
+            // would otherwise put `Encoding` in every program.
+            HirNode::ClassDef { name: n, .. } => {
+                names.insert(n.strip_prefix("::").unwrap_or(n));
+            }
             HirNode::QualifiedConstRead(scope, n) => {
                 note(scope, &mut names);
                 note(n, &mut names);

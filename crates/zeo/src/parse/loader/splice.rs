@@ -470,7 +470,7 @@ impl Loader {
     /// long as the lowering below reads the parse tree, so handing `add_file`
     /// an owned `String` meant copying every byte of every Ruby file the
     /// loader touched.
-    fn splice_source(
+    pub(super) fn splice_source(
         &mut self,
         hir: &mut Hir,
         file: LoadedFile,

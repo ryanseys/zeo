@@ -295,6 +295,15 @@ impl OverlayEntry {
     fn delta() -> OverlayEntry {
         OverlayEntry::default()
     }
+
+    /// The class's OWN `def self.name`: no longer an `extend`'s copy, nor
+    /// removed. The caller owes `api::lift_class_undef` once the map's lock is
+    /// dropped.
+    fn seat_class_method(&mut self, name: Symbol, body: RProc) {
+        self.class_methods.insert(name, body);
+        self.extended_class_methods.remove(&name);
+        self.class_removed.remove(&name);
+    }
 }
 
 struct OverlayMaps {
@@ -1251,14 +1260,32 @@ pub(crate) fn extended_modules(recv: &RubyValue) -> Vec<ClassId> {
 pub fn value_extends(recv: &RubyValue, target: ClassId) -> bool {
     let reaches =
         |m: ClassId| m == target || crate::dispatch::ancestors_of_value(m).contains(&target);
+    // A class's singleton class inherits its superclass's, so `Sub` answers
+    // for what its parent extended. A module it INCLUDES hands nothing over.
+    if let RubyValue::Class(cid) = recv {
+        let mut at = Some(*cid);
+        while let Some(class) = at {
+            if class_itself_extends(class, &reaches) {
+                return true;
+            }
+            at = superclass_of(class);
+        }
+        return false;
+    }
+    if GATES.load(Ordering::Relaxed) & GATE_ANY_EXTENDED == 0 {
+        return false;
+    }
+    dynamically_extends(recv, &reaches)
+}
+
+/// [`value_extends`] for `class`'s own singleton class.
+fn class_itself_extends(class: ClassId, reaches: &dyn Fn(ClassId) -> bool) -> bool {
     // A class body's own `extend M` is compile-time known and lives in the
     // registry, so it answers without the gate -- the gate only covers the
     // runtime map below.
-    if let RubyValue::Class(cid) = recv
-        && crate::dispatch::class_extends(*cid)
-            .iter()
-            .copied()
-            .any(reaches)
+    if crate::dispatch::class_extends(class)
+        .iter()
+        .any(|&m| reaches(m))
     {
         return true;
     }
@@ -1269,13 +1296,14 @@ pub fn value_extends(recv: &RubyValue, target: ClassId) -> bool {
     // is not in the extended list: the two verbs are recorded apart, because
     // a module reached BOTH ways holds two positions and one list cannot say
     // so. See `singleton_chain`.
-    if let RubyValue::Class(cid) = recv
-        && resolver::singleton_prepends_of(*cid)
-            .into_iter()
-            .any(reaches)
-    {
-        return true;
-    }
+    resolver::singleton_prepends_of(class)
+        .into_iter()
+        .any(reaches)
+        || dynamically_extends(&RubyValue::Class(class), reaches)
+}
+
+/// The run-time half of [`value_extends`].
+fn dynamically_extends(recv: &RubyValue, reaches: &dyn Fn(ClassId) -> bool) -> bool {
     let Some(key) = extend_key(recv) else {
         return false;
     };
@@ -1283,7 +1311,7 @@ pub fn value_extends(recv: &RubyValue, target: ClassId) -> bool {
     let Some(list) = r.get(&key) else {
         return false;
     };
-    list.iter().copied().any(reaches)
+    list.iter().any(|&m| reaches(m))
 }
 
 /// The real parent class of `cid` -- the first non-module entry after it in

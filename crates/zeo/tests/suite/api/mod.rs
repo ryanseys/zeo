@@ -8,6 +8,7 @@ mod bundler_parity;
 mod capi_sweep;
 mod cext_build;
 mod cext_data_object;
+mod cext_ruby_h;
 mod classes;
 mod concurrency;
 mod debuginfo;

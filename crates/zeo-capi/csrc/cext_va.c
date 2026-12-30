@@ -34,16 +34,17 @@ extern void rb_exc_raise(VALUE exc);
 extern VALUE zeo_cext_rescue2(VALUE (*body)(VALUE), VALUE barg,
                               VALUE (*resc)(VALUE, VALUE), VALUE rarg,
                               const VALUE *classes, int nclasses);
-extern int zeo_cext_scan_plan(const char *fmt, int *required, int *optional,
-                              int *splat, int *block);
-extern VALUE zeo_cext_scan_slice(int argc, const VALUE *argv, int from, int to);
+extern int zeo_cext_scan_slots(const char *fmt);
+extern int zeo_cext_scan_args(int kw_flag, int argc, const VALUE *argv,
+                              const char *fmt, VALUE **slots);
 /* `cext_fmt.c`: MRI's format, `PRIsVALUE` included. */
 extern int zeo_cext_vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap);
 
 /* MRI's own ceiling: `rb_funcall` past this is a bug in the extension, and
  * MRI's `rb_funcall` has the same fixed buffer for the same reason. */
 #define ZEO_MAX_ARGS 64
-/* `rb_scan_args` names at most this many slots; MRI's own limit is smaller. */
+/* `rb_scan_args` names at most this many slots: three digits, then a splat,
+ * keywords and a block, is 30. */
 #define ZEO_MAX_SLOTS 32
 /* A `rb_raise` message longer than this is truncated rather than heap-allocated
  * from a function that is about to unwind. MRI truncates at 256. */
@@ -164,55 +165,44 @@ VALUE rb_rescue(VALUE (*body)(VALUE), VALUE barg,
 /*
  * `rb_scan_args(argc, argv, fmt, ...)`.
  *
- * The format says how many required, optional, splat and block slots follow,
- * and each is a `VALUE *`. Rust parses the format (`zeo_cext_scan_plan`) and
- * slices the arguments (`zeo_cext_scan_slice`); this walks the slots, which
- * is the only part that needs `<stdarg.h>`.
- *
- * Answers how many positional arguments were consumed, as MRI does.
+ * The format says how many slots follow, and each is a `VALUE *`. Walking them
+ * is the only part that needs `<stdarg.h>`; Rust reads the format and fills
+ * them (`zeo_cext_scan_args`).
  */
+static int zeo_scan_args(int kw_flag, int argc, const VALUE *argv,
+                         const char *fmt, va_list ap)
+{
+    VALUE *slots[ZEO_MAX_SLOTS];
+    int i, n = zeo_cext_scan_slots(fmt);
+
+    for (i = 0; i < n; i++) {
+        slots[i] = va_arg(ap, VALUE *);
+    }
+    return zeo_cext_scan_args(kw_flag, argc, argv, fmt, slots);
+}
+
 int rb_scan_args(int argc, const VALUE *argv, const char *fmt, ...)
 {
-    int required = 0, optional = 0, splat = 0, block = 0;
     va_list ap;
-    int i, taken, given;
-    VALUE *slot;
-
-    if (!zeo_cext_scan_plan(fmt, &required, &optional, &splat, &block)) {
-        return 0;
-    }
-    if (argc < 0) {
-        argc = 0;
-    }
+    int given;
 
     va_start(ap, fmt);
-    /* Required, then optional: an optional slot with no argument is Qnil. */
-    given = argc;
-    taken = required + optional;
-    if (taken > given) {
-        taken = given;
-    }
-    for (i = 0; i < required + optional; i++) {
-        slot = va_arg(ap, VALUE *);
-        if (slot != NULL) {
-            *slot = (i < taken) ? argv[i] : (VALUE)0x04 /* Qnil */;
-        }
-    }
-    if (splat) {
-        slot = va_arg(ap, VALUE *);
-        if (slot != NULL) {
-            *slot = zeo_cext_scan_slice(argc, argv, taken, argc);
-        }
-        taken = argc;
-    }
-    if (block) {
-        slot = va_arg(ap, VALUE *);
-        if (slot != NULL) {
-            *slot = (VALUE)0x04; /* Qnil: the block is not in argv */
-        }
-    }
+    /* 0 is RB_SCAN_ARGS_PASS_CALLED_KEYWORDS: the running call decides. */
+    given = zeo_scan_args(0, argc, argv, fmt, ap);
     va_end(ap);
-    return taken;
+    return given;
+}
+
+/* `rb_scan_args_kw(kw_flag, argc, argv, fmt, ...)`: the caller decides. */
+int rb_scan_args_kw(int kw_flag, int argc, const VALUE *argv, const char *fmt, ...)
+{
+    va_list ap;
+    int given;
+
+    va_start(ap, fmt);
+    given = zeo_scan_args(kw_flag, argc, argv, fmt, ap);
+    va_end(ap);
+    return given;
 }
 
 /* Implemented in Rust: the array-taking workers behind the three variadic
@@ -357,57 +347,6 @@ VALUE rb_struct_define_without_accessor_under(VALUE outer, const char *name,
     n = zeo_collect_names(ap, members);
     va_end(ap);
     return zeo_cext_struct_define_noaccessor(outer, name, super, members, n);
-}
-
-/*
- * `rb_scan_args_kw(kw_splat, argc, argv, fmt, ...)`.
- *
- * zeo peels a trailing keyword Hash from the argument list at the call, so
- * `kw_splat` describes a distinction that is already gone by the time a C
- * body runs. The rest is `rb_scan_args` exactly.
- */
-int rb_scan_args_kw(int kw_splat, int argc, const VALUE *argv, const char *fmt, ...)
-{
-    int required = 0, optional = 0, splat = 0, block = 0;
-    va_list ap;
-    int i, taken, given;
-    VALUE *slot;
-
-    (void)kw_splat;
-    if (!zeo_cext_scan_plan(fmt, &required, &optional, &splat, &block)) {
-        return 0;
-    }
-    if (argc < 0) {
-        argc = 0;
-    }
-
-    va_start(ap, fmt);
-    given = argc;
-    taken = required + optional;
-    if (taken > given) {
-        taken = given;
-    }
-    for (i = 0; i < required + optional; i++) {
-        slot = va_arg(ap, VALUE *);
-        if (slot != NULL) {
-            *slot = (i < taken) ? argv[i] : (VALUE)0x04 /* Qnil */;
-        }
-    }
-    if (splat) {
-        slot = va_arg(ap, VALUE *);
-        if (slot != NULL) {
-            *slot = zeo_cext_scan_slice(argc, argv, taken, argc);
-        }
-        taken = argc;
-    }
-    if (block) {
-        slot = va_arg(ap, VALUE *);
-        if (slot != NULL) {
-            *slot = (VALUE)0x04;
-        }
-    }
-    va_end(ap);
-    return taken;
 }
 
 /*

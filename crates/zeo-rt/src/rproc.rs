@@ -540,7 +540,8 @@ impl RProc {
 
     /// Where this Proc was written, if codegen supplied it.
     pub fn location(&self) -> Option<(&'static str, u32)> {
-        self.0.location
+        let (file, line) = self.0.location?;
+        Some((crate::frames::display_file(file), line))
     }
 
     /// Resolve a non-lambda Proc's `Signal::Return` against its captured home:

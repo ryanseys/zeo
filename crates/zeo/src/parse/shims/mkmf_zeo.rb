@@ -46,7 +46,7 @@ module MakeMakefile
     def try_func(func, libs, headers = nil, opt = "", &b)
       src = zeo_probe_source(func, headers)
       return super unless src
-      try_compile(src, opt, &b) || super
+      try_compile(src, "#{opt} -Werror=implicit-function-declaration", &b) || super
     end
 
     private
@@ -70,7 +70,8 @@ module MakeMakefile
       when /\)\z/
         # `f(args)`: upstream emits NO `extern` for this shape, so its program
         # already depends on the header declaration -- the only thing zeo drops
-        # is the link. `""` in the argument list stands for a writable buffer,
+        # is the link. An older C compiler only warns about an undeclared call,
+        # so `try_func` turns that warning into an error. `""` in the argument list stands for a writable buffer,
         # which upstream substitutes for a local; do the same or the call will
         # not compile.
         strvars = []

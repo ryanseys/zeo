@@ -93,11 +93,11 @@ crate::cext_fn! {
         if exc == 0 {
             return Err(zeo_rt::builtins::runtime_error!("{}", msg));
         }
-        Err(raise_with(&unsafe { value_of(exc) }, msg))
+        Err(with_cause(raise_with(&unsafe { value_of(exc) }, msg)))
     }
 
     fn rb_exc_raise(exc: Value) -> Value {
-        Err(Signal::Raise(unsafe { value_of(exc) }))
+        Err(with_cause(Signal::Raise(unsafe { value_of(exc) })))
     }
 
     /// `rb_bug` is MRI's "the interpreter is broken" exit. It is not
@@ -150,7 +150,7 @@ crate::cext_fn! {
     fn zeo_cext_rescue2(
         body: unsafe extern "C-unwind" fn(Value) -> Value,
         barg: Value,
-        resc: unsafe extern "C-unwind" fn(Value, Value) -> Value,
+        resc: Option<unsafe extern "C-unwind" fn(Value, Value) -> Value>,
         rarg: Value,
         classes: *const Value,
         nclasses: c_int,
@@ -160,6 +160,10 @@ crate::cext_fn! {
             Ok(v) => Ok(v),
             Err(Signal::Raise(exc)) if rescued_by(&exc, &wanted) => {
                 set_errinfo(&Signal::Raise(exc.clone()));
+                // No handler means "swallow it": zlib rescues its close so.
+                let Some(resc) = resc else {
+                    return Ok(value::Q_NIL);
+                };
                 let e = to_value(&exc)?;
                 super::unwind::protect(|| unsafe { resc(rarg, e) })
             }
@@ -167,40 +171,103 @@ crate::cext_fn! {
         }
     }
 
-    /// `rb_scan_args`'s format parser. The slots themselves are walked in
-    /// `csrc/cext_va.c`, which is the only part that needs a `va_list`.
-    fn zeo_cext_scan_plan(
-        fmt: *const c_char,
-        required: *mut c_int,
-        optional: *mut c_int,
-        splat: *mut c_int,
-        block: *mut c_int,
-    ) -> c_int {
-        let Some((r, o, s, b)) = scan_args_plan(&unsafe { cstr(fmt) }) else {
-            return Ok(0);
-        };
-        // SAFETY: four `int` slots the caller owns.
-        unsafe {
-            required.write(r as c_int);
-            optional.write(o as c_int);
-            splat.write(c_int::from(s));
-            block.write(c_int::from(b));
-        }
-        Ok(1)
+    /// How many `VALUE *` slots an `rb_scan_args` format names, so that
+    /// `csrc/cext_va.c` knows how many to read from its `va_list`.
+    fn zeo_cext_scan_slots(fmt: *const c_char) -> c_int {
+        // SAFETY: the extension's own format string.
+        let fmt = unsafe { cstr(fmt) };
+        let plan = scan_args_plan(&fmt).ok_or_else(|| bad_scan_format(&fmt))?;
+        Ok(plan.slots() as c_int)
     }
 
-    /// `rb_scan_args`'s splat slot: `argv[from..to]` as an Array.
-    fn zeo_cext_scan_slice(argc: c_int, argv: *const Value, from: c_int, to: c_int) -> Value {
-        let all = unsafe { args_of(argc, argv) };
-        let lo = from.max(0) as usize;
-        let hi = (to.max(0) as usize).min(all.len());
-        let rest = all.get(lo..hi).unwrap_or(&[]).to_vec();
-        to_value(&RubyValue::Array(zeo_rt::value::collections::array_new(rest)))
+    /// `rb_scan_args`'s body, over the slots the shim collected. A slot may be
+    /// NULL, which skips that argument.
+    fn zeo_cext_scan_args(
+        kw_flag: c_int,
+        argc: c_int,
+        argv: *const Value,
+        fmt: *const c_char,
+        slots: *const *mut Value,
+    ) -> c_int {
+        // SAFETY: the extension's own format string.
+        let fmt = unsafe { cstr(fmt) };
+        let plan = scan_args_plan(&fmt).ok_or_else(|| bad_scan_format(&fmt))?;
+        let mut args: &[Value] = if argc > 0 && !argv.is_null() {
+            // SAFETY: the extension's own `argc`/`argv`.
+            unsafe { std::slice::from_raw_parts(argv, argc as usize) }
+        } else {
+            &[]
+        };
+        let mut keywords = value::Q_NIL;
+        if plan.keywords && let Some((&last, rest)) = args.split_last() {
+            // SAFETY: one of the extension's own arguments.
+            let last = unsafe { value_of(last) };
+            // The three `RB_SCAN_ARGS_*` flags: as called, always, and
+            // whenever the last argument is a Hash.
+            let taken = match kw_flag {
+                0 => keywords_given(),
+                1 => true,
+                3 => matches!(last, RubyValue::Hash(_)),
+                _ => false,
+            };
+            if taken {
+                keywords = to_value(&super::object::send(&last, "dup", &[])?)?;
+                args = rest;
+            }
+        }
+
+        let required = plan.lead + plan.trail;
+        let most = required + plan.optional;
+        if args.len() < required || (!plan.splat && args.len() > most) {
+            let wanted = match (plan.splat, plan.optional) {
+                (true, _) => format!("{required}+"),
+                (false, 0) => required.to_string(),
+                (false, _) => format!("{required}..{most}"),
+            };
+            return Err(zeo_rt::dispatch::wrong_arity(args.len(), &wanted));
+        }
+
+        let (front, trail) = args.split_at(args.len() - plan.trail);
+        let mut values: Vec<Value> = (0..plan.lead + plan.optional)
+            .map(|i| front.get(i).copied().unwrap_or(value::Q_NIL))
+            .collect();
+        if plan.splat {
+            let rest = front.get(plan.lead + plan.optional..).unwrap_or(&[]);
+            // SAFETY: the same.
+            let rest = rest.iter().map(|&v| unsafe { value_of(v) }).collect();
+            values.push(to_value(&RubyValue::Array(
+                zeo_rt::value::collections::array_new(rest),
+            ))?);
+        }
+        values.extend_from_slice(trail);
+        if plan.keywords {
+            values.push(keywords);
+        }
+        if plan.block {
+            values.push(to_value(&current_block().unwrap_or(RubyValue::Nil))?);
+        }
+        for (i, v) in values.into_iter().enumerate() {
+            // SAFETY: the shim read `plan.slots()` pointers, and each is
+            // the extension's own local or NULL.
+            unsafe {
+                let slot = *slots.add(i);
+                if !slot.is_null() {
+                    slot.write(v);
+                }
+            }
+        }
+        Ok(args.len() as c_int)
     }
 
     /// `rb_jump_tag(state)`: leave with the pending exception `rb_protect`
     /// left behind. An extension calls it to re-raise after cleaning up.
+    ///
+    /// What `rb_protect` stopped need not be an exception: a block that
+    /// `return`s or `break`s out of `Psych.parse_stream` leaves through here.
     fn rb_jump_tag(_state: c_int) -> Value {
+        if let Some(jump) = JUMP.with_borrow_mut(Option::take) {
+            return Err(jump);
+        }
         Err(ERRINFO.with_borrow_mut(Option::take).map_or_else(
             || zeo_rt::builtins::runtime_error!("rb_jump_tag with no pending exception"),
             Signal::Raise,
@@ -322,12 +389,24 @@ thread_local! {
     /// it is cleared or re-raised. Thread-local, as `$!` is.
     static ERRINFO: std::cell::RefCell<Option<RubyValue>> =
         const { std::cell::RefCell::new(None) };
+
+    /// The `break`, `return` or `throw` that `rb_protect` caught, for
+    /// `rb_jump_tag` to resume. Apart from [`ERRINFO`] because it is not an
+    /// exception and `rb_errinfo` must not show one.
+    static JUMP: std::cell::RefCell<Option<Signal>> =
+        const { std::cell::RefCell::new(None) };
 }
 
+/// Record what a protected call left with. The latest one is what
+/// `rb_jump_tag` resumes, so an exception drops an older jump.
 pub(super) fn set_errinfo(sig: &Signal) {
-    if let Signal::Raise(e) = sig {
+    let jump = if let Signal::Raise(e) = sig {
         ERRINFO.with_borrow_mut(|slot| *slot = Some(e.clone()));
-    }
+        None
+    } else {
+        Some(sig.clone())
+    };
+    JUMP.with_borrow_mut(|slot| *slot = jump);
 }
 
 /// A C global holding a `VALUE`, kept alive for the process.
@@ -370,6 +449,14 @@ fn rescued_by(exc: &RubyValue, classes: &[RubyValue]) -> bool {
         return zeo_rt::dispatch::is_a(exc.class_id(), zeo_abi::exc_id(4));
     }
     classes.iter().any(|c| value_is_a(exc, c))
+}
+
+/// A raise C asked for: `$!` becomes the cause, as in `Kernel#raise`.
+fn with_cause(sig: Signal) -> Signal {
+    match sig {
+        Signal::Raise(exc) => Signal::Raise(zeo_rt::dispatch::raise_with_cause(exc)),
+        other => other,
+    }
 }
 
 /// Build the exception `rb_raise` asks for. `exc` is a class in every census
@@ -438,16 +525,17 @@ pub(super) fn current_block() -> Option<RubyValue> {
 // its receiver here for the length of the call. Separate from `BLOCKS` because
 // `rb_iterate` pushes a block frame without being a method call.
 thread_local! {
-    static RECEIVERS: std::cell::RefCell<Vec<RubyValue>> =
+    static RECEIVERS: std::cell::RefCell<Vec<(RubyValue, bool)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Park `recv` for the length of one C method call.
+/// Park `recv` for the length of one C method call, and whether the call
+/// wrote keywords -- `rb_keyword_given_p` asks the same frame.
 pub(super) struct MethodFrame;
 
 impl MethodFrame {
-    pub(super) fn enter(recv: RubyValue) -> MethodFrame {
-        RECEIVERS.with_borrow_mut(|r| r.push(recv));
+    pub(super) fn enter(recv: RubyValue, keywords: bool) -> MethodFrame {
+        RECEIVERS.with_borrow_mut(|r| r.push((recv, keywords)));
         MethodFrame
     }
 }
@@ -459,7 +547,79 @@ impl Drop for MethodFrame {
 }
 
 pub(super) fn current_receiver() -> Option<RubyValue> {
-    RECEIVERS.with_borrow(|r| r.last().cloned())
+    RECEIVERS.with_borrow(|r| r.last().map(|(recv, _)| recv.clone()))
+}
+
+/// Whether the running C method was called with keywords.
+pub(super) fn keywords_given() -> bool {
+    RECEIVERS.with_borrow(|r| r.last().is_some_and(|&(_, keywords)| keywords))
+}
+
+/// Run `call` with the arguments a `_kw` entry was given.
+///
+/// A nonzero `kw` says the last argument is a keyword Hash. zeo carries that
+/// as a mark on the Hash itself, so the call gets a marked COPY -- the Hash the
+/// extension holds stays an ordinary one -- and an empty Hash is no argument at
+/// all, which is what `f(**{})` means.
+///
+/// # Safety
+/// `argv` must name `argc` readable `VALUE`s.
+pub(super) unsafe fn with_keywords(
+    argc: c_int,
+    argv: *const Value,
+    kw: c_int,
+    call: impl FnOnce(c_int, *const Value) -> Result<Value, Signal>,
+) -> Result<Value, Signal> {
+    if kw == 0 || argc <= 0 || argv.is_null() {
+        return call(argc, argv);
+    }
+    // SAFETY: the caller's contract.
+    let mut args = unsafe { std::slice::from_raw_parts(argv, argc as usize) }.to_vec();
+    // SAFETY: `argc` is positive, and each is a live `VALUE`.
+    let Some(marked) = marked_keywords(unsafe { value_of(args[args.len() - 1]) }) else {
+        return call(argc, argv);
+    };
+    args.pop();
+    if let Some(marked) = marked {
+        args.push(to_value(&marked)?);
+    }
+    call(args.len() as c_int, args.as_ptr())
+}
+
+/// [`with_keywords`] for the entries that take their arguments in an Array.
+///
+/// # Safety
+/// `args` is a live `VALUE`.
+pub(super) unsafe fn array_with_keywords(args: Value, kw: c_int) -> Result<Value, Signal> {
+    // SAFETY: the caller's contract.
+    let RubyValue::Array(list) = (unsafe { value_of(args) }) else {
+        return Ok(args);
+    };
+    let mut list = list.lock().to_vec();
+    let marked = list.last().cloned().and_then(marked_keywords);
+    let (true, Some(marked)) = (kw != 0, marked) else {
+        return Ok(args);
+    };
+    list.pop();
+    list.extend(marked);
+    to_value(&RubyValue::Array(zeo_rt::value::collections::array_new(
+        list,
+    )))
+}
+
+/// `last` as the keywords of a call: `Some(None)` when it holds none, and
+/// `None` when it is not a Hash and so cannot be keywords.
+fn marked_keywords(last: RubyValue) -> Option<Option<RubyValue>> {
+    let RubyValue::Hash(h) = last else {
+        return None;
+    };
+    let pairs: Vec<_> = h.lock().values().cloned().collect();
+    if pairs.is_empty() {
+        return Some(None);
+    }
+    let copy = zeo_rt::value::collections::hash_new(pairs);
+    zeo_rt::value::collections::hash_mark_kwargs(&copy);
+    Some(Some(RubyValue::Hash(copy)))
 }
 
 pub(super) fn yield_to_block(args: &[RubyValue]) -> Result<RubyValue, Signal> {
@@ -480,35 +640,58 @@ fn value_is_a(v: &RubyValue, klass: &RubyValue) -> bool {
     }
 }
 
-/// `rb_scan_args`'s runtime half, minus the varargs.
+/// What an `rb_scan_args` format asks for: `"12*:&"` is one leading required
+/// argument, two optional ones, a splat, keywords and the block. A digit after
+/// the splat, or a third digit, is the required arguments at the end.
 ///
-/// The C prototype is `rb_scan_args(argc, argv, fmt, ...)` with one `VALUE *`
-/// per slot the format names, and reading those is the same varargs problem
-/// `rb_raise` has. So the format is PARSED here and the slots are filled by
-/// the shim in `csrc/cext_jmp.c`, which knows the count before it walks them.
-///
-/// Returns how many positional arguments were consumed.
-pub fn scan_args_plan(fmt: &str) -> Option<(usize, usize, bool, bool)> {
-    let mut chars = fmt.chars().peekable();
-    let digit = |c: Option<&char>| c.and_then(|c| c.to_digit(10)).map(|d| d as usize);
-    let required = digit(chars.peek()).inspect(|_d| {
-        chars.next();
-    })?;
-    let optional = digit(chars.peek()).unwrap_or(0);
-    if optional > 0 || chars.peek() == Some(&'0') {
-        chars.next();
+/// `ruby.h` parses a constant format itself when the extension is compiled with
+/// optimization. This serves every other call.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ScanPlan {
+    pub lead: usize,
+    pub optional: usize,
+    pub trail: usize,
+    pub splat: bool,
+    pub keywords: bool,
+    pub block: bool,
+}
+
+impl ScanPlan {
+    fn slots(&self) -> usize {
+        self.lead
+            + self.optional
+            + self.trail
+            + usize::from(self.splat)
+            + usize::from(self.keywords)
+            + usize::from(self.block)
     }
-    let mut splat = false;
-    let mut block = false;
-    for c in chars {
-        match c {
-            '*' => splat = true,
-            '&' => block = true,
-            ':' => {}
-            _ => return None,
-        }
+}
+
+fn bad_scan_format(fmt: &str) -> Signal {
+    zeo_rt::builtins::runtime_error!("bad scan arg format: {fmt}")
+}
+
+/// `None` for a format MRI refuses.
+pub fn scan_args_plan(fmt: &str) -> Option<ScanPlan> {
+    let mut rest = fmt.bytes().peekable();
+    let mut digits = [0; 2];
+    for d in &mut digits {
+        let Some(c) = rest.next_if(u8::is_ascii_digit) else {
+            break;
+        };
+        *d = usize::from(c - b'0');
     }
-    Some((required, optional, splat, block))
+    let splat = rest.next_if_eq(&b'*').is_some();
+    let trail = rest.next_if(u8::is_ascii_digit);
+    let plan = ScanPlan {
+        lead: digits[0],
+        optional: digits[1],
+        trail: trail.map_or(0, |c| usize::from(c - b'0')),
+        splat,
+        keywords: rest.next_if_eq(&b':').is_some(),
+        block: rest.next_if_eq(&b'&').is_some(),
+    };
+    rest.next().is_none().then_some(plan)
 }
 
 #[cfg(test)]
@@ -585,17 +768,41 @@ mod tests {
     }
 
     /// `rb_scan_args("12*&")` means one required, two optional, a splat and a
-    /// block. Getting the split wrong silently shifts every argument.
+    /// block slot.
     #[test]
-    fn a_scan_args_format_parses_into_its_four_parts() {
-        assert_eq!(scan_args_plan("0"), Some((0, 0, false, false)));
-        assert_eq!(scan_args_plan("11"), Some((1, 1, false, false)));
-        assert_eq!(scan_args_plan("12*&"), Some((1, 2, true, true)));
-        assert_eq!(scan_args_plan("2"), Some((2, 0, false, false)));
+    fn a_scan_args_format_parses_into_its_parts() {
+        let plan = |lead, optional, trail| ScanPlan {
+            lead,
+            optional,
+            trail,
+            ..ScanPlan::default()
+        };
+        assert_eq!(scan_args_plan("0"), Some(plan(0, 0, 0)));
+        assert_eq!(scan_args_plan("11"), Some(plan(1, 1, 0)));
+        assert_eq!(scan_args_plan("101"), Some(plan(1, 0, 1)));
         assert_eq!(
-            scan_args_plan("*"),
-            None,
-            "a format must start with a digit"
+            scan_args_plan("12*&"),
+            Some(ScanPlan {
+                splat: true,
+                block: true,
+                ..plan(1, 2, 0)
+            })
         );
+        assert_eq!(
+            scan_args_plan("02:"),
+            Some(ScanPlan {
+                keywords: true,
+                ..plan(0, 2, 0)
+            })
+        );
+        assert_eq!(
+            scan_args_plan("1*1"),
+            Some(ScanPlan {
+                splat: true,
+                ..plan(1, 0, 1)
+            })
+        );
+        assert_eq!(scan_args_plan("1&:"), None, "MRI fixes the order");
+        assert_eq!(scan_args_plan("1x"), None);
     }
 }

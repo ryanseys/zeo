@@ -22,6 +22,7 @@
 //! The difference is visible: `Foo::Errno` raises where `Foo.const_get(:Errno)`
 //! answers, and that is the `exclude` flag zeo's `const_get_scoped` carries.
 
+use super::call::with_keywords;
 use super::convert::{to_value, value_of};
 use super::symbol::{Id, symbol_of};
 use super::value::{self, Value};
@@ -123,8 +124,33 @@ fn missing_const(owner: ClassId, name: &str) -> Signal {
 unsafe fn const_get_in(v: Value, id: Id, scope: Scope) -> Result<Value, Signal> {
     let owner = unsafe { as_class(v)? };
     let name = symbol_of(id).name_str().to_string();
-    let found = const_lookup(owner, &name, scope).ok_or_else(|| missing_const(owner, &name))?;
-    to_value(&found)
+    if let Some(found) = const_lookup(owner, &name, scope) {
+        return to_value(&found);
+    }
+    // MRI's miss runs a pending `autoload` and then `const_missing`, which is
+    // how `Digest::SHA256` and prism's node classes arrive. `const_get` does
+    // both, and words the final refusal.
+    // SAFETY: the caller's contract.
+    let module = unsafe { value_of(v) };
+    let name = RubyValue::Symbol(Symbol::intern(&name));
+    let inherit = RubyValue::Bool(!matches!(scope, Scope::Own));
+    to_value(&send(&module, "const_get", &[name, inherit])?)
+}
+
+/// `rb_const_defined`'s answer. An `autoload` announces its constant when it is
+/// declared, so a pending one counts and nothing is loaded.
+fn const_defined_in(owner: ClassId, name: &str, scope: Scope) -> bool {
+    let pending = |c: ClassId| zeo_rt::features::has_pending_autoload(c.0, name);
+    const_lookup(owner, name, scope).is_some()
+        || match scope {
+            Scope::Own => pending(owner),
+            Scope::From | Scope::Full => {
+                zeo_rt::dispatch::ancestors_of_value(owner)
+                    .iter()
+                    .any(|&c| pending(c))
+                    || (matches!(scope, Scope::Full) && pending(zeo_abi::OBJECT_CLASS))
+            }
+        }
 }
 
 /// MRI's `rb_class_real`: walk past the singleton and `ICLASS` links to the
@@ -134,6 +160,34 @@ fn real_class(cid: ClassId) -> ClassId {
     zeo_rt::runtime_meta::singleton_class_owner(cid)
         .and_then(|owner| zeo_rt::dispatch::class_name(owner).map(|_| owner))
         .map_or(cid, real_class)
+}
+
+/// `rb_class_new_instance`'s body: `Class#new`, whatever the class's own
+/// `new` says. An extension defines `StringIO.new` in C and calls this from
+/// inside it, so sending `new` there would come straight back.
+///
+/// A class with no `new` of its own still takes the send, because a builtin's
+/// `new` row is the only thing that can construct one.
+///
+/// # Safety
+/// `klass` is a live `VALUE` and `argv` holds `argc` of them.
+unsafe fn new_instance(klass: Value, argc: c_int, argv: *const Value) -> Result<Value, Signal> {
+    // SAFETY: the caller's contract, here and below.
+    let cid = unsafe { as_class(klass)? };
+    let new = Symbol::intern("new");
+    let overridden = zeo_rt::dispatch::ancestors_of_value(cid)
+        .iter()
+        .any(|&c| zeo_rt::dispatch::class_defines_own_class_method(c, new));
+    if !overridden {
+        // SAFETY: as above.
+        return unsafe { send_argv(klass, "new", argc, argv) };
+    }
+    // SAFETY: as above.
+    let obj = send(&unsafe { value_of(klass) }, "allocate", &[])?;
+    // SAFETY: as above.
+    let args = unsafe { args_of(argc, argv) };
+    zeo_rt::dispatch::send_value(&obj, Symbol::intern("initialize"), &args, None)?;
+    to_value(&obj)
 }
 
 crate::cext_fn! {
@@ -157,11 +211,14 @@ crate::cext_fn! {
         Ok(())
     }
 
-    /// `rb_obj_call_init_kw`. zeo peels a trailing keyword Hash from the
-    /// argument list itself, so the `kw_splat` flag adds nothing here.
-    fn rb_obj_call_init_kw(obj: Value, argc: c_int, argv: *const Value, _kw: c_int) -> () {
-        unsafe { rb_obj_call_init(obj, argc, argv);
-        Ok(()) }
+    fn rb_obj_call_init_kw(obj: Value, argc: c_int, argv: *const Value, kw: c_int) -> () {
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                rb_obj_call_init(obj, argc, argv);
+                Ok(value::Q_NIL)
+            })?;
+        }
+        Ok(())
     }
 
     /// `rb_obj_as_string(v)`: `to_s`, and a non-String answer is stringified
@@ -291,15 +348,26 @@ crate::cext_fn! {
     }
 
     fn rb_class_new_instance(argc: c_int, argv: *const Value, klass: Value) -> Value {
-        unsafe { send_argv(klass, "new", argc, argv) }
+        unsafe { new_instance(klass, argc, argv) }
     }
 
-    fn rb_class_new_instance_kw(argc: c_int, argv: *const Value, klass: Value, _kw: c_int) -> Value {
-        unsafe { send_argv(klass, "new", argc, argv) }
+    fn rb_class_new_instance_kw(argc: c_int, argv: *const Value, klass: Value, kw: c_int) -> Value {
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                new_instance(klass, argc, argv)
+            })
+        }
     }
 
     fn rb_class_new_instance_pass_kw(argc: c_int, argv: *const Value, klass: Value) -> Value {
-        unsafe { send_argv(klass, "new", argc, argv) }
+        let kw = c_int::from(super::call::keywords_given());
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                new_instance(klass, argc, argv)
+            })
+        }
     }
 
     /// `rb_class_get_superclass`. A Module has none, and MRI answers `Qfalse`
@@ -441,20 +509,17 @@ crate::cext_fn! {
 
     fn rb_const_defined(m: Value, id: Id) -> c_int {
         let owner = unsafe { as_class(m)? };
-        let name = symbol_of(id).name_str().to_string();
-        Ok(c_int::from(const_lookup(owner, &name, Scope::Full).is_some()))
+        Ok(c_int::from(const_defined_in(owner, symbol_of(id).name_str(), Scope::Full)))
     }
 
     fn rb_const_defined_at(m: Value, id: Id) -> c_int {
         let owner = unsafe { as_class(m)? };
-        let name = symbol_of(id).name_str().to_string();
-        Ok(c_int::from(const_lookup(owner, &name, Scope::Own).is_some()))
+        Ok(c_int::from(const_defined_in(owner, symbol_of(id).name_str(), Scope::Own)))
     }
 
     fn rb_const_defined_from(m: Value, id: Id) -> c_int {
         let owner = unsafe { as_class(m)? };
-        let name = symbol_of(id).name_str().to_string();
-        Ok(c_int::from(const_lookup(owner, &name, Scope::From).is_some()))
+        Ok(c_int::from(const_defined_in(owner, symbol_of(id).name_str(), Scope::From)))
     }
 
     fn rb_const_set(m: Value, id: Id, val: Value) -> () {
@@ -480,26 +545,25 @@ crate::cext_fn! {
 
     // ---- instance and class variables ----------------------------------
 
-    /// `rb_iv_get(obj, "@x")`. The `@` is part of the name an extension
-    /// writes, and MRI keeps it -- so a caller passing `"x"` gets a
-    /// `NameError` here as it would there.
+    /// `rb_iv_get(obj, "@x")`: `rb_ivar_get` by name.
     fn rb_iv_get(obj: Value, name: *const c_char) -> Value {
         let recv = unsafe { value_of(obj) };
-        let n = ivar_name(&unsafe { cstr(name) });
-        to_value(&zeo_rt::dispatch::instance_variable_get(&recv, &n)?)
+        to_value(&ivar_read(&recv, &unsafe { cstr(name) })?)
     }
 
     fn rb_iv_set(obj: Value, name: *const c_char, val: Value) -> Value {
         let recv = unsafe { value_of(obj) };
-        let n = ivar_name(&unsafe { cstr(name) });
-        zeo_rt::dispatch::instance_variable_set(&recv, &n, unsafe { value_of(val) })?;
+        ivar_write(&recv, &unsafe { cstr(name) }, unsafe { value_of(val) })?;
         Ok(val)
     }
 
     fn rb_ivar_defined(obj: Value, id: Id) -> Value {
         let recv = unsafe { value_of(obj) };
-        let bare = symbol_of(id).name_str().trim_start_matches('@').to_string();
-        Ok(super::convert::boolean(zeo_rt::dispatch::ivar_defined(&recv, &bare)))
+        let name = symbol_of(id).name_str();
+        Ok(super::convert::boolean(match name.strip_prefix('@') {
+            Some(bare) => zeo_rt::dispatch::ivar_defined(&recv, bare),
+            None => zeo_rt::value_ivars::hidden_get(&recv, name).is_some(),
+        }))
     }
 
     fn rb_ivar_count(obj: Value) -> usize {
@@ -525,7 +589,7 @@ crate::cext_fn! {
         for name in names {
             let val = zeo_rt::dispatch::instance_variable_get(&recv, &name)?;
             let RubyValue::Symbol(s) = &name else { continue };
-            let (id, val) = ((*s).to_u32() as Id, to_value(&val)?);
+            let (id, val) = (super::symbol::id_of(*s), to_value(&val)?);
             let go = super::unwind::protect(|| unsafe { f(id, val, arg) })?;
             if go != 0 {
                 break;
@@ -708,7 +772,7 @@ crate::cext_fn! {
     fn rb_to_id(v: Value) -> Id {
         let recv = unsafe { value_of(v) };
         match must_convert(&recv, "to_sym", "Symbol")? {
-            RubyValue::Symbol(s) => Ok(s.to_u32() as Id),
+            RubyValue::Symbol(s) => Ok(super::symbol::id_of(s)),
             other => Err(wrong_arg_type(&other, "Symbol")),
         }
     }
@@ -733,7 +797,7 @@ crate::cext_fn! {
         match Symbol::interned(&name) {
             Some(sym) => {
                 unsafe { slot.write(to_value(&RubyValue::Symbol(sym))?) };
-                Ok(sym.to_u32() as Id)
+                Ok(super::symbol::id_of(sym))
             }
             None => Ok(0),
         }
@@ -762,7 +826,7 @@ crate::cext_fn! {
     fn rb_check_id_cstr(p: *const c_char, len: c_long, _enc: *const std::ffi::c_void) -> Id {
         let bytes = unsafe { super::string::borrow_bytes(p, len) };
         let name = String::from_utf8_lossy(&bytes).into_owned();
-        Ok(Symbol::interned(&name).map_or(0, |s| s.to_u32() as Id))
+        Ok(Symbol::interned(&name).map_or(0, super::symbol::id_of))
     }
 
     fn rb_check_symbol_cstr(p: *const c_char, len: c_long, enc: *const std::ffi::c_void) -> Value {
@@ -854,17 +918,27 @@ crate::cext_fn! {
     }
 }
 
-/// `"x"` and `"@x"` both mean `@x` to `rb_iv_get`. MRI's own entry takes the
-/// name with the sigil, and every use in the census writes it -- but the
-/// bare form costs one comparison to accept and would otherwise be a
-/// `NameError` naming a variable the extension believes it set.
-fn ivar_name(name: &str) -> RubyValue {
-    let full = if name.starts_with('@') {
-        name.to_string()
-    } else {
-        format!("@{name}")
-    };
-    RubyValue::Symbol(Symbol::intern(&full))
+/// Read an instance variable by the name C spells.
+///
+/// MRI's ivar table is keyed by `ID` and does not care what the name looks
+/// like. One without the `@` is how an extension keeps a value on an object
+/// where Ruby cannot reach it: psych stores its emitter's `io` so.
+pub(super) fn ivar_read(recv: &RubyValue, name: &str) -> Result<RubyValue, Signal> {
+    if name.starts_with('@') {
+        let name = RubyValue::Symbol(Symbol::intern(name));
+        return zeo_rt::dispatch::instance_variable_get(recv, &name);
+    }
+    Ok(zeo_rt::value_ivars::hidden_get(recv, name).unwrap_or(RubyValue::Nil))
+}
+
+/// Write one; the other half of [`ivar_read`].
+pub(super) fn ivar_write(recv: &RubyValue, name: &str, val: RubyValue) -> Result<(), Signal> {
+    if name.starts_with('@') {
+        let name = RubyValue::Symbol(Symbol::intern(name));
+        zeo_rt::dispatch::instance_variable_set(recv, &name, val)?;
+        return Ok(());
+    }
+    zeo_rt::value_ivars::hidden_set(recv, name, val)
 }
 
 /// `rb_gv_get("x")` and `rb_gv_get("$x")` name one variable, the same way.
@@ -882,6 +956,7 @@ fn resolve_path(path: &str) -> Result<RubyValue, Signal> {
     let mut owner = zeo_abi::OBJECT_CLASS;
     let mut found = RubyValue::Class(owner);
     for seg in path.split("::").filter(|s| !s.is_empty()) {
+        zeo_rt::features::run_pending_autoload(owner.0, seg)?;
         let v =
             zeo_rt::constants::const_get(owner.0, seg).ok_or_else(|| missing_const(owner, seg))?;
         match &v {

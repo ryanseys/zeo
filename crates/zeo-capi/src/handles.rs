@@ -176,6 +176,9 @@ fn identity_of(v: &RubyValue) -> Identity {
 fn builtin_type(v: &RubyValue) -> Option<usize> {
     use RubyValue as V;
     Some(match v {
+        // `Data_Wrap_Struct` and its typed twin: a gem switches on the tag to
+        // find its own objects among its arguments (bigdecimal's coercion).
+        V::Object(o) if o.as_any().is::<super::data::CData>() => t::DATA,
         V::Object(_) => t::OBJECT,
         V::Class(cid) => match zeo_rt::dispatch::class_is_module(*cid) {
             Some(true) => t::MODULE,
@@ -193,7 +196,9 @@ fn builtin_type(v: &RubyValue) -> Option<usize> {
         // Oracle-checked: a Range is a `T_STRUCT` in CRuby, not a T_OBJECT
         // and not a T_DATA.
         V::Range(_) => t::STRUCT,
-        V::BigInt(_) => t::BIGNUM,
+        // An `Int` past the 63-bit Fixnum range is a Bignum in MRI. One inside it
+        // is an immediate and never reaches here.
+        V::BigInt(_) | V::Int(_) => t::BIGNUM,
         V::MatchData(_) => t::MATCH,
         V::Complex(_) => t::COMPLEX,
         V::Rational(_) => t::RATIONAL,
@@ -305,11 +310,12 @@ fn intern(t: &mut Table, v: &RubyValue, tag: usize) -> Addr {
     // What `rbimpl_rtypeddata_p` reads. Setting it here is what lets that
     // function stay unpatched.
     if let RubyValue::Object(o) = v
-        && o.as_any()
-            .downcast_ref::<super::data::CData>()
-            .is_some_and(super::data::CData::is_typed)
+        && let Some(d) = o.as_any().downcast_ref::<super::data::CData>()
     {
-        flags |= FL_IS_TYPED_DATA;
+        flags |= d.user_flags();
+        if d.is_typed() {
+            flags |= FL_IS_TYPED_DATA;
+        }
     }
     // The SHAPE flags, which decide which arm upstream's own accessors take.
     // zeo's views fill `as.heap` for both -- there is no run of bytes or of
@@ -369,6 +375,9 @@ pub(super) fn unpin(addr: usize) {
         let entry = t.entries.remove(&addr).expect("just looked it up");
         if entry.handle.identity != 0 {
             t.by_identity.remove(&entry.handle.identity);
+        }
+        if let Some(d) = entry.handle.cdata() {
+            d.keep_user_flags(entry.handle.basic.flags.load(Ordering::Relaxed));
         }
         Some(entry)
     });
@@ -603,13 +612,19 @@ mod tests {
     }
 
     /// A value kind that has no handle refuses rather than answering a tag
-    /// that would make `RB_TYPE_P` lie. Nil and Int are immediates and never
-    /// reach a handle; the same `None` covers the kinds whose MRI tag zeo has
-    /// not established.
+    /// that would make `RB_TYPE_P` lie. Nil is an immediate and never reaches a
+    /// handle; the same `None` covers the kinds whose MRI tag zeo has not
+    /// established.
     #[test]
     fn an_unknown_kind_refuses_a_handle() {
         let _scope = super::super::scope::Scope::enter();
         assert!(builtin_type(&RubyValue::Nil).is_none());
-        assert!(builtin_type(&RubyValue::Int(0)).is_none());
+    }
+
+    /// An Integer reaches a handle only when it is past `FIXNUM_MAX`, and MRI
+    /// calls that a Bignum whatever zeo stores it as.
+    #[test]
+    fn an_integer_past_the_fixnum_range_is_a_bignum() {
+        assert_eq!(builtin_type(&RubyValue::Int(1 << 62)), Some(t::BIGNUM));
     }
 }

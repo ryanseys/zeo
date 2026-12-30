@@ -123,14 +123,14 @@ block8(v78: i64):
     v41 = iconst.i64 2
     store notrap aligned v41, v40  ; v41 = 2
     store notrap aligned v39, v40+8  ; v39 = 1
-    v42 = iconst.i32 405
+    v42 = iconst.i32 406
     v43 = iconst.i64 12
     v44 = iadd.i64 v2, v43  ; v43 = 12
     v45 = iconst.i64 1
     v46 = iconst.i64 2
     v47 = iconst.i32 2
     v48 = iconst.i32 0
-    call fn6(v42, v44, v45, v40, v2, v46, v47, v48)  ; v42 = 405, v45 = 1, v46 = 2, v47 = 2, v48 = 0
+    call fn6(v42, v44, v45, v40, v2, v46, v47, v48)  ; v42 = 406, v45 = 1, v46 = 2, v47 = 2, v48 = 0
     v49 = iconst.i32 3
     v50 = symbol_value.i64 gv2
     v51 = load.i16 notrap aligned v50
@@ -419,8 +419,8 @@ block15:
     store notrap aligned v71, v70+16  ; v71 = 0
     v72 = iconst.i64 5
     store notrap aligned v72, v70  ; v72 = 5
-    v73 = iconst.i32 405
-    store notrap aligned v73, v70+8  ; v73 = 405
+    v73 = iconst.i32 406
+    store notrap aligned v73, v70+8  ; v73 = 406
     v74 = stack_addr.i64 ss6
     v75 = call fn10(v70, v74)
     brif v75, block1, block17
@@ -503,37 +503,37 @@ block32:
     jump block31
 
 block31:
-    v108 = iconst.i32 405
+    v108 = iconst.i32 406
     v109 = iconst.i64 12
     v110 = iadd.i64 v1, v109  ; v109 = 12
     v111 = iconst.i64 1
-    v112 = call fn12(v108, v110, v111)  ; v108 = 405, v111 = 1
+    v112 = call fn12(v108, v110, v111)  ; v108 = 406, v111 = 1
     brif v112, block33, block34
 
 block33:
-    v113 = iconst.i32 405
+    v113 = iconst.i32 406
     v114 = iconst.i64 12
     v115 = iadd.i64 v1, v114  ; v114 = 12
     v116 = iconst.i64 1
     v117 = iconst.i64 36
     v118 = iadd.i64 v1, v117  ; v117 = 36
     v119 = iconst.i64 4
-    v120 = call fn13(v113, v115, v116, v118, v119)  ; v113 = 405, v116 = 1, v119 = 4
+    v120 = call fn13(v113, v115, v116, v118, v119)  ; v113 = 406, v116 = 1, v119 = 4
     brif v120, block27, block35
 
 block35:
     jump block34
 
 block34:
-    v121 = iconst.i32 405
+    v121 = iconst.i32 406
     v122 = iconst.i64 12
     v123 = iadd.i64 v1, v122  ; v122 = 12
     v124 = iconst.i64 1
-    v125 = call fn14(v121, v123, v124)  ; v121 = 405, v124 = 1
+    v125 = call fn14(v121, v123, v124)  ; v121 = 406, v124 = 1
     brif v125, block27, block36
 
 block36:
-    v126 = iconst.i32 405
+    v126 = iconst.i32 406
     v127 = iconst.i64 12
     v128 = iadd.i64 v1, v127  ; v127 = 12
     v129 = iconst.i64 1
@@ -543,7 +543,7 @@ block36:
     v133 = iconst.i8 0
     v134 = iconst.i32 0
     v135 = stack_addr.i64 ss6
-    v136 = call fn15(v126, v128, v129, v131, v132, v133, v134, v135)  ; v126 = 405, v129 = 1, v132 = 4, v133 = 0, v134 = 0
+    v136 = call fn15(v126, v128, v129, v131, v132, v133, v134, v135)  ; v126 = 406, v129 = 1, v132 = 4, v133 = 0, v134 = 0
     brif v136, block27, block37
 
 block37:

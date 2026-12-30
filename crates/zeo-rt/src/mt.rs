@@ -246,28 +246,29 @@ impl Mt {
             // `at_boundary` means every word so far has equalled the bound's,
             // so this word is still constrained by it.
             let mut at_boundary = true;
+            // Only the first word is masked to the bound's width. One below it
+            // draws all 32 bits, the bound's own word notwithstanding.
+            let mut mask = 0u32;
             for i in (0..words.len()).rev() {
                 let lim = words[i];
-                let rnd = if at_boundary {
-                    let mut mask = lim;
+                if mask == 0 {
+                    mask = lim;
                     for shift in [1, 2, 4, 8, 16] {
                         mask |= mask >> shift;
                     }
                     if mask == 0 {
-                        0
-                    } else {
-                        let r = self.next_u32() & mask;
-                        if lim < r {
-                            continue 'retry;
-                        }
-                        if r < lim {
-                            at_boundary = false;
-                        }
-                        r
+                        continue;
                     }
                 } else {
-                    self.next_u32()
-                };
+                    mask = u32::MAX;
+                }
+                let rnd = self.next_u32() & mask;
+                if at_boundary {
+                    if lim < rnd {
+                        continue 'retry;
+                    }
+                    at_boundary = rnd == lim;
+                }
                 out[i] = rnd;
             }
             let bytes: Vec<u8> = out.iter().flat_map(|w| w.to_le_bytes()).collect();

@@ -814,6 +814,19 @@ pub fn bind_pkg_root(prefix: &str, root: &str) {
         .push((prefix.to_string(), root.to_string()));
 }
 
+/// The real path behind a package's virtual one, or `None` for any other path.
+/// The package's own directory (`__dir__` in its entry file) counts, and is
+/// spelled without the trailing slash the prefix carries.
+pub fn real_pkg_path(path: &str) -> Option<String> {
+    PKG_ROOTS.read().unwrap().iter().find_map(|(prefix, root)| {
+        match path.strip_prefix(prefix.as_str()) {
+            Some(rest) => Some(format!("{root}{rest}")),
+            None => (Some(path) == prefix.strip_suffix('/'))
+                .then(|| root.strip_suffix('/').unwrap_or(root).to_string()),
+        }
+    })
+}
+
 /// The display spelling of a frame's file: a package's virtual path binds
 /// to its real root; everything else passes through. Memoized on the
 /// `&'static str`'s address -- the distinct file set is the program's own.
@@ -828,15 +841,7 @@ pub fn display_file(file: &'static str) -> &'static str {
     if let Some(&hit) = MEMO.read().unwrap().get(&key) {
         return hit;
     }
-    let bound = PKG_ROOTS
-        .read()
-        .unwrap()
-        .iter()
-        .find_map(|(prefix, root)| {
-            file.strip_prefix(prefix.as_str())
-                .map(|rest| intern_path(&format!("{root}{rest}")))
-        })
-        .unwrap_or(file);
+    let bound = real_pkg_path(file).map_or(file, |real| intern_path(&real));
     MEMO.write().unwrap().insert(key, bound);
     bound
 }

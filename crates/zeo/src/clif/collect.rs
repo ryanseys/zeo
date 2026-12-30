@@ -182,8 +182,8 @@ pub(crate) struct ClassBodyCall {
     /// -- `None` unless this site DECLARES the class and the superclass
     /// chain answers `inherited` by then.
     pub inherited: Option<u32>,
-    /// Whether this site must REVEAL its runtime-conditional class: the
-    /// guarded definition just ran, so the constant exists from here on.
+    /// Whether this site must REVEAL its class: the constant was waiting for
+    /// a definition to run, and one just did.
     pub reveal: bool,
     /// The FROZEN-REOPEN guard's name list: the methods THIS site would
     /// install that no earlier site for the same class already did. Empty
@@ -403,9 +403,9 @@ pub(super) fn collect_class_bodies(
             const_loc,
             const_added,
             inherited,
-            reveal: ci.runtime_conditional
-                || compiler.class_waits_for_its_unit(site.class)
-                || compiler.class_is_namespace_placeholder(site.class),
+            // Writing `module JSON` makes the constant as much as `require
+            // "json"` does, so this holds for a library's own class too.
+            reveal: compiler.constant_is_positional(site.class),
             freeze_guard,
             tail,
             guard,

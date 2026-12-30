@@ -42,7 +42,14 @@ struct Raised(Signal);
 ///
 /// Never returns. Every Rust frame on the way is `extern "C-unwind"` or
 /// plain Rust, so its locals drop as the unwind passes.
+///
+/// An exception with no backtrace yet gets one here, while the C method's own
+/// frame is still on the stack.
 pub fn raise(sig: Signal) -> ! {
+    let sig = match sig {
+        Signal::Raise(exc) => Signal::Raise(zeo_rt::dispatch::stamp_backtrace(exc)),
+        other => other,
+    };
     resume_unwind(Box::new(Raised(sig)))
 }
 

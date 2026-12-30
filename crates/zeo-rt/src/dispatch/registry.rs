@@ -1065,18 +1065,19 @@ impl ClassRegistry {
                 .and_then(|t| t(old))
                 .map(super::ValueImpl::Rust);
             if anc == id {
-                return native.map(|v| (None, Some(v)));
+                return native.map(|v| (anc, None, Some(v)));
             }
             let compiled = e.and_then(|e| e.methods.get(&old_sym)).cloned();
             let value = e
                 .and_then(|e| e.value_methods.get(&(0, old_sym)).copied())
                 .or(native);
-            (compiled.is_some() || value.is_some()).then_some((compiled, value))
+            (compiled.is_some() || value.is_some()).then_some((anc, compiled, value))
         });
-        let Some((compiled, value)) = found else {
+        let Some((owner, compiled, value)) = found else {
             return false;
         };
-        let Some(m) = compiled.or_else(|| value.map(super::lookup::value_fn_impl)) else {
+        let row = |f| super::lookup::row_impl(owner, old_sym, f);
+        let Some(m) = compiled.or_else(|| value.map(row)) else {
             return false;
         };
         let new_sym = Symbol::intern(new);

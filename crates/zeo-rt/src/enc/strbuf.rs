@@ -468,6 +468,16 @@ impl StrBuf {
         Ok(())
     }
 
+    /// Appends ASCII text to a string in an ASCII-compatible encoding, which
+    /// leaves what is known about its characters true.
+    pub fn push_ascii(&mut self, s: &str) {
+        debug_assert!(s.is_ascii() && self.enc.ascii_compatible());
+        self.bytes.owned().extend_from_slice(s.as_bytes());
+        if self.coderange.get() == CodeRange::Broken {
+            self.coderange.set(CodeRange::Unknown);
+        }
+    }
+
     /// Appends valid UTF-8 text; resets the coderange cache.
     pub fn push_str(&mut self, s: &str) {
         self.bytes.owned().extend_from_slice(s.as_bytes());

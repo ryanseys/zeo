@@ -14,12 +14,44 @@
 //! real `make` instead -- see [`build`] for why that is the right way round.
 
 pub mod build;
+pub mod declared;
 #[cfg(feature = "capi")]
 pub mod headers;
 pub mod makefile;
 
 use crate::home::ZeoHome;
 use std::path::{Path, PathBuf};
+
+/// Libraries zeo implements that a lockfile does not replace with the gem's
+/// own release and its C extension.
+///
+/// A lockfile that names a gem zeo also implements normally gets the gem. For
+/// these names that trade turns a working library into a broken one -- a
+/// Gemfile.lock that merely LISTS `strscan`, which rdoc, rexml and racc all
+/// pull in, stopped the program at its first scan -- so zeo's implementation
+/// keeps the name and the gem report says so. Two reasons put a name here:
+///
+/// - The extension does not work through the C API yet. The sweep's
+///   `XFAIL.json` says why, and
+///   `the_builtin_answers_for_every_extension_the_sweep_cannot_run` holds
+///   every such name to this list.
+/// - The rest pass the sweep, which RETIRES zeo's copy first. A lockfile does
+///   not, so the extension's methods would land on the class zeo's own rows
+///   already fill (`Date::VERSION` is set twice).
+///
+/// `ZEO_DISABLE_BUILTIN=<name>` still retires zeo's copy and builds the
+/// extension.
+pub const BUILTIN_ANSWERS: &[&str] = &[
+    "bigdecimal",
+    "date",
+    "digest",
+    "openssl",
+    "prism",
+    "psych",
+    "stringio",
+    "strscan",
+    "zlib",
+];
 
 /// MRI's headers, as `(include, config)`, fetched on the first call that
 /// needs them (see [`headers`]).
@@ -50,8 +82,29 @@ pub fn header_dirs() -> Result<(PathBuf, PathBuf), String> {
 /// not always the binary -- a test is the harness, and spawning that with an
 /// `extconf.rb` would run the test suite instead.
 pub fn configure(zeo: &Path, dir: &Path, extconf: &Path, args: &[String]) -> Result<(), String> {
+    configure_from_store(zeo, dir, extconf, args, None)
+}
+
+/// [`configure`] for a gem of the store at `gem_home`: its `extconf.rb` may
+/// activate another gem there, as nokogiri's does `mini_portile2`.
+fn configure_from_store(
+    zeo: &Path,
+    dir: &Path,
+    extconf: &Path,
+    args: &[String],
+    gem_home: Option<&Path>,
+) -> Result<(), String> {
     let (include, config) = header_dirs()?;
-    let out = std::process::Command::new(zeo)
+    let mut cmd = std::process::Command::new(zeo);
+    if let Some(home) = gem_home {
+        let inherited = std::env::var_os("GEM_PATH").unwrap_or_default();
+        let paths = std::iter::once(home.to_path_buf())
+            .chain(std::env::split_paths(&inherited).filter(|p| p != home));
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("GEM_PATH", joined);
+        }
+    }
+    let out = cmd
         .arg(extconf)
         .args(args)
         .current_dir(dir)
@@ -123,8 +176,8 @@ pub fn zeo_binary() -> Result<PathBuf, String> {
 /// is shared, often read-only, and a build that wrote into it would leave one
 /// project's artifacts where another project reads them.
 ///
-/// So the sources are COPIED into a cache directory keyed by the gem, its
-/// version and the bytes of its `ext/` tree. A second compile of the same
+/// So the sources are COPIED into a cache directory keyed by the gem, the
+/// bytes of its tree, and what builds it ([`build_key`]). A second compile of the same
 /// gem finds the shared object already there and skips the build.
 pub fn build_dir(gem: &str, key: &str) -> PathBuf {
     cache_root().join("cext").join(format!("{gem}-{key}"))
@@ -146,6 +199,37 @@ fn stage(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The cache key for one build: the gem's own bytes, the mkmf that configures
+/// it and the headers it compiles against. A zeo that corrects a probe or
+/// moves to newer headers must not be served the older zeo's shared object.
+pub fn build_key(gem_dir: &Path) -> String {
+    let mut hash = Fnv::new();
+    hash.write(content_key(gem_dir).as_bytes());
+    hash.write(crate::parse::MKMF_SOURCE.as_bytes());
+    #[cfg(feature = "capi")]
+    hash.write(headers::expected().include.as_os_str().as_encoded_bytes());
+    hash.finish()
+}
+
+/// FNV-1a, for keys that name a directory.
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Fnv {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+
+    fn finish(&self) -> String {
+        format!("{:016x}", self.0)
+    }
+}
+
 /// A content key for an `ext/` tree: every file's relative path and bytes.
 ///
 /// A modification time would be cheaper and wrong -- a gem re-unpacked from
@@ -153,32 +237,23 @@ fn stage(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// pure waste. Hashing the bytes also means an edited source rebuilds, which
 /// is what a developer working on a gem needs.
 pub fn content_key(dir: &Path) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut hash = Fnv::new();
     // The key also names the platform: the dev tree's cache dir can be
     // shared across a container boundary (the Linux verification leg
     // mounts the repo), and a macOS `.bundle` served to a Linux process
     // is an "invalid ELF header" LoadError at require time.
-    for byte in std::env::consts::OS
-        .as_bytes()
-        .iter()
-        .chain(std::env::consts::ARCH.as_bytes())
-    {
-        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
-    }
+    hash.write(std::env::consts::OS.as_bytes());
+    hash.write(std::env::consts::ARCH.as_bytes());
     let mut files = Vec::new();
     collect(dir, dir, &mut files);
     files.sort();
     for rel in files {
-        for byte in rel.as_bytes() {
-            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
-        }
+        hash.write(rel.as_bytes());
         if let Ok(bytes) = std::fs::read(dir.join(&rel)) {
-            for byte in bytes {
-                hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
-            }
+            hash.write(&bytes);
         }
     }
-    format!("{hash:016x}")
+    hash.finish()
 }
 
 fn collect(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -219,7 +294,7 @@ pub fn build_out_of_tree(
     gem_dir: &Path,
     extconfs: &[String],
 ) -> Result<Vec<PathBuf>, String> {
-    let key = content_key(gem_dir);
+    let key = build_key(gem_dir);
     let dir = build_dir(gem, &key);
     let products_in = |root: &Path| -> Option<Vec<PathBuf>> {
         extconfs
@@ -246,11 +321,17 @@ pub fn build_out_of_tree(
     let _ = std::fs::remove_dir_all(&scratch);
     stage(gem_dir, &scratch)
         .map_err(|e| format!("staging {gem} into {}: {e}", scratch.display()))?;
+    // `<store>/gems/<name>-<version>`, in a store RubyGems laid out.
+    let gem_home = gem_dir
+        .parent()
+        .filter(|gems| gems.ends_with("gems"))
+        .and_then(Path::parent)
+        .filter(|store| store.join("specifications").is_dir());
     for extconf in extconfs {
         let rel = Path::new(extconf);
         let ext_dir = scratch.join(rel.parent().unwrap_or_else(|| Path::new("")));
         let name = rel.file_name().unwrap_or_default();
-        configure(zeo, &ext_dir, Path::new(name), &[])?;
+        configure_from_store(zeo, &ext_dir, Path::new(name), &[], gem_home)?;
         build_extension(&ext_dir, jobs())?;
     }
     if std::fs::rename(&scratch, &dir).is_err() {
@@ -270,6 +351,47 @@ pub fn build_out_of_tree(
             dir.display()
         )
     })
+}
+
+/// The C and C++ files under `dir`, sorted.
+fn c_sources(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect(dir, dir, &mut files);
+    files.sort();
+    files
+        .iter()
+        .filter(|f| {
+            let ext = Path::new(f).extension().and_then(|e| e.to_str());
+            matches!(ext, Some("c" | "cc" | "cpp" | "cxx" | "h" | "hpp"))
+        })
+        .map(|f| dir.join(f))
+        .collect()
+}
+
+/// The features the C under `dir` requires by a literal name, sorted: in an
+/// `rb_require("...")`, or in a call of Ruby's own `require`, which openssl
+/// makes because `rb_require` bypasses RubyGems.
+///
+/// A text scan: a call in a comment or behind an `#ifdef` counts too, which
+/// costs that library's code in the binary and nothing else.
+pub fn c_requires(dir: &Path) -> std::collections::BTreeSet<String> {
+    c_sources(dir)
+        .iter()
+        .filter_map(|f| std::fs::read(f).ok())
+        .flat_map(|bytes| required_in(&String::from_utf8_lossy(&bytes)))
+        .collect()
+}
+
+fn required_in(text: &str) -> Vec<String> {
+    let direct = text.split("rb_require").skip(1).filter_map(|after| {
+        let arg = after.trim_start().strip_prefix('(')?.trim_start();
+        arg.strip_prefix('"')?.split('"').next()
+    });
+    let through_ruby = text.split("\"require\"").skip(1).filter_map(|after| {
+        let statement = after.split(';').next()?;
+        statement.split('"').nth(1)
+    });
+    direct.chain(through_ruby).map(str::to_string).collect()
 }
 
 /// How many compiles to run at once.

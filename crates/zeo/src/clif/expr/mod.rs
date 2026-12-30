@@ -89,13 +89,18 @@ fn emit_pure_str_literal(fx: &mut Fx, text: &[u8], enc: i64, frozen: bool) -> Op
     let ptr = fx.rod(off);
     let len_v = fx.b.ins().iconst(fx.em.ptr, text.len() as i64);
     let enc = fx.b.ins().iconst(types::I8, enc);
-    let entry = match frozen {
-        true => "zeo_rt_str_lit",
-        // The rodata bytes are process-lived, so the fresh string BORROWS
-        // them (COW) instead of copying per evaluation.
-        false => "zeo_rt_str_lit_ro",
-    };
-    fx.call(entry, &[ptr, len_v, enc, dst]);
+    if fx.an.compiler.hir.pkg_build.is_some() && text.starts_with(b"/zeopkg/") {
+        let frozen = fx.b.ins().iconst(types::I8, i64::from(frozen));
+        fx.call("zeo_rt_str_lit_pkg_path", &[ptr, len_v, enc, frozen, dst]);
+    } else {
+        let entry = match frozen {
+            true => "zeo_rt_str_lit",
+            // The rodata bytes are process-lived, so the fresh string BORROWS
+            // them (COW) instead of copying per evaluation.
+            false => "zeo_rt_str_lit_ro",
+        };
+        fx.call(entry, &[ptr, len_v, enc, dst]);
+    }
     fx.owned_created += 1;
     Operand::Slot {
         ss,

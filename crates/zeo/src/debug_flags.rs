@@ -177,9 +177,19 @@ pub(crate) fn loads_at_runtime(feature: &str) -> bool {
 ///
 /// This is the measuring instrument for that deletion, not a shipping
 /// feature: it changes which implementation a program runs.
+///
+/// A library's parts go with it: `digest` retires `digest/sha2` too, whose
+/// classes the gem's own extension defines.
 pub(crate) fn builtin_disabled(feature: &str) -> bool {
     let d = disabled();
-    d.all || d.features.iter().any(|n| n == feature)
+    d.all || d.features.iter().any(|n| names_feature(n, feature))
+}
+
+/// Whether `feature` is the library `name` or one of its parts.
+fn names_feature(name: &str, feature: &str) -> bool {
+    feature
+        .strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Whether `ZEO_DISABLE_BUILTIN` retires a library zeo provides in Ruby

@@ -221,6 +221,8 @@ enum Special {
     PostMatch,
     /// `$+`
     LastGroup,
+    /// `$_`
+    LastLine,
 }
 
 fn special_of(name: &str) -> Option<Special> {
@@ -233,6 +235,7 @@ fn special_of(name: &str) -> Option<Special> {
         "$`" => Special::PreMatch,
         "$'" => Special::PostMatch,
         "$+" => Special::LastGroup,
+        "$_" => Special::LastLine,
         // `$1`.. -- and NOT `$0`, which is the program name.
         _ => match name.strip_prefix('$')?.parse::<usize>() {
             Ok(n) if n > 0 => Special::Group(n),
@@ -257,6 +260,7 @@ fn special_get(special: Special) -> RubyValue {
         Special::PreMatch => crate::last_match_pre(),
         Special::PostMatch => crate::last_match_post(),
         Special::LastGroup => crate::last_match_last_group(),
+        Special::LastLine => LAST_LINE.lock().clone(),
     }
 }
 
@@ -264,7 +268,7 @@ fn special_get(special: Special) -> RubyValue {
 /// the specials, which read from the runtime rather than the store and so are
 /// never in it. What `Kernel#global_variables` reports.
 pub fn defined_globals() -> Vec<String> {
-    const SPECIALS: &[&str] = &["$!", "$@", "$?", "$~", "$&", "$`", "$'", "$+"];
+    const SPECIALS: &[&str] = &["$!", "$@", "$?", "$~", "$&", "$`", "$'", "$+", "$_"];
     let mut names: Vec<String> = SPECIALS.iter().map(|s| (*s).to_string()).collect();
     if let Some(m) = GLOBALS.lock().get(&0) {
         names.extend(m.keys().map(|k| k.to_string()));
@@ -296,8 +300,21 @@ pub fn global_get(box_id: u32, name: &str) -> RubyValue {
 /// spelling. Ruby-level assignment goes through [`global_assign`].
 pub fn global_set(box_id: u32, name: &str, value: RubyValue) {
     let target = resolve(box_id, name);
+    if target == "$_" {
+        return set_last_line(&value);
+    }
     arm_if_stdio(&target);
     store(box_id, target, value);
+}
+
+/// `$_`: the line a `gets` just read, or nil at the end. CRuby keeps one for
+/// each method frame; this runtime has the one, and out of the table because
+/// every `gets` writes it.
+static LAST_LINE: Mutex<RubyValue> = Mutex::new(RubyValue::Nil);
+
+pub(crate) fn set_last_line(line: &RubyValue) {
+    let old = std::mem::replace(&mut *LAST_LINE.lock(), line.clone());
+    drop(old);
 }
 
 /// The stdio seeder's non-arming store: the initial `$stdout = <singleton>`
@@ -307,6 +324,9 @@ pub(crate) fn seed_global(box_id: u32, name: &str, value: RubyValue) {
 }
 
 fn store(box_id: u32, target: Cow<'_, str>, value: RubyValue) {
+    if box_id == 0 {
+        crate::capi_hooks::variable_set(&target, &value);
+    }
     let mut globals = GLOBALS.lock();
     let slot = globals.entry(box_id).or_default();
     // Probe before inserting: a global is REASSIGNED far more often than it is
@@ -347,6 +367,10 @@ pub fn global_assign(box_id: u32, name: &str, value: RubyValue) -> Result<(), cr
             // AFTER the store: a hook reads the variable it watches.
             fire_tracers(name, &value)
         }
+        Some(Special::LastLine) => {
+            set_last_line(&value);
+            fire_tracers(name, &value)
+        }
         Some(Special::MatchData) => {
             crate::set_last_match(match value {
                 RubyValue::MatchData(m) => Some(m),
@@ -373,7 +397,10 @@ pub fn global_assign(box_id: u32, name: &str, value: RubyValue) -> Result<(), cr
 /// globals (`$;`, `$,`, ...) start nil, which the unset read already
 /// answers. Called once at bootstrap.
 pub fn seed_default_globals() {
-    global_set(0, "$/", RubyValue::Str(crate::string_new("\n".to_string())));
+    let newline = RubyValue::Str(crate::string_new("\n".to_string()));
+    // Frozen, as ruby's is: `$/ << "x"` would change every `gets`.
+    let _ = newline.freeze_value();
+    global_set(0, "$/", newline);
     // `$VERBOSE` is FALSE by default, not nil: nil is the third state (`-W0`,
     // "suppress even the ordinary warnings"), and an unset read would answer it.
     global_set(0, "$VERBOSE", RubyValue::Bool(false));

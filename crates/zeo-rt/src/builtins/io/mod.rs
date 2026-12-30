@@ -19,6 +19,7 @@ use zeo_macros::ruby_class;
 
 mod copy;
 mod handle;
+pub mod modeenc;
 mod open;
 mod read;
 mod stdio;
@@ -495,14 +496,16 @@ ruby_class! {
 
     // `gets([sep][, limit][, chomp:])` -- one line, or nil at EOF; bumps `lineno`.
     def "gets" cfunc (recv, _sep?, _limit?, **_opts, &_blk) {
-        let args = __args;
-        gets_value(recv, args)
+        let line = gets_value(recv, __args)?;
+        crate::globals::set_last_line(&line);
+        Ok(line)
     }
 
     // `readline` -- `gets`, but raises `EOFError` instead of answering nil.
     def "readline" params "sep = nil, limit = nil, chomp: nil" cfunc (recv, _sep?, _limit?, **_opts, &_blk) {
-        let args = __args;
-        match gets_value(recv, args)? {
+        let line = gets_value(recv, __args)?;
+        crate::globals::set_last_line(&line);
+        match line {
             RubyValue::Nil => Err(eof_error!("end of file reached")),
             line => Ok(line),
         }

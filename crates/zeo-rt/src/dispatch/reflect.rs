@@ -1437,6 +1437,26 @@ pub fn class_method_names_in(class: ClassId, inherit: bool) -> Vec<Symbol> {
             out.push(sym);
         }
     }
+    // A built-in module that a built-in class extends has its rows in a native
+    // table, which nothing copied onto the class: `Random.random_number`.
+    if inherit {
+        for &anc in ancestors_of_value(class) {
+            if class_is_module(anc).unwrap_or(false) && anc != class {
+                continue;
+            }
+            for &module in super::class_extends(anc) {
+                for &n in crate::builtins::class_table_names(module) {
+                    if crate::builtins::class_method_is_private(module, n) {
+                        continue;
+                    }
+                    let sym = Symbol::intern(n);
+                    if seen.insert(sym) {
+                        out.push(sym);
+                    }
+                }
+            }
+        }
+    }
     // A MINTED struct/data class answers `members`/`keyword_init?` through
     // `rstruct::class_lookup`, a table of its own that no ClassId indexes -- so
     // the loop above cannot see it, and `S.methods` omitted what `S.members`

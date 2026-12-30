@@ -105,9 +105,11 @@ pub fn runtime_define_method(id: ClassId, name: Symbol, body: RProc) -> Result<R
         && let Some(wrapper) = extended_class_method(id, name)
     {
         let mut w = maps().classes.write().unwrap();
-        let e = w.entry(id.0).or_insert_with(OverlayEntry::delta);
-        e.class_methods.insert(name, wrapper);
-        e.extended_class_methods.remove(&name);
+        w.entry(id.0)
+            .or_insert_with(OverlayEntry::delta)
+            .seat_class_method(name, wrapper);
+        drop(w);
+        lift_class_undef(id, name);
     }
     // A per-object `extend` COPIED this module's rows into that object's
     // singleton table, so the write above does not reach them --
@@ -233,13 +235,11 @@ pub fn runtime_replace_class_method_c(id: ClassId, name: Symbol, f: crate::capi:
     );
     {
         let mut w = maps().classes.write().unwrap();
-        let e = w.entry(id.0).or_insert_with(OverlayEntry::delta);
-        e.class_methods.insert(name, body);
-        // A redefinition is the class's OWN, so it is neither an extend copy
-        // nor a removal any more.
-        e.extended_class_methods.remove(&name);
-        e.class_removed.remove(&name);
+        w.entry(id.0)
+            .or_insert_with(OverlayEntry::delta)
+            .seat_class_method(name, body);
     }
+    lift_class_undef(id, name);
     mark_singletons_for(&RubyValue::Class(id));
     mark_live();
 }
@@ -797,6 +797,32 @@ pub fn runtime_undef_class_method_names(id: ClassId, names: &[&str]) -> Result<(
     runtime_undef_class_method(id, singleton, &args).map(|_| ())
 }
 
+/// A definition of `id.name` ends what an earlier `undef` of it wrote: the
+/// owner's tombstone, and the one on the singleton class.
+fn lift_class_undef(id: ClassId, name: Symbol) {
+    let held = maps()
+        .classes
+        .read()
+        .unwrap()
+        .get(&id.0)
+        .is_some_and(|e| e.class_undefs.contains(&name));
+    if !held {
+        return;
+    }
+    // Asked for with no lock held: it reads the same map.
+    let singleton = singleton_class_id_of(id);
+    let mut w = maps().classes.write().unwrap();
+    if let Some(e) = w.get_mut(&id.0) {
+        e.class_undefs.remove(&name);
+    }
+    if let Some(e) = w.get_mut(&singleton.0) {
+        e.undefs.remove(&name);
+    }
+    drop(w);
+    patch_class(id);
+    patch_class(singleton);
+}
+
 fn runtime_undef_class_method(
     owner: ClassId,
     singleton: ClassId,
@@ -1171,15 +1197,14 @@ pub fn runtime_alias_method(id: ClassId, new: Symbol, old: Symbol) -> Result<Rub
             let key = crate::boxes::box_record_for_write(crate::boxes::current_box(), owner.0);
             let mut w = maps().classes.write().unwrap();
             let e = w.entry(key).or_insert_with(OverlayEntry::delta);
-            e.class_methods
-                .insert(new, callee_wrapped_proc(source, new));
-            e.extended_class_methods.remove(&new);
+            e.seat_class_method(new, callee_wrapped_proc(source, new));
             // The alias inherits its source's CURRENT visibility, exactly as
             // the instance arm below does -- CRuby copies the method entry,
             // flags and all. Recorded either way, so a stale mark under
             // `new` cannot shadow a public source.
             e.class_methods_vis.insert(new, private);
         }
+        lift_class_undef(owner, new);
         patch_class(owner);
         mark_live();
         return Ok(RubyValue::Symbol(new));
@@ -1707,21 +1732,30 @@ pub fn runtime_module_function(id: ClassId, args: &[RubyValue]) -> Result<RubyVa
     // `extended_class_method` itself reads the overlay (see `runtime_extend`).
     let mut installs = Vec::with_capacity(syms.len());
     for &sym in &syms {
-        let proc_ = extended_class_method(id, sym).ok_or_else(|| {
-            let cls = crate::dispatch::class_name(id).unwrap_or_default();
-            name_error!("undefined method '{}' for module '{cls}'", sym.name())
-        })?;
+        // `ERB::Util` makes a method of the module it includes callable.
+        let inherited = || {
+            let owner = crate::dispatch::method_owner(id, sym)?;
+            extended_class_method(owner, sym)
+        };
+        let proc_ = extended_class_method(id, sym)
+            .or_else(inherited)
+            .ok_or_else(|| {
+                let cls = crate::dispatch::class_name(id).unwrap_or_default();
+                name_error!("undefined method '{}' for module '{cls}'", sym.name())
+            })?;
         installs.push((sym, proc_));
     }
     {
         let mut w = maps().classes.write().unwrap();
         let e = w.entry(id.0).or_insert_with(OverlayEntry::delta);
         for (sym, proc_) in installs {
-            e.class_methods.insert(sym, proc_);
-            e.extended_class_methods.remove(&sym);
+            e.seat_class_method(sym, proc_);
             e.methods_vis
                 .insert(sym, crate::dispatch::MethodVisibility::Private);
         }
+    }
+    for &sym in &syms {
+        lift_class_undef(id, sym);
     }
     patch_class(id);
     mark_live();
@@ -1827,9 +1861,11 @@ pub fn runtime_define_method_from_method(
     // Built with the overlay lock DROPPED: `extended_class_method` reads it.
     if module_function && let Some(wrapper) = extended_class_method(id, name) {
         let mut w = maps().classes.write().unwrap();
-        let e = w.entry(id.0).or_insert_with(OverlayEntry::delta);
-        e.class_methods.insert(name, wrapper);
-        e.extended_class_methods.remove(&name);
+        w.entry(id.0)
+            .or_insert_with(OverlayEntry::delta)
+            .seat_class_method(name, wrapper);
+        drop(w);
+        lift_class_undef(id, name);
     }
     patch_class(id);
     mark_live();
@@ -1923,10 +1959,11 @@ pub fn runtime_define_singleton_from_method(
             );
             {
                 let mut w = maps().classes.write().unwrap();
-                let e = w.entry(cid.0).or_insert_with(OverlayEntry::delta);
-                e.class_methods.insert(name, wrapped);
-                e.extended_class_methods.remove(&name);
+                w.entry(cid.0)
+                    .or_insert_with(OverlayEntry::delta)
+                    .seat_class_method(name, wrapped);
             }
+            lift_class_undef(*cid, name);
             mark_singletons_for(recv);
             mark_live();
             // A singleton definition reports to the OBJECT, not to its
@@ -1991,14 +2028,14 @@ pub fn runtime_define_singleton_method(
                         cid.0,
                     ))
                     .or_insert_with(OverlayEntry::delta);
-                e.class_methods.insert(name, body);
-                e.extended_class_methods.remove(&name);
+                e.seat_class_method(name, body);
                 // A fresh `def self.x` installs PUBLIC, as the object arm's
                 // `clear_singleton_visibility` says for its own table: a
                 // `private_class_method` above it marked the name it
                 // supersedes, not this body.
                 e.class_methods_vis.remove(&name);
             }
+            lift_class_undef(*cid, name);
             mark_singletons_for(recv);
             mark_live();
             // A singleton definition reports to the OBJECT, not to its

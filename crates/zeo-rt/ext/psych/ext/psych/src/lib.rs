@@ -1,6 +1,5 @@
 //! `psych` / `yaml` (CRuby's bundled YAML engine). `require "psych"` activates
-//! `Psych`; `require "yaml"` additionally exposes `YAML` (the same module --
-//! Ruby's `yaml.rb` is just `YAML = Psych`). Both dispatch here.
+//! `Psych`; `lib/yaml.rb` adds `YAML = Psych`, as Ruby's own does.
 //!
 //! Loading drives `yaml-rust2`'s PARSER (the maintained pure-Rust YAML 1.2
 //! engine) and puts psych's own semantics above it: [`scanner`] resolves a
@@ -37,7 +36,6 @@ mod tree_api;
 use crate::dispatch::raise_error;
 use crate::{RubyValue, Signal, string_new};
 use zeo_macros::ruby_module;
-
 
 /// One option out of the trailing keyword Hash.
 fn opt(opts: Option<&RubyValue>, name: &str) -> Option<RubyValue> {
@@ -110,7 +108,7 @@ fn dump_opts(opts: Option<&RubyValue>) -> emitter::DumpOpts {
     }
 }
 
-/// What `load`, `load_file` and `load_stream` were asked for: `safe_load`'s
+/// What `load` and `load_stream` were asked for: `safe_load`'s
 /// options, except that Symbol is permitted unless the caller named its own
 /// list. That one difference is the whole of `load` versus `safe_load`.
 fn load_opts(opts: Option<&RubyValue>) -> loader::LoadOpts {
@@ -296,42 +294,25 @@ fn first_document(
         .unwrap_or(fallback))
 }
 
+/// The text of a String, or everything an IO has left. As in psych's
+/// `parser.c`, what answers `read` is an IO. libyaml skips a byte order mark.
 fn load_text(v: &RubyValue) -> Result<String, Signal> {
-    Ok(crate::builtins::convert::to_rstr(v)?
+    let read = crate::Symbol::intern("read");
+    let from_io = match v {
+        RubyValue::Str(_) => None,
+        _ if crate::dispatch::responds_to_value(v, read, false) => {
+            Some(crate::dispatch::send_value(v, read, &[], None)?)
+        }
+        _ => None,
+    };
+    let text = crate::builtins::convert::to_rstr(from_io.as_ref().unwrap_or(v))?
         .lock()
         .to_utf8_lossy()
-        .into_owned())
-}
-
-// `YAML = Psych` -- ruby's `yaml.rb` is that one line, so the alias id
-// carries Psych's class surface and no instance half of its own.
-crate::alias_class_tables! {
-    YAML_TABLE = zeo_abi::YAML_MODULE,
-}
-
-const fn alias_table(id: crate::ClassId) -> crate::builtins::BuiltinClassTable {
-    crate::builtins::BuiltinClassTable {
-        id,
-        instance: None,
-        class: Some(crate::builtins::MethodTable {
-            lookup: lookup_class,
-            names: lookup_class_names,
-            arity: lookup_class_arity,
-            params: lookup_class_params,
-            is_private: lookup_class_is_private,
-            is_protected: lookup_class_is_protected,
-            allocs: lookup_class_allocs,
-            inherits: lookup_class_inherits,
-            hidden: lookup_class_hidden,
-            has_hidden: false,
-            gate: lookup_class_gate,
-            has_gated: false,
-        }),
-        install_constants: None,
-        // An alias never allocates: it is another class's table under a
-        // second id, and the class it copies owns construction.
-        allocate: None,
-    }
+        .into_owned();
+    Ok(match text.strip_prefix('\u{FEFF}') {
+        Some(rest) => rest.to_string(),
+        None => text,
+    })
 }
 
 ruby_module! {
@@ -388,20 +369,6 @@ ruby_module! {
         }
     }
 
-    // `Psych.load_file(path)` -- read the file and load its first document.
-    // `opts` is ignored.
-    def self."load_file" (_recv, filename, **opts) {
-        let path = crate::builtins::file::path_arg(filename, "load_file")?;
-        let text = crate::gvl::without_gvl(|| std::fs::read_to_string(&path)).map_err(|e| raise_error(
-            "Errno::ENOENT",
-            format!("No such file or directory - {path} ({e})"),
-        ))?;
-        let fallback = opt(opts.as_ref().copied(), "fallback").unwrap_or(RubyValue::Nil);
-        // The PATH is the filename a syntax error reports, unless the caller
-        // named its own -- CRuby's `load_file` passes it the same way.
-        let file = file_opt(opts.as_ref().copied()).unwrap_or_else(|| path.clone());
-        first_document(&text, Some(&file), &load_opts(opts.as_ref().copied()), fallback)
-    }
     // `Psych.load_stream(yaml)` -- EVERY document; an Array, or yielded one by
     // one to a block (then the receiver's nil, matching CRuby's block form).
     def self."load_stream" (_recv, arg1, **opts, &block) {

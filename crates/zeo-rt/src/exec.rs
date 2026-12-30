@@ -258,6 +258,13 @@ where
         .name("ruby-main".into())
         .stack_size(MAIN_STACK_SIZE)
         .spawn(move || {
+            struct Ends;
+            impl Drop for Ends {
+                fn drop(&mut self) {
+                    crate::builtins::signal::main_ends_here();
+                }
+            }
+            let _ends = Ends;
             let parent = std::process::id();
             let result = program();
             // A `fork` without a block comes back HERE in the child, which

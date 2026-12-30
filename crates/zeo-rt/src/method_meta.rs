@@ -618,13 +618,14 @@ pub(crate) fn source_pair(
 ) -> Option<(&'static str, u32)> {
     // A per-object singleton shadows whatever the object's class says, and
     // lives in its own table -- the same precedence `descriptor_of` applies.
-    if let Some(m) = recv.and_then(|r| singleton_meta(r, name)) {
-        return m.source;
-    }
-    match snap {
+    let source = match recv.and_then(|r| singleton_meta(r, name)) {
         Some(m) => m.source,
-        None => lookup(class, kind, name).and_then(|m| m.source),
-    }
+        None => match snap {
+            Some(m) => m.source,
+            None => lookup(class, kind, name).and_then(|m| m.source),
+        },
+    };
+    source.map(|(file, line)| (crate::frames::display_file(file), line))
 }
 
 /// The pieces of CRuby's `method_inspect` (proc.c), assembled by
@@ -744,10 +745,7 @@ pub(crate) fn source_of(
     kind: MethodKind,
     name: Symbol,
 ) -> Option<(&'static str, u32)> {
-    match snap {
-        Some(m) => m.source,
-        None => lookup(class, kind, name)?.source,
-    }
+    source_pair(snap, None, class, kind, name)
 }
 
 /// `Method#original_name`: the name this method was born under -- its own

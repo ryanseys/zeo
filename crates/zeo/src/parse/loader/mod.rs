@@ -56,6 +56,7 @@ mod glob;
 mod resolve;
 mod scan;
 mod shims;
+pub(crate) use shims::MKMF_SOURCE;
 mod splice;
 mod static_guards;
 use gems::*;
@@ -580,13 +581,6 @@ pub(super) fn lower_main_file(
         loader
             .packages
             .retain(|g| !overriding.contains(g.name.as_str()));
-        // `dual_homed_features` above probed every builtin feature, and
-        // `probe_require` memoizes -- so the memo already holds zeo's own
-        // path for each name just handed over. Resolution would keep
-        // answering it and the store root would be searched by nothing.
-        if !overriding.is_empty() {
-            loader.require_memo.borrow_mut().clear();
-        }
         for (name, roots) in resolution.roots {
             if !loader.packages.iter().any(|g| g.name == name) {
                 let version = locked
@@ -596,6 +590,11 @@ pub(super) fn lower_main_file(
                 loader.packages.push(Gem::from_parts(name, roots, version));
             }
         }
+        // `dual_homed_features` above probed every builtin feature, and
+        // `probe_require` memoizes. The memo holds zeo's own path for a name
+        // just handed over, and a miss for one `ZEO_DISABLE_BUILTIN` retired,
+        // so either way the store root would be searched by nothing.
+        loader.require_memo.borrow_mut().clear();
         for ext in resolution.native_exts {
             loader.native_exts.insert(ext.name.clone(), ext);
         }
@@ -654,6 +653,7 @@ pub(super) fn lower_main_file(
     // store append, the precedence sort and the root promotion have all run,
     // and the main file has not parsed yet.
     loader.seed_load_faithful_packages();
+    loader.seed_packaged_ruby_halves(hir)?;
     let result = ruby_prism::parse(source.as_bytes());
     // What `__FILE__` and every span report. A source with no path on
     // disk can still have a NAME -- a run-time `eval`'s is
@@ -862,6 +862,37 @@ fn wants_ambient_rbconfig(hir: &Hir) -> bool {
 const PRELOADED_FEATURES: &[&str] = &["rbconfig"];
 
 impl Loader {
+    /// Compiles in the Ruby half of every library a merged package requires
+    /// and zeo implements in part natively.
+    ///
+    /// A packaged gem's own requires are invisible to this parse. For
+    /// `require "monitor"` inside packaged `logger` the binary holds
+    /// `Monitor`, and `MonitorMixin` is in `monitor.rb`, which nothing here
+    /// would otherwise read. The file becomes a unit the package's require
+    /// runs. A require of it in the program joins that unit, because the
+    /// package may be the first to ask.
+    fn seed_packaged_ruby_halves(&mut self, hir: &mut Hir) -> PResult<()> {
+        let wanted: std::collections::BTreeSet<String> = hir
+            .pkg_merge
+            .iter()
+            .flat_map(|m| m.host_features.iter().cloned())
+            .filter(|f| crate::lower::features::zeo_provides(f))
+            .collect();
+        for feature in wanted {
+            let Some((path, package)) = self.resolve_require(&feature)? else {
+                continue;
+            };
+            let canonical = path
+                .canonicalize()
+                .map_err(|e| format!("resolving {}: {e}", path.display()))?;
+            self.unit_only_targets.insert(canonical.clone());
+            hir.loader
+                .single_unit_demand
+                .insert((package, canonical, feature));
+        }
+        Ok(())
+    }
+
     /// Records how one `require`d library was satisfied, deduped by
     /// name (first-wins): a bundled gem's user-facing `.rb` is recorded before
     /// its internal `.so` require, so the entry point wins.
@@ -1534,6 +1565,7 @@ impl Loader {
                 // resolves the string the program actually builds
                 // (`zeo_rt::features`).
                 let Ok(feature) = crate::lower::autoload_feature(call) else {
+                    hir.loader.runtime_autoload = true;
                     continue;
                 };
                 // A target that is not on the load path is left ENTIRELY to
@@ -1545,6 +1577,7 @@ impl Loader {
                 // splicing it failed the whole compile of every gem that
                 // reaches action_dispatch without rack-test alongside.
                 if !self.require_resolvable(&feature) {
+                    hir.loader.runtime_autoload = true;
                     continue;
                 }
                 if let Ok(Some((path, package))) = self.resolve_require(&feature) {

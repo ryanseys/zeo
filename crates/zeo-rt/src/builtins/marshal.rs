@@ -39,16 +39,16 @@ use zeo_macros::ruby_module;
 /// `None` for a BUILTIN, whose blank instance lives with `Class#allocate`. A
 /// plain `Object` carrying ivars is exactly that case, so dumping one and
 /// loading it back raised `allocator undefined for Object`.
-fn marshal_allocate(cid: crate::ClassId) -> Option<RubyValue> {
+fn marshal_allocate(cid: crate::ClassId) -> Result<Option<RubyValue>, Signal> {
     if let Some(v) = crate::builtins::rclass::builtin_allocate(cid) {
-        return Some(v);
+        return Ok(Some(v));
     }
     // An EXCEPTION carries a native payload every `Exception` method reads,
     // so a blank one is the native constructor with no arguments -- the arm
     // `Class#allocate` already has. Without it, loading ANY dumped exception
     // reported `allocator undefined`.
     if crate::dispatch::ancestors_of_value(cid).contains(&zeo_abi::EXCEPTION_CLASS) {
-        return crate::builtins::exception::exception_construct(cid, &[], None).ok();
+        return crate::builtins::exception::exception_construct(cid, &[], None).map(Some);
     }
     allocate_of(cid)
 }
@@ -1174,7 +1174,7 @@ impl Reader<'_> {
             _ => {
                 let cid = class_id_by_name(&cls)
                     .ok_or_else(|| arg_error!("undefined class/module {cls}"))?;
-                let obj = marshal_allocate(cid)
+                let obj = marshal_allocate(cid)?
                     .ok_or_else(|| type_error!("allocator undefined for {cls}"))?;
                 self.objects[idx] = obj.clone();
                 let inner = self.read()?;
@@ -1257,7 +1257,7 @@ impl Reader<'_> {
         let cid =
             class_id_by_name(&cls).ok_or_else(|| arg_error!("undefined class/module {cls}"))?;
         let obj =
-            marshal_allocate(cid).ok_or_else(|| type_error!("allocator undefined for {cls}"))?;
+            marshal_allocate(cid)?.ok_or_else(|| type_error!("allocator undefined for {cls}"))?;
         self.objects[idx] = obj.clone();
         let count = self.read_long()?;
         if let RubyValue::Object(o) = &obj {
