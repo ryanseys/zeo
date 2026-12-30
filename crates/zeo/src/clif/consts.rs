@@ -380,33 +380,32 @@ pub(super) fn autoload_touch(fx: &mut Fx, cid: crate::compiler::ClassId) {
     // namespace, and net/http reads `OpenSSL::SSL::SSLContext` -- so keying
     // only on the whole path never fired, and the read found a class whose
     // unit had not run.
-    let fq = fx.an.compiler.fq_name(cid);
-    let parts: Vec<&str> = fq.split("::").collect();
-    for i in 1..=parts.len() {
+    // The path is the class's OWN lexical chain, walked by id. Spelling each
+    // owner and resolving the text from here instead asks the reader's cref:
+    // inside `module Kramdown::Converter`, which has a `Kramdown` of its own,
+    // `Kramdown::Utils` found nothing and `Configurable`'s target never ran.
+    let mut path = vec![cid];
+    while let Some(parent) = fx.an.compiler.class(*path.last().expect("seeded")).lexical_parent {
+        path.push(parent);
+    }
+    path.reverse();
+    for (i, &segment) in path.iter().enumerate() {
+        let class = fx.an.compiler.class(segment);
+        let leaf = class.name.clone();
         // The LAST segment IS `cid`, so a unit-defined class asks for its own
         // name even when this compile never saw the declaration.
-        let named = fx
-            .an
-            .compiler
-            .hir
-            .loader
-            .autoload_consts
-            .contains(parts[i - 1]);
-        if !named && !(in_unit && i == parts.len()) {
+        let named = fx.an.compiler.hir.loader.autoload_consts.contains(&leaf);
+        if !named && !(in_unit && segment == cid) {
             continue;
         }
         let owner = match i {
-            1 => crate::compiler::OBJECT_CLASS,
-            _ => match super::boxes::resolve_class_here(fx, &parts[..i - 1].join("::")) {
-                Some(c) => c,
-                None => continue,
-            },
+            0 => crate::compiler::OBJECT_CLASS,
+            _ => path[i - 1],
         };
-        let leaf = parts[i - 1].to_string();
         // The one line worth keeping at `--log-level debug`: whether a read
         // ASKS for its autoload is the first question a "constant that should
         // exist does not" investigation has, and it is invisible otherwise.
-        tracing::debug!(%fq, owner = owner.0, %leaf, "clif: autoload touch emitted");
+        tracing::debug!(class = segment.0, owner = owner.0, %leaf, "clif: autoload touch emitted");
         let owner_v = fx.cid_value(owner.0);
         let (nptr, nlen) = super::expr::rodata_name(fx, &leaf);
         let st = fx.call_status("zeo_rt_autoload_touch", &[owner_v, nptr, nlen]);
