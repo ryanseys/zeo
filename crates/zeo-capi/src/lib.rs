@@ -46,6 +46,7 @@ pub mod io_write;
 pub mod layout;
 pub mod layout_facts;
 pub mod load;
+pub mod memory_view;
 pub mod method;
 pub mod misc;
 mod modeenc;

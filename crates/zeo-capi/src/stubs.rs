@@ -26,7 +26,7 @@
 //! prototype mismatch; on both ABIs zeo targets it is safe. The caller passes
 //! arguments in registers and on a stack it cleans up itself, the callee
 //! reads none of them, and it never returns -- so there is no return value to
-//! disagree about and no frame to unwind. Writing 101 correct
+//! disagree about and no frame to unwind. Writing 87 correct
 //! signatures would buy nothing: not one of these functions runs. 33
 //! of them are refusals rather than gaps.
 //!
@@ -552,62 +552,6 @@ pub extern "C-unwind" fn rb_internal_thread_remove_event_hook() -> ! {
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_io_make_open_file() -> ! {
     unimplemented("rb_io_make_open_file")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_available_p() -> ! {
-    unimplemented("rb_memory_view_available_p")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_extract_item_members() -> ! {
-    unimplemented("rb_memory_view_extract_item_members")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_fill_contiguous_strides() -> ! {
-    unimplemented("rb_memory_view_fill_contiguous_strides")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_get() -> ! {
-    unimplemented("rb_memory_view_get")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_get_item() -> ! {
-    unimplemented("rb_memory_view_get_item")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_get_item_pointer() -> ! {
-    unimplemented("rb_memory_view_get_item_pointer")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_init_as_byte_array() -> ! {
-    unimplemented("rb_memory_view_init_as_byte_array")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_is_column_major_contiguous() -> ! {
-    unimplemented("rb_memory_view_is_column_major_contiguous")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_is_row_major_contiguous() -> ! {
-    unimplemented("rb_memory_view_is_row_major_contiguous")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_item_size_from_format() -> ! {
-    unimplemented("rb_memory_view_item_size_from_format")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_parse_item_format() -> ! {
-    unimplemented("rb_memory_view_parse_item_format")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_prepare_item_desc() -> ! {
-    unimplemented("rb_memory_view_prepare_item_desc")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_register() -> ! {
-    unimplemented("rb_memory_view_register")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_memory_view_release() -> ! {
-    unimplemented("rb_memory_view_release")
 }
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_postponed_job_preregister() -> ! {
