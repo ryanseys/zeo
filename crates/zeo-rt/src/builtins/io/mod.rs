@@ -1658,7 +1658,7 @@ ruby_class! {
             return Ok(answer);
         }
         Err(crate::builtins::type_error!(
-            "can't convert {0} to IO ({0}#to_io gives {1})",
+            "can't convert {0} into IO ({0}#to_io gives {1})",
             crate::builtins::convert_name_of(object),
             crate::builtins::class_name_of(&answer)
         ))

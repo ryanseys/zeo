@@ -175,7 +175,7 @@ fn io_fd(v: &RubyValue) -> Result<Option<libc::c_int>, Signal> {
         Some(_) => crate::builtins::io::raw_fd(&io).map(Some),
         None if io.is_nil() => Ok(None),
         None => Err(type_error!(
-            "can't convert {0} to IO ({0}#to_io gives {1})",
+            "can't convert {0} into IO ({0}#to_io gives {1})",
             crate::builtins::convert_name_of(v),
             crate::builtins::class_name_of(&io)
         )),

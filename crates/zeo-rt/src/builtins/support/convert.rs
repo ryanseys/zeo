@@ -8,7 +8,7 @@
 //!   (`nil`/`true`/`false` spell their value, not their class -- see
 //!   [`crate::builtins::convert_name_of`]);
 //! - method present but answering the wrong type:
-//!   `can't convert X to Y (X#meth gives Z)`.
+//!   `can't convert X into Y (X#meth gives Z)`.
 //!
 //! The `check_*` variants are `rb_check_convert_type`: an absent method (or a
 //! `nil` answer) is `Ok(None)` instead of a raise -- the caller's "duck or
