@@ -586,14 +586,20 @@ impl RubyValue {
                     None => match o.builtin_payload() {
                         Some(p) => p.display_with(seen)?,
                         // No Kernel#to_s on a BasicObject descendant: send
-                        // the name, as `rb_obj_as_string` does.
-                        None if basic_object_only(o.class_id()) => crate::dispatch::send_value(
-                            &RubyValue::Object(o.clone()),
-                            crate::symbol::wk::to_s(),
-                            &[],
-                            None,
-                        )?
-                        .display_with(seen)?,
+                        // the name, as `rb_obj_as_string` does. An exception
+                        // has a native row of its own, which a class minted at
+                        // run time inherits with no user method to find above.
+                        None if basic_object_only(o.class_id())
+                            || crate::builtins::exception::is_exception(o) =>
+                        {
+                            crate::dispatch::send_value(
+                                &RubyValue::Object(o.clone()),
+                                crate::symbol::wk::to_s(),
+                                &[],
+                                None,
+                            )?
+                            .display_with(seen)?
+                        }
                         None => default_object_repr(o, false, seen)?,
                     },
                 }
@@ -780,8 +786,11 @@ impl RubyValue {
                         }
                         // A BasicObject descendant has no Kernel#inspect, so
                         // ruby's `rb_inspect` sends the name: its
-                        // `method_missing` answers, or NoMethodError.
-                        None if basic_object_only(o.class_id()) => {
+                        // `method_missing` answers, or NoMethodError. An
+                        // exception's own row is reached the same way.
+                        None if basic_object_only(o.class_id())
+                            || crate::builtins::exception::is_exception(o) =>
+                        {
                             crate::dispatch::send_value(
                                 &RubyValue::Object(o.clone()),
                                 crate::symbol::wk::inspect(),
