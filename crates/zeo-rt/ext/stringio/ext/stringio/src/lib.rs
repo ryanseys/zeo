@@ -22,6 +22,7 @@ use crate::encoding::{self, EncodingId, MbCodepointError, StrBuf};
 use crate::value::collections::{RStr, string_from_bytes, string_wrap};
 use crate::{RubyValue, Signal, Symbol};
 use parking_lot::Mutex;
+use std::borrow::Cow;
 use std::ffi::c_int;
 use std::ops::Range;
 use std::sync::Arc;
@@ -397,8 +398,41 @@ fn init(recv: &RubyValue, args: &[RubyValue]) -> Result<(), Signal> {
     Ok(())
 }
 
+/// The stream `StringIO.new` makes of no argument or of a String alone,
+/// which is nearly every one and which nothing can refuse.
+fn plain_stream(args: &[RubyValue]) -> Option<Stream> {
+    let external = encoding::default_external();
+    let (string, enc) = match args {
+        [] => (Backing::of(&text(b"", external)).ok()?, None),
+        [RubyValue::Str(given)] => {
+            let enc = given.lock().encoding();
+            (Backing::of(&args[0]).ok()?, Some(enc))
+        }
+        _ => return None,
+    };
+    let flags = match string.is_frozen() {
+        true => FMODE_READABLE,
+        false => FMODE_READWRITE,
+    };
+    external.ascii_compatible().then_some(Stream {
+        string: Some(string),
+        enc,
+        pos: 0,
+        lineno: 0,
+        flags,
+    })
+}
+
 /// `StringIO.new`, with the frame `initialize` has in a backtrace.
 fn construct(args: &[RubyValue]) -> Result<RubyValue, Signal> {
+    if let Some(stream) = plain_stream(args) {
+        return Ok(RubyValue::Object(Arc::new(RStringIO {
+            readable: AtomicBool::new(true),
+            writable: AtomicBool::new(stream.flags & FMODE_WRITABLE != 0),
+            stream: Mutex::new(Some(Arc::new(Mutex::new(stream)))),
+            frozen: AtomicBool::new(false),
+        })));
+    }
     let io = allocate();
     let initialize = Symbol::intern("initialize");
     crate::dispatch::with_c_frame_ids(STRINGIO_CLASS, initialize, '#', || {
@@ -467,13 +501,15 @@ fn encoding_by_bom(s: &mut Stream) {
 /// `strio_getc`.
 fn getc(recv: &RubyValue) -> Result<RubyValue, Signal> {
     let shared = readable(recv)?;
-    let mut s = shared.lock();
-    let Some(string) = s.string.clone().filter(|_| !s.at_end()) else {
+    let s = &mut *shared.lock();
+    let Some(string) = s.string.as_ref().map(|string| string.text.lock()) else {
         return Ok(RubyValue::Nil);
     };
-    let string = string.text.lock();
-    let enc = s.enc.unwrap_or(string.encoding());
     let pos = s.pos;
+    if pos >= string.bytesize() {
+        return Ok(RubyValue::Nil);
+    }
+    let enc = s.enc.unwrap_or(string.encoding());
     let len = char_len(&string.bytes()[pos..], enc);
     s.pos += len;
     Ok(part(&string, pos..pos + len, enc))
@@ -495,14 +531,32 @@ fn getbyte(recv: &RubyValue) -> Result<Option<u8>, Signal> {
 /// What `gets` and its kin were asked for.
 struct Line {
     /// `None` reads to the end; an empty one reads a paragraph.
-    sep: Option<Vec<u8>>,
+    sep: Option<Cow<'static, [u8]>>,
     limit: i64,
     chomp: bool,
 }
 
 impl Line {
+    /// What no argument asks for, unless `$/` or the encoding of the stream
+    /// makes it more than one newline byte.
+    fn plain(shared: &Shared) -> Option<Line> {
+        let narrow = |enc: EncodingId| enc.ascii_compatible();
+        let plain = !crate::globals::record_separator_assigned()
+            && shared.lock().encoding().is_none_or(narrow);
+        plain.then_some(Line {
+            sep: Some(Cow::Borrowed(b"\n")),
+            limit: -1,
+            chomp: false,
+        })
+    }
+
     /// `prepare_getline_args`.
     fn parse(recv: &RubyValue, args: &[RubyValue]) -> Result<Line, Signal> {
+        if args.is_empty()
+            && let Some(line) = Line::plain(&readable(recv)?)
+        {
+            return Ok(line);
+        }
         let (opts, args) = peel_keywords(args, 0);
         check_arity(args.len(), 0, Some(2))?;
         let mut limit = -1;
@@ -539,9 +593,13 @@ impl Line {
                     .encoding()
                     .filter(|enc| !enc.ascii_compatible());
                 let newline = wide.and_then(|enc| enc.encode_code(u32::from('\n')));
-                Some(newline.unwrap_or(b"\n".to_vec()))
+                Some(newline.map_or(Cow::Borrowed(&b"\n"[..]), Cow::Owned))
             }
-            Some(RubyValue::Str(rs)) => Some(separator(&shared.lock(), &rs.lock(), is_default)?),
+            Some(RubyValue::Str(rs)) => Some(Cow::Owned(separator(
+                &shared.lock(),
+                &rs.lock(),
+                is_default,
+            )?)),
             _ => None,
         };
         let mut chomp = false;
@@ -625,13 +683,15 @@ impl Line {
 
     /// `strio_getline`.
     fn next(&self, shared: &Shared) -> RubyValue {
-        let mut s = shared.lock();
-        let Some(string) = s.string.clone().filter(|_| !s.at_end()) else {
+        let s = &mut *shared.lock();
+        let Some(string) = s.string.as_ref().map(|string| string.text.lock()) else {
             return RubyValue::Nil;
         };
-        let string = string.text.lock();
-        let enc = s.enc.unwrap_or(string.encoding());
         let pos = s.pos;
+        if pos >= string.bytesize() {
+            return RubyValue::Nil;
+        }
+        let enc = s.enc.unwrap_or(string.encoding());
         let Some((line, used)) = self.find(&string.bytes()[pos..], enc) else {
             s.pos = string.bytesize();
             return RubyValue::Nil;
@@ -707,6 +767,17 @@ fn read_buffer(recv: &RubyValue, v: Option<&RubyValue>) -> Result<Option<Backing
 
 /// `strio_read`.
 fn read(recv: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, Signal> {
+    if args.is_empty() {
+        let shared = readable(recv)?;
+        let s = &mut *shared.lock();
+        let Some(string) = s.string.as_ref().map(|string| string.text.lock()) else {
+            return Ok(RubyValue::Nil);
+        };
+        let enc = s.enc.unwrap_or(string.encoding());
+        let start = s.pos.min(string.bytesize());
+        s.pos = s.pos.max(string.bytesize());
+        return Ok(part(&string, start..string.bytesize(), enc));
+    }
     check_arity(args.len(), 0, Some(2))?;
     let asked = match args.first().filter(|v| !v.is_nil()) {
         None => {
@@ -720,7 +791,7 @@ fn read(recv: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, Signal> {
     };
     let buffer = read_buffer(recv, args.get(1))?;
     let shared = readable(recv)?;
-    let mut s = shared.lock();
+    let s = &mut *shared.lock();
     let fill = |bytes: &[u8], enc: Option<EncodingId>| {
         let buffer = buffer.as_ref()?;
         let mut to = buffer.text.lock();
@@ -728,7 +799,7 @@ fn read(recv: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, Signal> {
         to.replace_bytes(bytes.to_vec(), enc);
         Some(buffer.value.clone())
     };
-    let Some(string) = s.string.clone() else {
+    let Some(string) = &s.string else {
         // Only a read of a length looks at the buffer before it gives up.
         return Ok(match asked {
             None => RubyValue::Nil,
@@ -909,9 +980,52 @@ fn ungetbyte(recv: &RubyValue, c: &RubyValue) -> Result<(), Signal> {
 
 // ---- writing ----
 
+/// Whether `recv` is a StringIO whose `write` nobody replaced, so that a
+/// call of it can be skipped.
+fn writes_itself(recv: &RubyValue) -> bool {
+    native(recv).is_some()
+        && !crate::runtime_meta::class_maybe_patched(STRINGIO_CLASS)
+        && !crate::runtime_meta::singletons_may_answer(crate::runtime_meta::is_live(), recv)
+}
+
+/// [`write`] for the common case: text in the stream's own ASCII-compatible
+/// encoding, for the end of a String, and then `after`, which is ASCII.
+/// `None` has written nothing and leaves the call, and its errors, to
+/// [`write`].
+fn append(recv: &RubyValue, given: &RStr, after: &'static str) -> Option<usize> {
+    let io = native(recv).filter(|io| !io.is_frozen() && io.writable.load(Ordering::Relaxed))?;
+    let shared = io.stream.lock().clone()?;
+    let s = &mut *shared.lock();
+    let string = s.string.as_ref()?;
+    if s.flags & (FMODE_WRITABLE | FMODE_APPEND) != FMODE_WRITABLE
+        || Arc::ptr_eq(given, &string.text)
+        || string.is_frozen()
+    {
+        return None;
+    }
+    let given = given.lock();
+    let mut to = string.text.lock();
+    let enc = to.encoding();
+    if s.pos != to.bytesize()
+        || given.encoding() != enc
+        || s.enc.is_some_and(|own| own != enc)
+        || !enc.ascii_compatible()
+    {
+        return None;
+    }
+    to.push_buf(&given).ok()?;
+    to.push_ascii(after);
+    let len = given.bytesize() + after.len();
+    s.pos += len;
+    Some(len)
+}
+
 /// `strio_write`: one argument's worth, answering the bytes it became.
 fn write(recv: &RubyValue, v: &RubyValue) -> Result<usize, Signal> {
     let given = as_string(v)?;
+    if let Some(len) = append(recv, &given, "") {
+        return Ok(len);
+    }
     let shared = writable(recv)?;
     let mut s = shared.lock();
     let Some(string) = s.string.clone() else {
@@ -971,6 +1085,12 @@ fn write(recv: &RubyValue, v: &RubyValue) -> Result<usize, Signal> {
 /// A call of the receiver's own `write`, which is what every other way to
 /// write goes through: a subclass that defines one sees them all.
 fn send_write(recv: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, Signal> {
+    if let [RubyValue::Str(given)] = args
+        && writes_itself(recv)
+        && let Some(len) = append(recv, given, "")
+    {
+        return Ok(RubyValue::Int(len as i64));
+    }
     static SITE: CallSite = CallSite::new(FCALL);
     send_value_cached(&SITE, 0, recv, crate::symbol::wk::write(), args, None)
 }
@@ -1019,6 +1139,10 @@ fn put(recv: &RubyValue, v: &RubyValue, open: &mut Vec<usize>) -> Result<(), Sig
         }
     };
     let last = line.lock().bytes().last().copied();
+    let after = if last == Some(b'\n') { "" } else { "\n" };
+    if writes_itself(recv) && append(recv, &line, after).is_some() {
+        return Ok(());
+    }
     let newline = || RubyValue::Str(crate::string_new("\n".to_string()));
     match last {
         None => send_write(recv, &[newline()]).map(drop),
@@ -1295,6 +1419,14 @@ ruby_class! {
     }
 
     def "gets" cfunc (recv, *args) {
+        if args.is_empty() {
+            let shared = readable(recv)?;
+            if let Some(line) = Line::plain(&shared) {
+                let line = line.next(&shared);
+                crate::globals::set_last_line(&line);
+                return Ok(line);
+            }
+        }
         let line = Line::parse(recv, args)?;
         let shared = readable(recv)?;
         if line.limit != 0 {
