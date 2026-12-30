@@ -9,6 +9,7 @@ pub mod gem;
 pub mod linux;
 pub mod promote_gap;
 pub mod spec;
+pub mod speed;
 pub mod stage_crate;
 pub mod test_gem;
 pub mod timings;

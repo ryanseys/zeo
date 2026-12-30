@@ -140,6 +140,7 @@ commands:
   linux           run the suites in the linux container
   promote-gap     move a gap that started matching ruby into a topic directory
   spec            run ruby/spec, held to the known failures in test/spec/
+  speed           count the instructions compiled programs execute
   stage-crate     stage the artifacts the published crate ships
   test-gem        can zeo compile this gem? one row of TSV per gem
   timings         what the last test run cost, read back out of its JUnit
@@ -169,6 +170,7 @@ fn main() -> std::process::ExitCode {
         "linux" => commands::linux::run(rest),
         "promote-gap" => commands::promote_gap::run(rest),
         "spec" => commands::spec::run(rest),
+        "speed" => commands::speed::run(rest),
         "stage-crate" => commands::stage_crate::run(rest),
         "test-gem" => commands::test_gem::run(rest),
         "timings" => commands::timings::run(rest),

@@ -147,6 +147,23 @@ jobs:
           path: spec-${{ matrix.shard }}.json
           if-no-files-found: ignore
 
+  # Instructions executed, held to `test/speed/instructions.txt`.
+  speed:
+    name: speed
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ZEO_BIN: ${{ github.workspace }}/target/release/zeo
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: zeo-release
+      - run: tar --zstd -xf zeo-release.tar.zst && rm zeo-release.tar.zst
+      - run: sudo apt-get update -q && sudo apt-get install -yq valgrind
+      - run: target/debug/xtask speed
+
   # zeo is developed on macOS, and the corpus has programs that run only
   # there (`#@ only: macos`). Linux answers every pull request; macOS answers
   # every commit that lands, which is a compromise about runner minutes
