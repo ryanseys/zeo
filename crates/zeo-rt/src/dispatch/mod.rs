@@ -62,7 +62,7 @@ pub use errors::{
     MissingReason, arity_error, coerce_raise_arg, coerce_raise_arg_with_message,
     construct_exception_value, describe_receiver, make_name_error, raise_error,
     raise_error_details, raise_error_id, raise_method_missing, raise_no_block_yield,
-    raise_stop_iteration, raise_with_cause, stamp_backtrace, wrong_arity,
+    raise_stop_iteration, raise_with_cause, wrong_arity,
 };
 pub use impls::{
     AllocatorFn, ConstructorFn, DynMethodFn, MethodFn, MethodImpl, ValueImpl, ValueMethodFn,

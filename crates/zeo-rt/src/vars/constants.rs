@@ -422,7 +422,7 @@ pub fn conditional_class_ref(
         if crate::dispatch::user_const_missing(owner) {
             return crate::dispatch::const_miss(owner, leaf);
         }
-        Err(crate::Signal::Raise(crate::dispatch::stamp_backtrace(
+        Err(crate::Signal::Raise(crate::dispatch::raise_with_cause(
             crate::dispatch::make_name_error(
                 format!("uninitialized constant {fq_name}"),
                 leaf,

@@ -119,14 +119,6 @@ pub unsafe extern "C" fn zeo_rt_synthetic_c_frame_pop(pushed: i8) {
     crate::frames::synthetic_c_frame_pop_raw(pushed != 0);
 }
 
-/// Stamp the current backtrace onto a raised exception (the raise channels
-/// that build the exception in compiled code rather than through
-/// `zeo_rt_raise_error`).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn zeo_rt_stamp_backtrace(exc: *const RubyValue) {
-    crate::builtins::exception::attach_backtrace(unsafe { &*exc });
-}
-
 /// Note the frame's `self` for `TracePoint` binding capture -- a no-op
 /// unless tracing is armed.
 #[unsafe(no_mangle)]

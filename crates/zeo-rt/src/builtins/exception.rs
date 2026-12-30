@@ -62,6 +62,9 @@ pub struct RubyException {
     /// handled at the moment this one was raised, threaded in at raise time
     /// (`attach_cause`). Invisible to `instance_variables`, like `mesg`/`res`.
     cause: Mutex<RubyValue>,
+    /// An exception that became the cause of another one gets no cause of its
+    /// own any more.
+    is_a_cause: std::sync::atomic::AtomicBool,
     /// Typed introspection slots that specific subclasses expose as reader
     /// methods -- `NameError#name`/`#receiver`, `NoMethodError#args`,
     /// `KeyError#key`, `UncaughtThrowError#tag`/`#value`. Hidden like `mesg`,
@@ -86,6 +89,7 @@ impl RubyException {
             mesg: Mutex::new(RubyValue::Nil),
             res: Mutex::new(RubyValue::Nil),
             cause: Mutex::new(RubyValue::Nil),
+            is_a_cause: std::sync::atomic::AtomicBool::new(false),
             details: Mutex::new(Vec::new()),
             backtrace: Mutex::new(None),
             ivars: Mutex::new(Vec::new()),
@@ -206,6 +210,9 @@ impl RubyObject for RubyException {
             mesg: Mutex::new(self.mesg.lock().clone()),
             res: Mutex::new(self.res.lock().clone()),
             cause: Mutex::new(self.cause.lock().clone()),
+            is_a_cause: std::sync::atomic::AtomicBool::new(
+                self.is_a_cause.load(std::sync::atomic::Ordering::Relaxed),
+            ),
             details: Mutex::new(self.details.lock().clone()),
             // The copy keeps the original's stamped backtrace (CRuby's
             // `init_copy` copies the whole object, backtrace included).
@@ -325,6 +332,7 @@ fn exc_exception(
 ) -> Result<RubyValue, Signal> {
     match args.first() {
         None => Ok(RubyValue::Object(recv.clone())),
+        Some(RubyValue::Object(o)) if Arc::ptr_eq(o, recv) => Ok(RubyValue::Object(recv.clone())),
         Some(msg) if msg.rb_eq(&exc(recv).mesg.lock()) => Ok(RubyValue::Object(recv.clone())),
         Some(msg) => {
             let dup = exc(recv).dup_object(false);
@@ -417,9 +425,22 @@ pub fn attach_cause(exc_value: &RubyValue) {
     {
         return;
     }
+    if e.is_a_cause.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let mut slot = e.cause.lock();
     if matches!(*slot, RubyValue::Nil) {
+        mark_as_cause(&current);
         *slot = current;
+    }
+}
+
+fn mark_as_cause(cause: &RubyValue) {
+    if let RubyValue::Object(o) = cause
+        && let Some(e) = downcast_robj::<RubyException>(o)
+    {
+        e.is_a_cause
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -433,19 +454,15 @@ pub fn attach_backtrace(exc_value: &RubyValue) {
     // Every raise channel passes through here exactly once (a RE-raise
     // passes again, and fires again -- CRuby's rule), making it
     // `TracePoint`'s `:raise` choke point. After the stamp, so the handler
-    // sees a backtraced exception. `stamp_backtrace` -- CONSTRUCTION, not
-    // a raise -- takes the quiet path below instead.
+    // sees a backtraced exception.
     #[cfg(feature = "ext-tracepoint")]
     if crate::ext::tracepoint::tracing() {
         crate::ext::tracepoint::fire_raise(exc_value);
     }
 }
 
-/// [`attach_backtrace`]'s stamp without the `:raise` event, for the one
-/// caller that is not a raise: `stamp_backtrace`, which runs at exception
-/// CONSTRUCTION just before the raise path stamps -- and fires -- for the
-/// same exception.
-pub(crate) fn attach_backtrace_quiet(exc_value: &RubyValue) {
+/// [`attach_backtrace`]'s stamp without the `:raise` event.
+fn attach_backtrace_quiet(exc_value: &RubyValue) {
     let RubyValue::Object(o) = exc_value else {
         return;
     };
@@ -651,11 +668,8 @@ pub fn backtrace_lines(exc_value: &RubyValue) -> Option<Vec<String>> {
 /// works here by construction -- codegen calls this instead of
 /// `raise_with_cause`, so nothing ever fills the slot from `$!`.
 ///
-/// Note there is no separate "chain terminator" step as in CRuby
-/// (`exc_setup_cause`, eval.c:461). It exists there to tell an UNSET ivar
-/// from one holding nil; this runtime stores the cause as a `RubyValue` that
-/// starts out `Nil`, so the two already coincide and the walk below
-/// terminates on its own.
+/// The cause itself is settled from here on: a later `raise` of it chains
+/// nothing (`exc_setup_cause`, eval.c:461).
 pub fn set_explicit_cause(exc_value: &RubyValue, cause: RubyValue) -> Result<(), Signal> {
     let RubyValue::Object(o) = exc_value else {
         return Ok(());
@@ -694,6 +708,7 @@ pub fn set_explicit_cause(exc_value: &RubyValue, cause: RubyValue) -> Result<(),
         let next = ce.cause.lock().clone();
         cur = next;
     }
+    mark_as_cause(&cause);
     *e.cause.lock() = cause;
     Ok(())
 }
@@ -763,6 +778,8 @@ pub(crate) fn exception_setup(args: &[RubyValue]) -> Result<RubyValue, Signal> {
         && let Some(e) = downcast_robj::<RubyException>(o)
     {
         *e.cause.lock() = RubyValue::Nil;
+        e.is_a_cause
+            .store(false, std::sync::atomic::Ordering::Relaxed);
     }
     match cause {
         Some(cause) => set_explicit_cause(&exc, cause)?,
@@ -2648,7 +2665,7 @@ pub fn pattern_match_error(subject: &RubyValue) -> crate::Signal {
     let exc = crate::dispatch::construct_exception_value("NoMatchingPatternKeyError", &message);
     set_exception_detail(&exc, "key", key);
     set_exception_detail(&exc, "matchee", matchee);
-    crate::Signal::Raise(crate::stamp_backtrace(exc))
+    crate::Signal::Raise(crate::dispatch::raise_with_cause(exc))
 }
 
 #[cfg(test)]

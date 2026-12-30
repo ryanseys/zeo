@@ -969,7 +969,7 @@ pub unsafe extern "C" fn zeo_rt_raise_private_constant(
 ) -> i32 {
     let name = unsafe { super::str_slice(name, name_len) };
     let path = unsafe { super::str_slice(path, path_len) };
-    crate::signal::set_pending(Signal::Raise(crate::dispatch::stamp_backtrace(
+    crate::signal::set_pending(Signal::Raise(crate::dispatch::raise_with_cause(
         crate::dispatch::make_name_error(
             format!("private constant {path} referenced"),
             name,

@@ -162,7 +162,7 @@ pub(crate) fn method_name_error(cid: ClassId, name: Symbol, what: MethodNameErro
         MethodNameError::Private => format!("method '{n}' for {kind} '{class}' is private"),
         MethodNameError::Protected => format!("method '{n}' for {kind} '{class}' is protected"),
     };
-    Signal::Raise(stamp_backtrace(make_name_error(
+    Signal::Raise(raise_with_cause(make_name_error(
         message,
         n,
         RubyValue::Class(cid),
@@ -358,15 +358,6 @@ pub fn raise_method_missing(
 pub fn raise_with_cause(exc: RubyValue) -> RubyValue {
     crate::builtins::exception::attach_cause(&exc);
     crate::builtins::exception::attach_backtrace(&exc);
-    exc
-}
-
-/// The backtrace stamp ALONE -- for codegen's internal error constructors
-/// (`emit_boxed_new`), which run at their raise sites but must NOT chain a
-/// cause (that is `raise`'s job, and an explicit `cause: nil` SUPPRESSES
-/// chaining precisely by never calling `raise_with_cause`).
-pub fn stamp_backtrace(exc: RubyValue) -> RubyValue {
-    crate::builtins::exception::attach_backtrace_quiet(&exc);
     exc
 }
 

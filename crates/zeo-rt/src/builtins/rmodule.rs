@@ -94,7 +94,7 @@ fn wrong_const_name(name: RubyValue, scope: &RubyValue) -> crate::Signal {
         scope.clone(),
     );
     crate::builtins::exception::set_exception_detail(&exc, "name", name);
-    crate::Signal::Raise(crate::dispatch::stamp_backtrace(exc))
+    crate::Signal::Raise(crate::dispatch::raise_with_cause(exc))
 }
 
 /// One segment of a [`ConstPath`]: where to look, for what, and how.
@@ -673,7 +673,7 @@ pub fn const_miss_signal(owner: crate::ClassId, name: &str, message: &str) -> cr
         return crate::builtins::kernel::missing_feature_error(path);
     }
     drop(pending);
-    crate::Signal::Raise(crate::dispatch::stamp_backtrace(
+    crate::Signal::Raise(crate::dispatch::raise_with_cause(
         crate::dispatch::make_name_error(message.to_string(), name, RubyValue::Class(owner)),
     ))
 }
@@ -1448,7 +1448,7 @@ ruby_class! {
         };
         // Carries `#name` and `#receiver` exactly as the pre-hook baked
         // raise did -- every const miss now funnels through this row.
-        Err(crate::Signal::Raise(crate::dispatch::stamp_backtrace(
+        Err(crate::Signal::Raise(crate::dispatch::raise_with_cause(
             crate::dispatch::make_name_error(qualified, &name, recv.clone()),
         )))
     }

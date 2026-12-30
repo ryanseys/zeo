@@ -285,7 +285,6 @@ capi_symbols!(
     objects::zeo_rt_singleton_class,
     dispatch::zeo_rt_splat_any_truthy,
     frames::zeo_rt_stack_check,
-    frames::zeo_rt_stamp_backtrace,
     literals::zeo_rt_str_append_bytes,
     literals::zeo_rt_str_append_lit,
     literals::zeo_rt_str_append_value,
