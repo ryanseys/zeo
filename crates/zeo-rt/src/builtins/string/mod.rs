@@ -39,8 +39,8 @@ use subst::*;
 use unicode::*;
 pub(crate) use succ::{succ, upto_each};
 
-pub(crate) use encode::reencode_strs;
 pub use encode::str_value_in_enc;
+pub(crate) use encode::{parse_encode_opts, reencode_strs};
 pub(crate) use lines::split_lines;
 pub(crate) use subst::match_haystack;
 

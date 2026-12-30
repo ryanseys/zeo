@@ -44,14 +44,12 @@ pub fn kernel_abort(args: &[RubyValue]) -> crate::Signal {
             };
             // `$stderr`, not descriptor 2: a program that swapped the global
             // expects the message there.
-            let mut line = Vec::new();
-            if let Err(sig) = crate::builtins::io::render_puts(
-                std::slice::from_ref(&msg),
-                &mut line,
-            )
-            .and_then(|()| {
-                crate::builtins::io::write_bytes(&crate::builtins::io::current_stderr(), &line)
-            }) {
+            let target = crate::builtins::io::current_stderr();
+            let mut line = crate::builtins::io::Rendering::for_target(&target);
+            if let Err(sig) = line
+                .puts(std::slice::from_ref(&msg))
+                .and_then(|()| crate::builtins::io::write_bytes(&target, &line.bytes))
+            {
                 return sig;
             }
             msg.to_display_string()

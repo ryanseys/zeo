@@ -24,7 +24,7 @@ mod inspect;
 mod printable;
 
 pub(crate) mod iso2022jp;
-mod mb;
+pub(crate) mod mb;
 mod registry;
 mod single_byte;
 mod strbuf;

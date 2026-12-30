@@ -9,7 +9,7 @@ use crate::enc::EncodingId;
 /// The record separator a call leaves out: `$/`, or `None` while that is still
 /// ruby's own newline.
 fn assigned_separator() -> Option<RubyValue> {
-    if !crate::globals::record_separator_assigned() {
+    if !crate::globals::separators_changed() {
         return None;
     }
     let rs = crate::globals::global_get(crate::boxes::current_box(), "$/");

@@ -582,7 +582,7 @@ pub(super) fn encode_impl(
 }
 
 /// Reads `encode`'s keyword options out of the trailing Hash.
-pub(super) fn parse_encode_opts(
+pub(crate) fn parse_encode_opts(
     hash: Option<&crate::collections::RHash>,
 ) -> Result<crate::encoding::TranscodeOptions, Signal> {
     use crate::encoding::{NewlineMode, TranscodeOptions, XmlMode};

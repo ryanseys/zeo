@@ -275,6 +275,9 @@ struct SleepState {
     /// This thread is counted as parked in `wait`'s deadlock balance.
     /// Whoever wakes it takes it out again.
     counted: bool,
+    /// Rung by a wake while the thread is in `poll(2)`, where the condvar
+    /// does not reach -- see [`super::poll`].
+    bell: super::poll::Bell,
 }
 
 impl ThreadCtx {
@@ -317,7 +320,31 @@ impl ThreadCtx {
             super::wait::note_unparked();
         }
         st.woke = true;
+        st.bell.ring();
         self.sleep_cv.notify_all();
+    }
+
+    /// One `poll(2)` over `fds` that a [`ThreadCtx::wake`] ends early. See
+    /// [`super::poll::wait`], which is what callers want.
+    pub(super) fn poll_once(
+        &self,
+        fds: &mut [libc::pollfd],
+        deadline: Option<Instant>,
+    ) -> std::io::Result<super::poll::Polled> {
+        let bell = {
+            let mut st = self.sleep_mx.lock();
+            if std::mem::take(&mut st.woke) {
+                return Ok(super::poll::Polled::Woken);
+            }
+            st.bell.arm()?
+        };
+        let answer = super::poll::poll_with(fds, bell, deadline);
+        let mut st = self.sleep_mx.lock();
+        st.bell.disarm();
+        if std::mem::take(&mut st.woke) && !matches!(answer, Ok(super::poll::Polled::Ready)) {
+            return Ok(super::poll::Polled::Woken);
+        }
+        answer
     }
 
     /// Interruptible sleep: parks until [`ThreadCtx::wake`] (true) or the

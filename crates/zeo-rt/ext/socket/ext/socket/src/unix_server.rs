@@ -58,7 +58,7 @@ ruby_class! {
     // `#accept_nonblock(exception: true)` -- accept only a client already
     // waiting; see `TCPServer#accept_nonblock`.
     def "accept_nonblock"(recv, **opts) {
-        let raises = crate::builtins::io::nonblock_raises(opts);
+        let raises = crate::builtins::io::nonblock_raises(opts)?;
         let Some((nfd, _, _)) = super::accept_nonblock_fd(fd_of(recv)?)? else {
             return crate::builtins::io::would_block(false, raises, "accept(2)");
         };

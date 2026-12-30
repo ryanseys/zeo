@@ -656,7 +656,7 @@ impl Launch {
         let mut plan = self.plan()?;
         // A child writes to the same streams, after whatever is already
         // buffered for them.
-        flush_std_streams();
+        crate::builtins::io::flush_before_fork();
         let started = crate::gvl::without_gvl(|| plan.start());
         self.held.clear();
         match started {
@@ -673,13 +673,13 @@ impl Launch {
         }
     }
 
-    /// Become the program. Answers only when that failed.
+    /// Become the program. Answers only when that failed. What a stream holds
+    /// unwritten is lost with this program, as in CRuby.
     pub(crate) fn exec(mut self) -> Signal {
         let mut plan = match self.plan() {
             Ok(plan) => plan,
             Err(sig) => return sig,
         };
-        flush_std_streams();
         // SAFETY: this is the calling process itself, so the plan's
         // restrictions on a memory-sharing child hold trivially.
         let failure = unsafe { plan.run() };
@@ -702,12 +702,6 @@ impl Launch {
             (None, _) => spawn_error_for(&e, &self.command_name()),
         }
     }
-}
-
-fn flush_std_streams() {
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().flush();
 }
 
 /// `rb_execarg_addopt_rlimit`: one number, or a `[soft, hard]` pair.

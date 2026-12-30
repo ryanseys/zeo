@@ -11,7 +11,7 @@ use crate::RubyValue;
 use parking_lot::Mutex;
 use std::borrow::Cow;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 /// Two-level (box -> name -> value): the inner map's `Box<str>` keys let a
 /// read probe with the borrowed `&str` it was handed -- the pre-split
@@ -31,18 +31,20 @@ pub(crate) fn stdio_redirected() -> bool {
     STDIO_REDIRECTED.load(Ordering::Acquire)
 }
 
-fn arm_if_stdio(target: &str) {
-    if matches!(target, "$stdout" | "$stderr" | "$stdin") {
-        STDIO_REDIRECTED.store(true, Ordering::Release);
-    }
+/// The same for the separators `$/`, `$,` and `$\\`, which are a newline and
+/// two nils until a program says otherwise.
+static SEPARATORS_CHANGED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn separators_changed() -> bool {
+    SEPARATORS_CHANGED.load(Ordering::Acquire)
 }
 
-/// Set once a program assigns `$/`. Until then `chomp` and `each_line` know
-/// what it holds and need not look it up on every call.
-static RECORD_SEPARATOR_ASSIGNED: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn record_separator_assigned() -> bool {
-    RECORD_SEPARATOR_ASSIGNED.load(Ordering::Acquire)
+fn arm_for(target: &str) {
+    match target {
+        "$stdout" | "$stderr" | "$stdin" => STDIO_REDIRECTED.store(true, Ordering::Release),
+        "$/" | "$," | "$\\" | "$-0" => SEPARATORS_CHANGED.store(true, Ordering::Release),
+        _ => {}
+    }
 }
 
 /// `alias $new $old` -- alias name -> the name whose STORAGE it shares.
@@ -221,6 +223,32 @@ enum Special {
     PostMatch,
     /// `$+`
     LastGroup,
+    /// `$_` -- the last line `gets` read.
+    LastLine,
+    /// `$.` -- the number of the last line read from any stream.
+    LastLineno,
+}
+
+static LAST_LINENO: AtomicI64 = AtomicI64::new(0);
+
+std::thread_local! {
+    static LAST_LINE: std::cell::RefCell<RubyValue> = const { std::cell::RefCell::new(RubyValue::Nil) };
+}
+
+/// Set `$_`, which each thread has its own of.
+pub fn set_last_line(line: RubyValue) {
+    // The old line is dropped after the borrow ends.
+    let _old = LAST_LINE.with(|l| l.replace(line));
+}
+
+/// `$_`.
+pub fn last_line() -> RubyValue {
+    LAST_LINE.with(|l| l.borrow().clone())
+}
+
+/// Set `$.`.
+pub fn set_last_lineno(n: i64) {
+    LAST_LINENO.store(n, Ordering::Relaxed);
 }
 
 fn special_of(name: &str) -> Option<Special> {
@@ -233,6 +261,8 @@ fn special_of(name: &str) -> Option<Special> {
         "$`" => Special::PreMatch,
         "$'" => Special::PostMatch,
         "$+" => Special::LastGroup,
+        "$_" => Special::LastLine,
+        "$." => Special::LastLineno,
         // `$1`.. -- and NOT `$0`, which is the program name.
         _ => match name.strip_prefix('$')?.parse::<usize>() {
             Ok(n) if n > 0 => Special::Group(n),
@@ -257,6 +287,8 @@ fn special_get(special: Special) -> RubyValue {
         Special::PreMatch => crate::last_match_pre(),
         Special::PostMatch => crate::last_match_post(),
         Special::LastGroup => crate::last_match_last_group(),
+        Special::LastLine => last_line(),
+        Special::LastLineno => RubyValue::Int(LAST_LINENO.load(Ordering::Relaxed)),
     }
 }
 
@@ -264,7 +296,7 @@ fn special_get(special: Special) -> RubyValue {
 /// the specials, which read from the runtime rather than the store and so are
 /// never in it. What `Kernel#global_variables` reports.
 pub fn defined_globals() -> Vec<String> {
-    const SPECIALS: &[&str] = &["$!", "$@", "$?", "$~", "$&", "$`", "$'", "$+"];
+    const SPECIALS: &[&str] = &["$!", "$@", "$?", "$~", "$&", "$`", "$'", "$+", "$_", "$."];
     let mut names: Vec<String> = SPECIALS.iter().map(|s| (*s).to_string()).collect();
     if let Some(m) = GLOBALS.lock().get(&0) {
         names.extend(m.keys().map(|k| k.to_string()));
@@ -296,7 +328,7 @@ pub fn global_get(box_id: u32, name: &str) -> RubyValue {
 /// spelling. Ruby-level assignment goes through [`global_assign`].
 pub fn global_set(box_id: u32, name: &str, value: RubyValue) {
     let target = resolve(box_id, name);
-    arm_if_stdio(&target);
+    arm_for(&target);
     store(box_id, target, value);
 }
 
@@ -329,10 +361,7 @@ pub fn global_assign(box_id: u32, name: &str, value: RubyValue) -> Result<(), cr
     let target = resolve(box_id, name);
     match special_of(&target) {
         None => {
-            arm_if_stdio(&target);
-            if target == "$/" {
-                RECORD_SEPARATOR_ASSIGNED.store(true, Ordering::Release);
-            }
+            arm_for(&target);
             // `$VERBOSE` keeps only three states: ruby's setter passes `nil`
             // through and folds everything else to `true`/`false` by
             // truthiness, so `$VERBOSE = 1` reads back as `true`.
@@ -358,6 +387,14 @@ pub fn global_assign(box_id: u32, name: &str, value: RubyValue) -> Result<(), cr
             Some(exc) => crate::builtins::exception::apply_custom_backtrace(&exc, &value),
             None => Err(crate::builtins::arg_error!("$! not set")),
         },
+        Some(Special::LastLine) => {
+            set_last_line(value);
+            Ok(())
+        }
+        Some(Special::LastLineno) => {
+            set_last_lineno(crate::builtins::io::lineno_of(&value)?);
+            Ok(())
+        }
         Some(_) => Err(crate::builtins::name_error!(
             "{name} is a read-only variable"
         )),
@@ -373,7 +410,7 @@ pub fn global_assign(box_id: u32, name: &str, value: RubyValue) -> Result<(), cr
 /// globals (`$;`, `$,`, ...) start nil, which the unset read already
 /// answers. Called once at bootstrap.
 pub fn seed_default_globals() {
-    global_set(0, "$/", RubyValue::Str(crate::string_new("\n".to_string())));
+    seed_global(0, "$/", RubyValue::Str(crate::string_new("\n".to_string())));
     // `$VERBOSE` is FALSE by default, not nil: nil is the third state (`-W0`,
     // "suppress even the ordinary warnings"), and an unset read would answer it.
     global_set(0, "$VERBOSE", RubyValue::Bool(false));

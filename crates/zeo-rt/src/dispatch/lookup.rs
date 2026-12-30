@@ -140,10 +140,10 @@ pub(crate) fn builtin_new_gave_way(id: ClassId, name: Symbol) -> bool {
         && crate::builtins::rclass::can_builtin_allocate(id)
         && !(crate::runtime_meta::is_live()
             && crate::runtime_meta::overlay_class_method(id, name).is_some())
-        && reopened_initialize_in_chain(id, crate::symbol::wk::initialize())
+        && reopened_in_chain(id, crate::symbol::wk::initialize())
 }
 
-pub(crate) fn reopened_initialize_in_chain(id: ClassId, name: Symbol) -> bool {
+pub(crate) fn reopened_in_chain(id: ClassId, name: Symbol) -> bool {
     let live = crate::runtime_meta::is_live();
     for &anc in ancestors_of_value(id) {
         if live {

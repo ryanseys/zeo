@@ -446,6 +446,18 @@ impl RubyValue {
         name: Symbol,
         seen: &mut recursion::Visited,
     ) -> Option<Result<String, crate::Signal>> {
+        // The object's OWN method (`def obj.to_s`, or one an `extend` gave it)
+        // is closer than anything its class has.
+        if crate::dispatch::object_singleton_visibility(self, name).is_some() {
+            return Some(match crate::dispatch::send_value(self, name, &[], None) {
+                Ok(RubyValue::Str(s)) => Ok(s.lock().to_utf8_lossy().into_owned()),
+                // `rb_obj_as_string`: a `to_s` that answers no String is
+                // passed over; an `inspect` that does is asked its `to_s`.
+                Ok(_) if name == crate::symbol::wk::to_s() => self.display_body(seen),
+                Ok(other) => other.display_with(seen),
+                Err(sig) => Err(sig),
+            });
+        }
         if matches!(self, RubyValue::Object(_))
             || !crate::dispatch::has_display_reopen(self.class_id())
         {
@@ -553,7 +565,7 @@ impl RubyValue {
             RubyValue::Str(s) => s.lock().to_utf8_lossy().into_owned(),
             // `Array#to_s` IS `#inspect` (`[1, 2]`), and so are `print`/
             // string interpolation of an Array. Only `puts` flattens onto
-            // separate lines, and it does that in `io::render_puts`, never
+            // separate lines, and it does that in `io::Rendering::puts`, never
             // through this display path.
             RubyValue::Array(a) => self.render_array_inspect(a, seen)?,
             // `Hash#to_s` IS `#inspect` too, so keys and values render in
@@ -2126,7 +2138,7 @@ mod tests {
     }
 
     /// `Array#to_s`/`print`/interpolation share `inspect`'s bracketed form
-    /// (only `puts` flattens, in `io::render_puts`); the cycle guard renders
+    /// (only `puts` flattens, in `io::Rendering::puts`); the cycle guard renders
     /// the self-reference as its marker.
     #[test]
     fn display_marks_a_self_referential_array() {

@@ -104,7 +104,7 @@ fn user_initialize_construct(
         return Ok(None);
     }
     let init = crate::symbol::wk::initialize();
-    if !crate::dispatch::reopened_initialize_in_chain(cid, init) {
+    if !crate::dispatch::reopened_in_chain(cid, init) {
         return Ok(None);
     }
     let Some(recv) = builtin_allocate(cid) else {

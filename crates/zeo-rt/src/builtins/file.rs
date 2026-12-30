@@ -8,7 +8,7 @@
 //! Every path is handled as bytes-as-String: a path round-trips through
 //! `String`, and a non-UTF-8 path is out of reach.
 
-use crate::builtins::{arg_error, block_or_enum, type_error};
+use crate::builtins::{arg_error, type_error};
 use crate::dispatch::raise_error;
 use crate::{RubyValue, Signal};
 use zeo_macros::ruby_class;
@@ -150,298 +150,6 @@ fn join_parts(
 
 fn str_val(s: String) -> RubyValue {
     RubyValue::Str(crate::collections::string_new(s))
-}
-
-/// The raw bytes to write for a value -- a String's own bytes (so a BINARY
-/// string round-trips), else its `to_s`.
-fn write_bytes(v: &RubyValue) -> Vec<u8> {
-    match v {
-        RubyValue::Str(s) => s.lock().bytes().to_vec(),
-        other => other.to_display_string().into_bytes(),
-    }
-}
-
-/// The `(external, internal)` encodings a `File.read` should apply, from its
-/// trailing options Hash: `mode: "...b..."` forces binary; `encoding:` sets
-/// the external (or `"ext:int"` both); `external_encoding:`/
-/// `internal_encoding:` override each. Defaults to
-/// `(Encoding.default_external, nil)`.
-fn read_encodings(
-    trailing: Option<&RubyValue>,
-) -> Result<
-    (
-        crate::encoding::EncodingId,
-        Option<crate::encoding::EncodingId>,
-    ),
-    Signal,
-> {
-    read_encodings_with(trailing, None)
-}
-
-/// [`read_encodings`], plus the `:extenc[:intenc]` tail of a POSITIONAL mode
-/// string, which the options Hash cannot carry.
-///
-/// Naming an encoding in both places is CRuby's `ArgumentError: encoding
-/// specified twice`, not a silent precedence rule -- and an encoding NAME the
-/// tail does not know warns and falls back, where the `encoding:` option
-/// raises. Both asymmetries are CRuby's; neither is derivable from the other
-/// side.
-pub(crate) fn read_encodings_with(
-    trailing: Option<&RubyValue>,
-    mode_enc: Option<&str>,
-) -> Result<
-    (
-        crate::encoding::EncodingId,
-        Option<crate::encoding::EncodingId>,
-    ),
-    Signal,
-> {
-    let mut ext = crate::encoding::default_external();
-    let mut int = None;
-    let named_in_hash = matches!(trailing, Some(RubyValue::Hash(h))
-    if ["encoding", "external_encoding", "internal_encoding"].iter().any(|k| {
-        !crate::collections::hash_get(h, &RubyValue::Symbol(crate::Symbol::intern(k))).is_nil()
-    }));
-    // A `mode:` keyword carries the same tail a positional mode string does.
-    let from_kwarg = kwarg_str(trailing, "mode").and_then(|m| split_mode(&m).1.map(str::to_string));
-    let mode_enc = mode_enc.map(str::to_string).or(from_kwarg);
-    if let Some(spec) = mode_enc.as_deref() {
-        if named_in_hash {
-            return Err(arg_error!("encoding specified twice"));
-        }
-        apply_encoding_spec(spec, &mut ext, &mut int);
-        return Ok((ext, int));
-    }
-    let Some(RubyValue::Hash(h)) = trailing else {
-        return Ok((ext, int));
-    };
-    let get = |name: &str| {
-        crate::collections::hash_get(h, &RubyValue::Symbol(crate::Symbol::intern(name)))
-    };
-    if let RubyValue::Str(m) = get("mode")
-        && split_mode(&m.lock().to_utf8_lossy()).0.contains('b')
-    {
-        ext = crate::encoding::ASCII_8BIT;
-    }
-    match get("encoding") {
-        // A STRING `encoding:` is a spec, read by the same parser a mode
-        // tail is -- so an unknown name warns and falls back. Anything else is
-        // an Encoding argument, and an unknown one raises. CRuby's own split:
-        // `rb_check_string_type` picks `parse_mode_enc`, else `rb_to_encoding`.
-        RubyValue::Str(s) => {
-            let spec = s.lock().to_utf8_lossy().into_owned();
-            apply_encoding_spec(&spec, &mut ext, &mut int);
-        }
-        v if !v.is_nil() => ext = crate::builtins::encoding::arg_encoding(&v)?,
-        _ => {}
-    }
-    let external = get("external_encoding");
-    if !external.is_nil() {
-        ext = crate::builtins::encoding::arg_encoding(&external)?;
-    }
-    let internal = get("internal_encoding");
-    if !internal.is_nil() {
-        // `-` asks for NO transcoding rather than naming an encoding, and the
-        // test comes before any lookup: `Encoding.find("-")` raises.
-        int = match &internal {
-            RubyValue::Str(s) if s.lock().to_utf8_lossy() == "-" => None,
-            v => Some(crate::builtins::encoding::arg_encoding(v)?),
-        };
-    }
-    Ok((ext, int))
-}
-
-/// Apply an encoding SPEC -- `"ext"`, `"ext:int"`, `"BOM|ext"` -- the way
-/// CRuby's `parse_mode_enc` does.
-///
-/// Two rules live only on this path. A name it does not know WARNS and leaves
-/// the slot at its default, where `external_encoding:` raises instead. And an
-/// internal encoding spelled `-` asks for NO transcoding: there is no encoding
-/// by that name, so looking it up would warn about a spelling that is correct.
-fn apply_encoding_spec(
-    spec: &str,
-    ext: &mut crate::encoding::EncodingId,
-    int: &mut Option<crate::encoding::EncodingId>,
-) {
-    let (e, i) = mode_encoding_names(spec);
-    match crate::encoding::find(e) {
-        Some(id) => *ext = id,
-        None => crate::builtins::warning::rb_warn(&format!("Unsupported encoding {e} ignored")),
-    }
-    match i {
-        None | Some("-") => {}
-        Some(i) => match crate::encoding::find(i) {
-            Some(id) => *int = Some(id),
-            None => crate::builtins::warning::rb_warn(&format!("Unsupported encoding {i} ignored")),
-        },
-    }
-}
-
-/// Builds a read string: bytes tagged with `external`, transcoded to
-/// `internal` when one is set (and different).
-fn build_read_string(
-    bytes: Vec<u8>,
-    external: crate::encoding::EncodingId,
-    internal: Option<crate::encoding::EncodingId>,
-) -> Result<crate::RStr, Signal> {
-    match internal {
-        Some(int) if int != external => {
-            let opts = crate::encoding::TranscodeOptions::default();
-            let out = crate::encoding::transcode(&bytes, external, int, &opts, None)
-                .map_err(crate::encoding::transcode_signal)?;
-            Ok(crate::string_from_bytes(out, int))
-        }
-        _ => Ok(crate::string_from_bytes(bytes, external)),
-    }
-}
-
-/// Whether a trailing keyword Hash carries `name: <truthy>`. Keywords reach
-/// a builtin as one trailing `RubyValue::Hash` (the kwargs convention), so this
-/// is the shared reader for the option keywords the File rows accept.
-/// An option keyword's raw value from a trailing Hash, `None` when absent --
-/// the distinction `kwarg_truthy` collapses, and which a keyword defaulting to
-/// true (`autoclose:`) needs.
-pub(crate) fn kwarg(trailing: Option<&RubyValue>, name: &str) -> Option<RubyValue> {
-    let RubyValue::Hash(h) = trailing? else {
-        return None;
-    };
-    let key = RubyValue::Symbol(crate::Symbol::intern(name));
-    match crate::collections::hash_get(h, &key) {
-        RubyValue::Nil => None,
-        v => Some(v),
-    }
-}
-
-fn kwarg_truthy(trailing: Option<&RubyValue>, name: &str) -> bool {
-    let Some(RubyValue::Hash(h)) = trailing else {
-        return false;
-    };
-    let key = RubyValue::Symbol(crate::Symbol::intern(name));
-    // `hash_get` answers nil for a miss, which is falsy -- exactly the
-    // "absent means off" rule these option keywords want.
-    crate::collections::hash_get(h, &key).truthy()
-}
-
-/// `File.new(fd, ...)` -- CRuby's descriptor form. `path:` names the file the
-/// handle reports; `autoclose: false` adopts a `dup` instead, so closing this
-/// handle leaves the caller's descriptor open (`#fileno` then answers the copy,
-/// where CRuby shares the number).
-fn file_from_fd(fd: i64, opts: Option<&RubyValue>) -> Result<RubyValue, Signal> {
-    use std::os::fd::FromRawFd;
-    // Absent means autoclose, so only an explicit falsy value takes the dup.
-    let raw = match kwarg(opts, "autoclose") {
-        Some(v) if !v.truthy() => {
-            let copy = unsafe { libc::dup(fd as libc::c_int) };
-            if copy < 0 {
-                return Err(raise_errno(&std::io::Error::last_os_error(), "dup", ""));
-            }
-            copy
-        }
-        _ => fd as libc::c_int,
-    };
-    // SAFETY: the caller vouches for the descriptor, as it does for `IO.new`.
-    let f = unsafe { std::fs::File::from_raw_fd(raw) };
-    Ok(crate::builtins::io::file_value(f, kwarg_str(opts, "path")))
-}
-
-/// The String value of an option keyword in a trailing Hash (`mode: "w"`),
-/// or `None` when absent / not a String.
-pub(crate) fn kwarg_str(trailing: Option<&RubyValue>, name: &str) -> Option<String> {
-    let RubyValue::Hash(h) = trailing? else {
-        return None;
-    };
-    let key = RubyValue::Symbol(crate::Symbol::intern(name));
-    match crate::collections::hash_get(h, &key) {
-        RubyValue::Str(s) => Some(s.lock().to_utf8_lossy().into_owned()),
-        _ => None,
-    }
-}
-
-/// [`kwarg_str`]'s Integer twin -- `perm:` is the only caller.
-pub(crate) fn kwarg_int(trailing: Option<&RubyValue>, name: &str) -> Option<i64> {
-    let RubyValue::Hash(h) = trailing? else {
-        return None;
-    };
-    let key = RubyValue::Symbol(crate::Symbol::intern(name));
-    match crate::collections::hash_get(h, &key) {
-        RubyValue::Int(n) => Some(n),
-        _ => None,
-    }
-}
-
-/// Split `bytes` into records terminated by `sep` (each keeps its terminator,
-/// like `IO#readlines`), stripping the terminator when `chomp`. An empty `sep`
-/// is paragraph mode, which the corpus doesn't use -- treated as "\n\n".
-/// The `sep`/`limit` pair `readlines`/`foreach` take after the path. Ruby tells
-/// them apart BY TYPE, so either may appear alone: a String is the record
-/// separator, an Integer a per-line byte limit. A trailing options Hash (the
-/// `chomp:` keyword) is neither and is skipped here.
-fn sep_and_limit(args: [Option<&RubyValue>; 2]) -> (String, Option<usize>) {
-    let (mut sep, mut limit) = ("\n".to_string(), None);
-    for a in args.into_iter().flatten() {
-        match a {
-            RubyValue::Str(s) => sep = s.lock().to_utf8_lossy().into_owned(),
-            RubyValue::Int(n) if *n > 0 => limit = Some(*n as usize),
-            _ => {}
-        }
-    }
-    (sep, limit)
-}
-
-/// Caps each already-split record at `limit` BYTES, spilling a longer one into
-/// further entries -- ruby's `limit` bounds a line's length rather than the
-/// number of lines.
-fn apply_limit(records: Vec<RubyValue>, limit: Option<usize>) -> Vec<RubyValue> {
-    let Some(limit) = limit else {
-        return records;
-    };
-    let mut out = Vec::with_capacity(records.len());
-    for r in records {
-        let text = r.to_display_string();
-        if text.len() <= limit {
-            out.push(r);
-            continue;
-        }
-        let bytes = text.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            let end = (i + limit).min(bytes.len());
-            out.push(str_val(
-                String::from_utf8_lossy(&bytes[i..end]).into_owned(),
-            ));
-            i = end;
-        }
-    }
-    out
-}
-
-fn split_records(bytes: &[u8], sep: &str, chomp: bool) -> Vec<RubyValue> {
-    let sep = if sep.is_empty() { "\n\n" } else { sep };
-    let sep = sep.as_bytes();
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(sep) {
-            let end = i + sep.len();
-            let piece = if chomp {
-                &bytes[start..i]
-            } else {
-                &bytes[start..end]
-            };
-            out.push(str_val(String::from_utf8_lossy(piece).into_owned()));
-            i = end;
-            start = end;
-        } else {
-            i += 1;
-        }
-    }
-    if start < bytes.len() {
-        out.push(str_val(
-            String::from_utf8_lossy(&bytes[start..]).into_owned(),
-        ));
-    }
-    out
 }
 
 /// `File.fnmatch`'s five flags, CRuby's own values.
@@ -841,24 +549,6 @@ fn mode_has(path: &str, mask: libc::mode_t) -> bool {
     meta(path).is_some_and(|m| (m.mode() & mask) == mask)
 }
 
-/// The `(external, internal)` names a mode string's `:extenc[:intenc]` tail
-/// carries, with the `bom|` request stripped off the external name.
-///
-/// zeo reads the BOM on demand (`#set_encoding_by_bom`) rather than at open,
-/// so the prefix decides nothing here; CRuby answers `UTF-8` for
-/// `"r:bom|utf-8"` either way.
-fn mode_encoding_names(spec: &str) -> (&str, Option<&str>) {
-    let (ext, int) = match spec.split_once(':') {
-        Some((e, i)) => (e, Some(i)),
-        None => (spec, None),
-    };
-    let ext = ext
-        .strip_prefix("bom|")
-        .or_else(|| ext.strip_prefix("BOM|"))
-        .unwrap_or(ext);
-    (ext, int)
-}
-
 /// A whole-second `timespec` -- what `utimensat` takes where `utimes` takes a
 /// `timeval`.
 fn timespec_secs(secs: libc::time_t) -> libc::timespec {
@@ -980,37 +670,6 @@ fn ftype_string(path: &str) -> Result<&'static str, Signal> {
     })
 }
 
-/// A `File.open` integer mode -- the `O_*` bitmask (`File::WRONLY |
-/// File::CREAT | File::TRUNC`). The access mode is the low two bits; the rest
-/// are creation/append flags.
-fn open_options_int(flags: i64) -> std::fs::OpenOptions {
-    let mut o = std::fs::OpenOptions::new();
-    match flags & libc::O_ACCMODE as i64 {
-        x if x == libc::O_WRONLY as i64 => {
-            o.write(true);
-        }
-        x if x == libc::O_RDWR as i64 => {
-            o.read(true).write(true);
-        }
-        _ => {
-            o.read(true);
-        }
-    }
-    if flags & libc::O_APPEND as i64 != 0 {
-        o.append(true);
-    }
-    if flags & libc::O_CREAT as i64 != 0 {
-        o.create(true);
-    }
-    if flags & libc::O_TRUNC as i64 != 0 {
-        o.truncate(true);
-    }
-    if flags & libc::O_EXCL as i64 != 0 {
-        o.create_new(true);
-    }
-    o
-}
-
 /// A mode string's ACCESS part and its `:extenc[:intenc]` encoding spec --
 /// CRuby's `rb_io_extract_modeenc`, where everything after the first `:` names
 /// encodings rather than access.
@@ -1052,107 +711,30 @@ pub(crate) fn sys_open(
     flags: libc::c_int,
     perm: libc::mode_t,
 ) -> std::io::Result<std::fs::File> {
-    use std::os::fd::FromRawFd;
     loop {
-        // SAFETY: a NUL-terminated path; a descriptor that comes back is new
-        // and owned by the `File`.
-        unsafe {
-            let fd = libc::open(path.as_ptr(), flags | libc::O_CLOEXEC, perm as libc::c_uint);
-            if fd >= 0 {
-                return Ok(std::fs::File::from_raw_fd(fd));
-            }
-        }
-        let e = std::io::Error::last_os_error();
-        if e.kind() != std::io::ErrorKind::Interrupted {
-            return Err(e);
+        match try_open(path, flags, perm) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            answer => return answer,
         }
     }
 }
 
-/// A `File.open` mode string (`"r"`, `"w"`, `"a"`, `"r+"`, ... with an
-/// optional `b`/`t` suffix, and an optional `:extenc[:intenc]` tail).
-pub(crate) fn open_options(mode: &str) -> Result<std::fs::OpenOptions, Signal> {
-    // `rb_io_modestr_oflags` reads the FIRST character, then walks the rest as
-    // a set of independent flags -- so `b`, `t`, `+` and `x` may appear in any
-    // order, and `"wx+"` names the same open as `"w+x"`.
-    let access = split_mode(mode).0;
-    let base: String = access
-        .chars()
-        .filter(|c| *c != 'b' && *c != 't' && *c != 'x')
-        .collect();
-    // `x` is CREAT|EXCL, which ruby allows only on a mode that CREATES.
-    let exclusive = access.contains('x');
-    let mut o = std::fs::OpenOptions::new();
-    match (base.as_str(), exclusive) {
-        ("r", false) => o.read(true),
-        ("r+", false) => o.read(true).write(true),
-        ("w", _) => o.write(true).create(true).truncate(true),
-        ("w+", _) => o.read(true).write(true).create(true).truncate(true),
-        ("a", false) => o.append(true).create(true),
-        ("a+", false) => o.read(true).append(true).create(true),
-        _ => {
-            return Err(arg_error!("invalid access mode {mode}"));
+/// One `open(2)`, close-on-exec.
+pub(crate) fn try_open(
+    path: &std::ffi::CStr,
+    flags: libc::c_int,
+    perm: libc::mode_t,
+) -> std::io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: a NUL-terminated path; a descriptor that comes back is new and
+    // owned by the `File`.
+    unsafe {
+        let fd = libc::open(path.as_ptr(), flags | libc::O_CLOEXEC, perm as libc::c_uint);
+        match fd {
+            -1 => Err(std::io::Error::last_os_error()),
+            fd => Ok(std::fs::File::from_raw_fd(fd)),
         }
-    };
-    if exclusive {
-        o.create_new(true).truncate(false);
     }
-    Ok(o)
-}
-
-/// The open flags a `File.open`/`IO.sysopen` MODE argument names, in each of
-/// the four shapes ruby takes it in -- a mode string, an `O_*` bitmask, a
-/// `mode:` keyword in `opts`, or absent (`"r"`) -- plus the PERM bits a newly
-/// created file is given.
-///
-/// Shared so the two entry points cannot drift: `IO.sysopen` and `File.open`
-/// honour the same mode and the same `perm`, so `File.open(path, "w",
-/// 0o600)` leaves a 0600 file behind.
-///
-/// A Hash in the POSITIONAL `mode` slot is not options -- keywords have
-/// already been peeled -- so it converts to a String and raises, which is
-/// where `File.open(path, {mode: "w"})`'s TypeError comes from.
-/// A mode argument that is an object offering `to_int` and NOT `to_str`, as
-/// the `O_*` bitmask it stands for. Ruby reads the mode slot either way
-/// (`rb_io_extract_modeenc`), trying the string spelling first, so a class
-/// with both is left to the String path.
-pub(crate) fn int_mode(v: &RubyValue) -> Option<Result<RubyValue, Signal>> {
-    if matches!(v, RubyValue::Str(_) | RubyValue::Int(_) | RubyValue::Nil) {
-        return None;
-    }
-    let int = crate::Symbol::intern("to_int");
-    let has = |n| crate::dispatch::responds_to_value(v, n, true);
-    (!has(crate::Symbol::intern("to_str")) && has(int)).then(|| crate::builtins::convert::to_int(v))
-}
-
-pub(crate) fn open_options_for(
-    mode: Option<&RubyValue>,
-    perm: Option<&RubyValue>,
-    opts: Option<&RubyValue>,
-) -> Result<std::fs::OpenOptions, Signal> {
-    let converted = mode.and_then(int_mode).transpose()?;
-    let mode = converted.as_ref().or(mode);
-    let mut o = match mode {
-        None | Some(RubyValue::Nil) => {
-            open_options(kwarg_str(opts, "mode").as_deref().unwrap_or("r"))?
-        }
-        Some(RubyValue::Int(flags)) => open_options_int(*flags),
-        Some(v) => open_options(&path_arg(v, "open")?)?,
-    };
-    // Only an Integer is a permission: the third argument is also where an
-    // options Hash lands (`File.open(path, "w", external_encoding: ...)`).
-    // `perm:` is the keyword spelling of the same slot, and the positional
-    // wins where both are written. umask still applies, exactly as it does to
-    // open(2).
-    let bits = match perm {
-        Some(RubyValue::Int(bits)) => Some(*bits),
-        _ => kwarg_int(opts, "perm"),
-    };
-    if let Some(bits) = bits {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(bits as u32);
-    }
-    Ok(o)
 }
 
 /// `File::Constants` -- the open/lock/fnmatch flags, in their own module
@@ -1199,70 +781,6 @@ mod file_constants {
     }
 }
 
-/// `File.open`'s half of the shared `IO.open` row -- CRuby's
-/// `rb_file_initialize`, which a File RECEIVER reaches where an IO receiver
-/// reaches `rb_io_initialize`. Answers the open handle; the block form is the
-/// caller's business.
-///
-/// An Integer `path` is a descriptor, exactly as it is for `IO.new`, and the
-/// options Hash still applies to it.
-pub(crate) fn open_path(
-    path: &RubyValue,
-    mode: Option<&RubyValue>,
-    perm: Option<&RubyValue>,
-    opts: Option<&RubyValue>,
-) -> Result<RubyValue, Signal> {
-    let trailing = opts;
-    if let RubyValue::Int(fd) = path {
-        return file_from_fd(*fd, trailing);
-    }
-    let path = path_arg(path, "open")?;
-    {
-        let flags = open_options_for(mode, perm, opts)?;
-        // Gvl-released: open(2) itself can block (a FIFO with no peer).
-        let f = crate::gvl::without_gvl(|| flags.open(&path))
-            .map_err(|e| raise_errno(&e, "rb_sysopen", &path))?;
-        // A `mode:` keyword says everything a positional mode string does.
-        let mode_str = match mode {
-            Some(RubyValue::Str(s)) => Some(s.lock().to_utf8_lossy().into_owned()),
-            _ => kwarg_str(opts, "mode"),
-        };
-        let io = crate::builtins::io::file_value_mode(f, Some(path), mode_str.clone());
-        // A `b` in the mode string IS binmode, which `#binmode?` reports and
-        // `#set_encoding_by_bom` requires.
-        let binmode = mode_str
-            .as_deref()
-            .is_some_and(|m| split_mode(m).0.contains('b'));
-        if binmode {
-            crate::dispatch::send_value(&io, crate::Symbol::intern("binmode"), &[], None)?;
-        }
-        // ...and it decides how a read TAGS its bytes, along with any explicit
-        // `encoding:`. Recorded on the handle only when it differs from the
-        // default, so an ordinary text open leaves the slot unset and
-        // `set_encoding_by_bom` can still claim it.
-        let mode_enc = mode_str.as_deref().and_then(|m| split_mode(m).1);
-        let (ext, int) = read_encodings_with(trailing, mode_enc)?;
-        // `b` forces ASCII-8BIT only when nothing NAMED an encoding: CRuby
-        // answers `UTF-8` for `"rb:UTF-8"` and still reports `#binmode?`.
-        let binary = binmode && mode_enc.is_none();
-        // A NAMED encoding is recorded even when it matches the default: the
-        // `binmode` send above has already claimed the slot for ASCII-8BIT,
-        // and `"rb:UTF-8"` reports `#binmode?` true with a UTF-8 external.
-        if binary
-            || mode_enc.is_some()
-            || ext != crate::encoding::default_external()
-            || int.is_some()
-        {
-            let ext = match binary {
-                true => crate::encoding::ASCII_8BIT,
-                false => ext,
-            };
-            crate::builtins::io::set_handle_encodings(&io, Some(ext), int);
-        }
-        Ok(io)
-    }
-}
-
 /// A blank `File` -- an unopened handle tagged `File`, so `#class` answers
 /// `File` where `IoBackend::Uninit` alone would say `IO`.
 fn file_allocate() -> crate::RubyValue {
@@ -1274,93 +792,14 @@ ruby_class! {
 
     allocate file_allocate;
 
-    // CRuby refuses to re-run initialize on a File, `allocate`'s blank
-    // included -- so the blank is a legal RECEIVER and still not openable
-    // through this row.
-    private def "initialize" cfunc (_recv, *_args, &_block) {
-        Err(crate::builtins::runtime_error!("reinitializing File"))
+    private def "initialize" cfunc (recv, *args, **opts!, &_block) {
+        let Some(io) = crate::builtins::io::as_rio(recv) else {
+            return Err(type_error!("not a File"));
+        };
+        crate::builtins::io::initialize_file(io, args, opts)?;
+        Ok(recv.clone())
     }
 
-    // The text-read path: bytes are tagged with the EXTERNAL encoding
-    // (default `Encoding.default_external`, UTF-8) WITHOUT validation --
-    // CRuby's own rule. `encoding:`/`external_encoding:`/`internal_encoding:`
-    // options override it; an internal encoding transcodes the bytes.
-    // The whole-file family answers here -- the body reads a path, which is
-    // File's business -- while ruby declares all six on IO and lets File
-    // inherit them, so each row says the owner is elsewhere.
-    def self."read" cfunc inherits (_recv, path, length?, offset?, opt?) {
-        let path = path_arg(path, "read")?;
-        let mut bytes = crate::gvl::without_gvl(|| std::fs::read(&path))
-            .map_err(|e| raise_read_errno(&e, &path))?;
-        // `File.read(path, length, offset)`: drop `offset` leading bytes, then
-        // cap at `length` (an Integer positional; a trailing Hash is options).
-        if let Some(RubyValue::Int(off)) = offset {
-            let off = (*off).max(0) as usize;
-            bytes = bytes.split_off(off.min(bytes.len()));
-        }
-        if let Some(RubyValue::Int(len)) = length {
-            bytes.truncate((*len).max(0) as usize);
-        }
-        let (ext, int) = read_encodings(opt.or(offset).or(length))?;
-        Ok(RubyValue::Str(build_read_string(bytes, ext, int)?))
-    }
-    // `binread` always answers ASCII-8BIT bytes, no transcoding.
-    def self."binread" cfunc inherits (_recv, path, length?, offset?) {
-        let path = path_arg(path, "binread")?;
-        let mut bytes = crate::gvl::without_gvl(|| std::fs::read(&path))
-            .map_err(|e| raise_read_errno(&e, &path))?;
-        // Same window as `File.read`: skip `offset` bytes, then cap at
-        // `length`. An offset past the end answers nil rather than "".
-        let past_end = matches!(offset, Some(RubyValue::Int(off)) if (*off).max(0) as usize >= bytes.len());
-        if let Some(RubyValue::Int(off)) = offset {
-            let off = (*off).max(0) as usize;
-            bytes = bytes.split_off(off.min(bytes.len()));
-        }
-        if length.is_some() && past_end {
-            return Ok(RubyValue::Nil);
-        }
-        if let Some(RubyValue::Int(len)) = length {
-            bytes.truncate((*len).max(0) as usize);
-        }
-        Ok(RubyValue::Str(crate::string_from_bytes(bytes, crate::encoding::ASCII_8BIT)))
-    }
-    def self."binwrite" cfunc inherits (_recv, arg1, arg2, _arg3?) {
-        let path = path_arg(arg1, "binwrite")?;
-        let data = write_bytes(arg2);
-        crate::gvl::without_gvl(|| std::fs::write(&path, &data))
-            .map_err(|e| raise_errno(&e, "rb_sysopen", &path))?;
-        Ok(RubyValue::Int(data.len() as i64))
-    }
-    def self."readlines" cfunc inherits (_recv, path, sep?, opt?) {
-        let path = path_arg(path, "readlines")?;
-        let bytes = crate::gvl::without_gvl(|| std::fs::read(&path))
-            .map_err(|e| raise_read_errno(&e, &path))?;
-        // A String positional after the path is the record separator (default
-        // "\n"); `chomp: true` (trailing Hash) strips it.
-        let chomp = kwarg_truthy(opt.or(sep), "chomp");
-        let (sep, limit) = sep_and_limit([sep, opt]);
-        Ok(RubyValue::Array(crate::collections::array_new(apply_limit(
-            split_records(&bytes, &sep, chomp),
-            limit,
-        ))))
-    }
-    // `File.foreach(path)` -- yield each line; without a block, an Enumerator.
-    // `chomp: true` strips terminators, mirroring `readlines`.
-    def self."foreach" cfunc inherits (recv, path, sep?, opt?, &block) {
-        let path = path_arg(path, "foreach")?;
-        let p = block_or_enum!(recv, __args, block);
-        let bytes = crate::gvl::without_gvl(|| std::fs::read(&path))
-            .map_err(|e| raise_read_errno(&e, &path))?;
-        let chomp = kwarg_truthy(opt.or(sep), "chomp");
-        // Through the same (sep, limit) reader `readlines` uses: this used to
-        // split on newlines unconditionally, so an explicit separator was
-        // accepted and ignored.
-        let (sep, limit) = sep_and_limit([sep, opt]);
-        for line in apply_limit(split_records(&bytes, &sep, chomp), limit) {
-            p.call(&[line])?;
-        }
-        Ok(RubyValue::Nil)
-    }
     // `File.ftype(path)` -- the `lstat` file-type string (doesn't follow a
     // trailing symlink).
     def self."ftype" (_recv, arg) {
@@ -1377,15 +816,10 @@ ruby_class! {
     // `File.truncate(path, len)` -- resize to `len` bytes; answers 0.
     def self."truncate" (_recv, arg1, arg2) {
         let path = path_arg(arg1, "truncate")?;
-        let len = &match arg2 {
-            RubyValue::Nil => {
-                return Err(type_error!("no implicit conversion from nil"));
-            }
-            v => crate::builtins::convert::to_index(v)?,
-        };
+        let len = crate::builtins::io::offset_of(arg2)?;
         let f = std::fs::OpenOptions::new().write(true).open(&path)
             .map_err(|e| raise_errno(&e, "rb_file_s_truncate", &path))?;
-        f.set_len((*len).max(0) as u64).map_err(|e| raise_errno(&e, "rb_file_s_truncate", &path))?;
+        f.set_len(len.max(0) as u64).map_err(|e| raise_errno(&e, "rb_file_s_truncate", &path))?;
         Ok(RubyValue::Int(0))
     }
     // `File.absolute_path(path [, base])` -- like `expand_path` but WITHOUT
@@ -1411,43 +845,6 @@ ruby_class! {
             _ => 0,
         };
         Ok(RubyValue::Bool(fnmatch(&pat, &name, flags)))
-    }
-    def self."write" cfunc inherits (_recv, arg1, arg2, arg3?) {
-        let path = path_arg(arg1, "write")?;
-        // Bytes are written VERBATIM (a String emits its own bytes, so a
-        // BINARY string round-trips unchanged).
-        let data = write_bytes(arg2);
-        // The third argument is either an Integer offset (write in place,
-        // WITHOUT truncating) or an options Hash (`mode: "a"` to append).
-        match arg3 {
-            Some(RubyValue::Int(off)) => {
-                use std::io::{Seek, Write};
-                // No truncate: a positional write patches bytes at `off`,
-                // leaving the rest of an existing file intact (CRuby's
-                // File.write with an offset opens without O_TRUNC).
-                let mut f = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .open(&path)
-                    .map_err(|e| raise_errno(&e, "rb_sysopen", &path))?;
-                f.seek(std::io::SeekFrom::Start((*off).max(0) as u64))
-                    .map_err(|e| raise_errno(&e, "rb_sysopen", &path))?;
-                f.write_all(&data).map_err(|e| raise_errno(&e, "write", &path))?;
-            }
-            Some(RubyValue::Hash(_)) if kwarg_str(arg3, "mode").as_deref() == Some("a") => {
-                use std::io::Write;
-                let mut f = std::fs::OpenOptions::new()
-                    .append(true)
-                    .create(true)
-                    .open(&path)
-                    .map_err(|e| raise_errno(&e, "rb_sysopen", &path))?;
-                f.write_all(&data).map_err(|e| raise_errno(&e, "write", &path))?;
-            }
-            _ => crate::gvl::without_gvl(|| std::fs::write(&path, &data))
-                .map_err(|e| raise_errno(&e, "rb_sysopen", &path))?,
-        }
-        Ok(RubyValue::Int(data.len() as i64))
     }
     // `File.exists?` (with the trailing `s`) was removed in Ruby 3.2 -- only
     // `exist?` remains, so the misspelling raises NoMethodError, as Dir.exist?
@@ -1914,6 +1311,7 @@ ruby_class! {
     def "flock" (recv, operation, &_blk) {
         use std::os::fd::AsRawFd;
         let op = crate::builtins::convert::to_index(operation)?;
+        crate::builtins::io::flush_io(recv)?;
         crate::builtins::io::with_file(recv, |f, path| {
             // SAFETY: `f` owns a valid fd for the call's duration.
             if unsafe { libc::flock(f.as_raw_fd(), op as libc::c_int) } != 0 {
@@ -1967,11 +1365,12 @@ ruby_class! {
 
     // `#truncate(len)` -- resize the open file to `len` bytes; answers 0.
     def "truncate" (recv, length, &_blk) {
-        crate::builtins::io::check_writable(recv)?;
         let len = crate::builtins::io::offset_of(length)?;
+        crate::builtins::io::check_writable(recv)?;
+        crate::builtins::io::flush_io(recv)?;
         crate::builtins::io::with_file(recv, |f, path| {
             f.set_len(len.max(0) as u64)
-                .map_err(|e| raise_errno(&e, "rb_file_s_truncate", path))?;
+                .map_err(|e| raise_errno(&e, "rb_file_truncate", path))?;
             Ok(RubyValue::Int(0))
         })
     }
@@ -1992,6 +1391,7 @@ ruby_class! {
         stat_field(recv, "birthtime")
     }
     def "size" (recv, &_blk) {
+        crate::builtins::io::flush_io(recv)?;
         stat_field(recv, "size")
     }
 }
@@ -1999,7 +1399,10 @@ ruby_class! {
 /// One field of the open file's `fstat` snapshot, by its `File::Stat` name.
 fn stat_field(recv: &RubyValue, name: &str) -> Result<RubyValue, Signal> {
     let st = crate::builtins::io::stat_value(recv)?;
-    crate::dispatch::send_value(&st, crate::Symbol::intern(name), &[], None)
+    // The row itself, not a send: a program that asks a File its size need not
+    // carry `File::Stat`'s table.
+    let row = crate::builtins::stat::lookup(name).expect("stat_field names a File::Stat row");
+    row(&st, &[], None)
 }
 
 /// `access(2)` -- the real permission question, rather than inferring from
@@ -2053,12 +1456,10 @@ mod tests {
     /// registered class table. (`lookup_class` itself is still emitted by the
     /// macro at module scope, so those calls need no wrapper.)
     fn cmethod(name: &str) -> crate::builtins::BuiltinMethodFn {
-        let tbl = crate::builtins::registered_table(zeo_abi::FILE_CLASS)
-            .expect("File is a registered builtin table")
-            .class
-            .as_ref()
-            .expect("File has class methods");
-        (tbl.lookup)(name).unwrap_or_else(|| panic!("File.{name} is defined"))
+        [zeo_abi::FILE_CLASS, zeo_abi::IO_CLASS]
+            .iter()
+            .find_map(|&c| crate::builtins::class_method_table(c)?(name))
+            .unwrap_or_else(|| panic!("File.{name} is defined"))
     }
     macro_rules! cwrap {
         ($rust:ident => $ruby:literal) => {
@@ -2299,6 +1700,7 @@ mod tests {
     fn readlines_keeps_the_newlines() {
         let p = tmp("readlines");
         std::fs::write(&p, "a\nb\nc").unwrap();
+        crate::globals::seed_default_globals();
         let RubyValue::Array(lines) = file_readlines(&cls(), &[str_value(&p)], None).unwrap()
         else {
             panic!("expected an Array")
@@ -2366,7 +1768,8 @@ mod tests {
 
     #[test]
     fn lookup_finds_the_file_names() {
-        assert!(lookup_class("read").is_some());
+        // `File.read` is IO's.
+        assert!(lookup_class("read").is_none());
         assert!(lookup_class("basename").is_some());
         assert!(lookup_class("join").is_some());
         assert!(lookup_class("nope").is_none());

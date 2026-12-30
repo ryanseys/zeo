@@ -102,6 +102,8 @@ ruby_module! {
     // answers the child pid (0 in the child), matching CRuby on a fork-capable
     // platform; it only ever runs if the program actually forks.
     def self._fork(_recv) {
+        // Or the child would write out what the parent had not yet.
+        crate::builtins::io::flush_before_fork();
         let pid = unsafe { libc::fork() };
         if pid < 0 {
             return Err(crate::builtins::system_call_error!("{}", std::io::Error::last_os_error().to_string()));
@@ -1150,10 +1152,8 @@ static PROCESS_MAXGROUPS: AtomicI64 = AtomicI64::new(65536);
 /// `daemon(3)`, which is what CRuby calls: a fork, and a new session the child
 /// leads. Written out because `libc` no longer binds it on Apple targets.
 fn daemonize(nochdir: bool, noclose: bool) -> std::io::Result<()> {
-    use std::io::Write;
     use std::os::fd::AsRawFd;
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().flush();
+    crate::builtins::io::flush_before_fork();
     // SAFETY: the parent leaves at once, running no handlers; the child is the
     // one thread that goes on, and `setsid` is a plain call.
     match unsafe { libc::fork() } {
@@ -1187,6 +1187,7 @@ fn daemonize(nochdir: bool, noclose: bool) -> std::io::Result<()> {
 fn after_fork_in_child() {
     crate::builtins::signal::after_fork_in_child();
     crate::thread::after_fork_in_child();
+    crate::builtins::io::after_fork_in_child();
     let pid = i64::from(std::process::id());
     crate::globals::global_set(0, "$$", RubyValue::Int(pid));
 }
@@ -1201,6 +1202,7 @@ pub(crate) fn fork(block: Option<RubyValue>) -> Result<RubyValue, Signal> {
     if let Some(RubyValue::Proc(p)) = block {
         let end = crate::exec::end_program(p.call(&[]));
         crate::builtins::weak::run_finalizers();
+        crate::exec::flush_stdio();
         std::process::exit(end.exit_status());
     }
     Ok(RubyValue::Nil)

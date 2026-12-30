@@ -29,7 +29,6 @@ catalogue; that file is the per-program record.
   - [`Hash.ruby2_keywords_hash`](#hashruby2keywordshash)
   - [`GC`](#gc)
   - [`Fiber`](#fiber)
-  - [`IO#timeout`](#iotimeout)
   - [`Module` reflection](#module-reflection)
   - [`Thread`](#thread)
   - [`#source_location` on a row ruby writes in Ruby](#sourcelocation-on-a-row-ruby-writes-in-ruby)
@@ -672,13 +671,6 @@ A fiber scheduler runs what a fiber waits for in `sleep`, `Mutex`, `Queue`,
   `process_wait`, `address_resolve`, `blocking_operation_wait` and
   `fiber_interrupt` are never called: the operation blocks the thread and the
   answer is the same.
-
-### `IO#timeout`
-
-`IO#timeout=` records the value and `#timeout` reads it back, but nothing
-enforces it: CRuby raises `IO::TimeoutError` when a blocking read outlives the
-value, and Zeo's reads block. `nil`, the default, means no timeout in CRuby
-either, so a program that never sets one sees no difference.
 
 ### `Module` reflection
 
