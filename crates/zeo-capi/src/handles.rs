@@ -176,6 +176,9 @@ fn identity_of(v: &RubyValue) -> Identity {
 fn builtin_type(v: &RubyValue) -> Option<usize> {
     use RubyValue as V;
     Some(match v {
+        // `Data_Wrap_Struct` and its typed twin: a gem switches on the tag to
+        // find its own objects among its arguments (bigdecimal's coercion).
+        V::Object(o) if o.as_any().is::<super::data::CData>() => t::DATA,
         V::Object(_) => t::OBJECT,
         V::Class(cid) => match zeo_rt::dispatch::class_is_module(*cid) {
             Some(true) => t::MODULE,

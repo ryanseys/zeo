@@ -279,6 +279,9 @@ crate::cext_fn! {
         let want = len.max(0) as usize;
         let key = std::sync::Arc::as_ptr(s) as *const () as usize;
         super::string::record_capa_hint(key, want);
+        // What the extension wrote through `RSTRING_PTR` is the content being
+        // resized: bigdecimal fills a buffer and cuts it to `strlen`.
+        super::string::flush_pins();
         let mut g = s.lock();
         let mut bytes = g.bytes().to_vec();
         bytes.resize(want, 0);
