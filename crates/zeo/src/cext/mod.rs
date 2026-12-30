@@ -21,6 +21,32 @@ pub mod makefile;
 use crate::home::ZeoHome;
 use std::path::{Path, PathBuf};
 
+/// Libraries zeo implements whose official C extension does not work through
+/// the C API yet: it fails to load, or loads and answers wrongly.
+///
+/// A lockfile that names a gem zeo also implements normally gets the gem's
+/// own release, C extension included. For these names that trade turns a
+/// working library into a crash -- a Gemfile.lock that merely LISTS `strscan`,
+/// which rdoc, rexml and racc all pull in, stopped the program at its first
+/// scan -- so zeo's implementation keeps the name and the gem report says so.
+///
+/// `ZEO_DISABLE_BUILTIN=<name>` still retires zeo's copy and builds the
+/// extension, which is how the C-gem sweep runs each one. The sweep's
+/// `XFAIL.json` is the record of WHY each is here, and
+/// `the_builtin_answers_for_every_extension_the_sweep_cannot_run` holds the
+/// two together: an extension that starts passing leaves both.
+pub const BUILTIN_ANSWERS: &[&str] = &[
+    "bigdecimal",
+    "date",
+    "digest",
+    "openssl",
+    "prism",
+    "psych",
+    "stringio",
+    "strscan",
+    "zlib",
+];
+
 /// MRI's headers, as `(include, config)`, fetched on the first call that
 /// needs them (see [`headers`]).
 ///

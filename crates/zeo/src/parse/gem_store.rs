@@ -278,6 +278,16 @@ pub(super) fn resolve(stores: &[PathBuf], locked_gems: &[LockedGem]) -> PResult<
         // the store cannot supply it does zeo's implementation answer, which
         // is what a bare `zeo -e 'require "psych"'` gets.
         let builtin_provides = crate::lower::features::zeo_provides(&name);
+        // The exception: the store HAS the gem, and its C extension is one zeo
+        // cannot run (see `BUILTIN_ANSWERS`). Asked after `builtin_provides`,
+        // so a retired builtin still reaches the extension.
+        if builtin_provides && crate::cext::BUILTIN_ANSWERS.contains(&name.as_str()) {
+            disclosures.push(GemRecord {
+                name: name.clone(),
+                by: SatisfiedBy::BuiltinExt { feature: name },
+            });
+            continue;
+        }
 
         // Force the ruby (source) platform: the suffix-less
         // `<name>-<version>.gemspec`. The first store with a source-platform

@@ -187,6 +187,17 @@ fn the_xfail_ledger_names_only_swept_gems() {
     );
 }
 
+/// A lockfile must not trade a library zeo implements for an extension the
+/// sweep knows is broken, and must stop declining one the sweep has fixed.
+#[test]
+fn the_builtin_answers_for_every_extension_the_sweep_cannot_run() {
+    let broken: Vec<String> = xfail()
+        .into_keys()
+        .filter(|gem| zeo::lower::features::zeo_provides(gem))
+        .collect();
+    assert_eq!(broken, zeo::cext::BUILTIN_ANSWERS);
+}
+
 /// Every locked gem that carries an `extconf.rb` is either swept or
 /// excluded with a reason, so a new C gem entering the lock is a decision
 /// rather than a gap.
