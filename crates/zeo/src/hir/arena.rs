@@ -703,8 +703,14 @@ impl Hir {
     ///
     /// It costs registration rows in a program that has a computed require,
     /// and nothing at all in one that does not.
+    ///
+    /// A retired builtin (`ZEO_DISABLE_BUILTIN`) stays out. Its row would share
+    /// the gem's own name, and a C extension defining `Prism` would find that
+    /// row instead of the module the gem's Ruby half wrote.
     pub fn activate_every_gated_feature(&mut self) {
-        for feature in zeo_abi::ext_feature_names() {
+        for feature in
+            zeo_abi::ext_feature_names().filter(|f| crate::lower::features::zeo_provides(f))
+        {
             self.activated_features.insert(feature.to_string());
         }
     }
