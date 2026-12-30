@@ -1479,10 +1479,11 @@ impl<'a> Members<'a> {
     }
 }
 
-/// `rb_ary_includes_by_eql`: the element is asked, not the needle.
+/// `rb_ary_includes_by_eql`: `v` is asked, and the list's elements are what it
+/// is asked about.
 fn holds_eql(items: &[RubyValue], v: &RubyValue) -> Result<bool, crate::Signal> {
     for e in items {
-        if deep_eql(e, v)? {
+        if deep_eql(v, e)? {
             return Ok(true);
         }
     }

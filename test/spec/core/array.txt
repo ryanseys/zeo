@@ -1,8 +1,5 @@
 # The examples of ruby/spec's core/array that zeo does not pass.
 # `cargo xtask spec --write core/array` writes this file.
-difference_spec.rb
-  Array#difference doesn't remove an item with the same hash but not #eql?
-  Array#difference removes an item identified as equivalent via #hash and #eql?
 equal_value_spec.rb
   Array#== compares with an equivalent Array-like object using #to_ary
 flatten_spec.rb
@@ -16,15 +13,6 @@ inspect_spec.rb
   Array#inspect with encoding does not raise if inspected result is not default external encoding
   Array#inspect with encoding returns a US-ASCII string for an empty Array
   Array#inspect with encoding use US-ASCII encoding if the default external encoding is not ascii compatible
-intersection_spec.rb
-  Array#& determines equivalence between elements in the sense of eql?
-  Array#intersection determines equivalence between elements in the sense of eql?
 join_spec.rb
   Array#join with default separator returns a US-ASCII string for an empty Array
   Array#join with default separator when $, is not nil warns
-minus_spec.rb
-  Array#- doesn't remove an item with the same hash but not #eql?
-  Array#- removes an item identified as equivalent via #hash and #eql?
-union_spec.rb
-  Array#union acts as if using an intermediate hash to collect values
-  Array#| acts as if using an intermediate hash to collect values
