@@ -1780,8 +1780,10 @@ pub(crate) fn try_lower_definition(
         if is_removable(hir, &name) {
             return lower_runtime_module(result, hir, &name, module.body()).map(Some);
         }
-        // The module half of the runtime-scope route above.
-        if runtime_scoped_definition(hir, &name)
+        // The module half of the two run-time routes above: a namespace the
+        // run time made, and a name that holds what `Module.new` answered (or
+        // a class, which ruby refuses to reopen as a module).
+        if (runtime_scoped_definition(hir, &name) || reopens_a_runtime_class(hir, &name))
             && runtime_class_body_keeps_its_scope(module.body())
         {
             return lower_runtime_module(result, hir, &name, module.body()).map(Some);
