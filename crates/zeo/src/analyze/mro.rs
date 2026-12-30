@@ -653,6 +653,13 @@ fn materialize_methods(
         for &(id, visibility) in &vis_override_ids[anc_id.0 as usize] {
             rescoped.entry(id).or_insert(visibility);
         }
+        // An ancestor that defined and then `undef`'d a name ends the search
+        // for every descendant too. This class's own list is asked below.
+        if anc_id != class_id {
+            for name in compiler.class(anc_id).undefined.clone() {
+                seen.insert(compiler.names.intern(&name));
+            }
+        }
         // A BUILTIN class never materializes `Object`'s methods (top-level
         // `def`s / `Object` reopens): re-emitting each body per builtin
         // would multiply generated code ~30x. Dynamic dispatch
@@ -885,6 +892,26 @@ fn entry_for(compiler: &Compiler, name: NameId, def: ScopeId, owner: ClassId) ->
     }
 }
 
+/// The visibility the nearest class between `class_id` and `definer` re-declared
+/// for `name`, or `None` when the definition's own still stands.
+fn inherited_visibility(
+    compiler: &Compiler,
+    class_id: ClassId,
+    definer: ClassId,
+    name: &str,
+) -> Option<Visibility> {
+    compiler
+        .class(class_id)
+        .ancestors
+        .iter()
+        .take_while(|&&a| a != definer)
+        .filter(|&&a| a != class_id)
+        .find_map(|&a| {
+            let rows = &compiler.class(a).visibility_overrides;
+            rows.iter().rev().find(|(n, _)| n == name).map(|r| r.1)
+        })
+}
+
 /// Applies this class's `private`/`public`/`protected :m` re-declarations onto
 /// its own entries.
 ///
@@ -899,12 +926,21 @@ fn apply_visibility_overrides(compiler: &mut Compiler, class_id: ClassId) {
         let Some(id) = compiler.names.get(&name) else {
             continue;
         };
-        let entries = &mut compiler.classes[class_id.0 as usize].methods;
-        if let Some(entry) = entries.iter_mut().find(|e| e.name == id) {
-            let inherited = entry.owner != compiler.scopes[entry.def.0 as usize].defining_class;
-            entry.visibility = visibility;
-            entry.zsuper |= inherited;
-        }
+        let methods = &compiler.class(class_id).methods;
+        let Some(at) = methods.iter().position(|e| e.name == id) else {
+            continue;
+        };
+        // Restating the visibility an inherited method already has plants no
+        // entry: `rb_export_method` compares first.
+        let def = methods[at].def;
+        let definer = compiler.scope(def).defining_class;
+        let rescopes = methods[at].owner != definer
+            && inherited_visibility(compiler, class_id, definer, &name)
+                .unwrap_or(compiler.scope(def).visibility)
+                != visibility;
+        let entry = &mut compiler.classes[class_id.0 as usize].methods[at];
+        entry.visibility = visibility;
+        entry.zsuper |= rescopes;
     }
     for (name, visibility) in compiler.class(class_id).class_visibility_overrides.clone() {
         let Some(id) = compiler.names.get(&name) else {

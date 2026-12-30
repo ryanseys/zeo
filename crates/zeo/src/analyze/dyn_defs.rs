@@ -95,6 +95,11 @@ pub fn resolve(compiler: &mut Compiler) {
             let d = &compiler.class_body_sites[si].defs[di];
             (d.name.clone(), d.singleton, d.seq, d.at)
         };
+        // A name the class goes on to `undef` is retired from program start,
+        // and an install here would put it back.
+        if !singleton && compiler.class(cid).undefined.contains(&name) {
+            continue;
+        }
         // The body this definition installed. The two lists carry DIFFERENT
         // counters -- `SiteDef::seq` counts definitions, the history counts
         // registrations -- so they are paired by ORDER, which is what

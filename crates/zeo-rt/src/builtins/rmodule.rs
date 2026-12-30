@@ -51,6 +51,7 @@ fn constant_visibility(
 fn method_defined_with_vis(
     recv: &RubyValue,
     arg: &RubyValue,
+    inherit: bool,
     want: crate::dispatch::MethodVisibility,
 ) -> Result<bool, crate::Signal> {
     let name = name_arg(arg)?;
@@ -62,8 +63,9 @@ fn method_defined_with_vis(
     if crate::dispatch::has_notimplement_row(recv, sym) {
         return Ok(false);
     }
-    let vis = crate::dispatch::instance_method_visibility(recv_cid(recv), sym);
-    Ok(vis == Some(want))
+    let cid = recv_cid(recv);
+    let vis = crate::dispatch::instance_method_visibility(cid, sym);
+    Ok(vis == Some(want) && (inherit || crate::dispatch::owns_method(cid, sym)))
 }
 
 /// A Symbol-or-String constant name; TypeError on anything else.
@@ -71,40 +73,143 @@ fn const_name_arg(v: &RubyValue) -> Result<String, crate::Signal> {
     crate::builtins::convert::to_id_text(v)
 }
 
-/// Ruby rejects a name that is not a CONSTANT name (`rb_is_const_id`) before it
-/// ever looks the constant up, and the `NameError` carries the name -- so
-/// `Foo.const_get(:nope)` is `wrong constant name nope` with `#name == :nope`,
-/// not an `uninitialized constant` miss with no name at all.
-fn check_const_name(name: &str, recv: &RubyValue) -> Result<(), crate::Signal> {
-    if is_const_path(name) {
-        return Ok(());
-    }
-    Err(crate::Signal::Raise(crate::dispatch::stamp_backtrace(
-        crate::dispatch::make_name_error(format!("wrong constant name {name}"), name, recv.clone()),
-    )))
+/// `wrong constant name`, carrying the name as it was given and the module
+/// that was asked.
+fn wrong_const_name(name: RubyValue, scope: &RubyValue) -> crate::Signal {
+    let text = match &name {
+        RubyValue::Str(s) => s.lock().to_utf8_lossy().into_owned(),
+        other => other.to_display_string(),
+    };
+    let exc = crate::dispatch::make_name_error(
+        format!("wrong constant name {text}"),
+        &text,
+        scope.clone(),
+    );
+    crate::builtins::exception::set_exception_detail(&exc, "name", name);
+    crate::Signal::Raise(crate::dispatch::stamp_backtrace(exc))
 }
 
-/// `rb_is_const_id` over a whole path: every `::`-separated segment starts
-/// with an uppercase ASCII letter and carries nothing but identifier
-/// characters after it. The first letter alone is not the test -- `Bad.Name`
-/// passes that and is still a `wrong constant name`, which is what a
-/// `const_get` fed an arbitrary string has to say.
-fn is_const_path(name: &str) -> bool {
-    let mut segments = name.split("::").peekable();
-    // A leading `::` is ruby's top-level spelling, not an empty segment.
-    if name.starts_with("::") {
-        segments.next();
-    }
-    let mut any = false;
-    for seg in segments {
-        any = true;
-        // One rule, two callers: `const_get` takes a PATH and `const_set` a
-        // single segment, and both mean the same thing by "segment".
-        if !crate::dispatch::names::is_const_segment(seg) {
-            return false;
+/// One segment of a [`ConstPath`]: where to look, for what, and how.
+struct ConstStep {
+    scope: crate::ClassId,
+    name: String,
+    how: Search,
+    last: bool,
+}
+
+/// The path argument of `const_get`, `const_defined?` and
+/// `const_source_location`, read one segment at a time.
+///
+/// Only a String is a path: `const_get(:"A::B")` is a wrong name. A leading
+/// `::` starts at `Object`. Each segment is checked only when the walk reaches
+/// it, so `"Nope::y"` reports the missing `Nope` and never looks at `y`
+/// (`rb_mod_const_get`).
+struct ConstPath {
+    given: RubyValue,
+    text: String,
+    at: usize,
+    /// What the next segment is looked up on. The caller replaces it with what
+    /// each step answered.
+    scope: RubyValue,
+    inherit: bool,
+    symbol: bool,
+}
+
+impl ConstPath {
+    fn new(recv: &RubyValue, name: &RubyValue, inherit: bool) -> Result<ConstPath, crate::Signal> {
+        let symbol = matches!(name, RubyValue::Symbol(_));
+        let (given, text) = match name {
+            RubyValue::Symbol(s) => (name.clone(), s.name()),
+            other => {
+                let s = crate::builtins::convert::to_rstr(other)?;
+                let text = s.lock().to_utf8_lossy().into_owned();
+                (RubyValue::Str(s), text)
+            }
+        };
+        if text.is_empty() {
+            return Err(wrong_const_name(given, recv));
         }
+        let absolute = !symbol && text.len() > 2 && text.starts_with("::");
+        Ok(ConstPath {
+            given,
+            at: if absolute { 2 } else { 0 },
+            scope: match absolute {
+                true => RubyValue::Class(zeo_abi::OBJECT_CLASS),
+                false => recv.clone(),
+            },
+            text,
+            inherit,
+            symbol,
+        })
     }
-    any
+
+    /// The `EncodingError` interning the segment at `start` raises when its
+    /// bytes are broken. The text is a lossy copy, so the bytes come from the
+    /// String, by the colons in front of them.
+    fn check_bytes(&self, start: usize) -> Result<(), crate::Signal> {
+        let RubyValue::Str(given) = &self.given else {
+            return Ok(());
+        };
+        let segment = {
+            let given = given.lock();
+            if given.valid_encoding() {
+                return Ok(());
+            }
+            let colons = self.text[..start].matches(':').count();
+            let bytes = given.bytes().split(|&b| b == b':').nth(colons);
+            crate::string_from_bytes(bytes.unwrap_or_default().to_vec(), given.encoding())
+        };
+        crate::builtins::convert::to_id(&RubyValue::Str(segment)).map(|_| ())
+    }
+
+    fn step(&mut self) -> Result<Option<ConstStep>, crate::Signal> {
+        if self.at >= self.text.len() {
+            return Ok(None);
+        }
+        let start = self.at;
+        let rest = &self.text[start..];
+        let end = match rest.find(':') {
+            Some(n) if !self.symbol => n,
+            _ => rest.len(),
+        };
+        let name = rest[..end].to_string();
+        let after = &rest[end..];
+        if name.is_empty() || !(after.is_empty() || after.starts_with("::") && after.len() > 2) {
+            return Err(wrong_const_name(self.given.clone(), &self.scope));
+        }
+        let RubyValue::Class(scope) = self.scope else {
+            return Err(type_error!("{} does not refer to class/module", self.text));
+        };
+        if !crate::dispatch::names::is_const_segment(&name) {
+            self.check_bytes(start)?;
+            // A path names its bad segment. A Symbol is its own only segment.
+            let name = match self.symbol {
+                true => self.given.clone(),
+                false => match crate::Symbol::interned(&name) {
+                    Some(sym) => RubyValue::Symbol(sym),
+                    None => RubyValue::Str(crate::string_new(name)),
+                },
+            };
+            return Err(wrong_const_name(name, &self.scope));
+        }
+        self.at = match after.is_empty() {
+            true => self.text.len(),
+            false => start + end + 2,
+        };
+        Ok(Some(ConstStep {
+            scope,
+            name,
+            // Only the first segment gets `const_get`'s reach. Every segment
+            // past it is a scope operator, so `Object.const_get("K::TOP")`
+            // raises where a written `K::TOP` does.
+            how: match (self.inherit, start) {
+                (false, _) => Search::Own,
+                (true, 0) => Search::Inherited,
+                (true, _) => Search::Scoped,
+            },
+            last: after.is_empty(),
+        }))
+    }
 }
 
 /// A module's name for a message, with CRuby's anonymous rendering.
@@ -614,13 +719,7 @@ ruby_class! {
         // already validated and this did not, so a lowercase constant was
         // simply set.
         if !crate::dispatch::names::is_const_segment(&name) {
-            return Err(crate::Signal::Raise(crate::dispatch::stamp_backtrace(
-                crate::dispatch::make_name_error(
-                    format!("wrong constant name {name}"),
-                    &name,
-                    recv.clone(),
-                ),
-            )));
+            return Err(wrong_const_name(arg1.clone(), recv));
         }
         // After the NAME check, as everywhere else in this family.
         if crate::dispatch::class_frozen(cid) {
@@ -662,59 +761,38 @@ ruby_class! {
         constant_visibility(recv, args, false)
     }
     def "const_get" cfunc (recv, name, inherit?) {
-        let cid = recv_cid(recv);
-        let name = const_name_arg(name)?;
-        // `const_get("A::B::C")` walks the path, each segment resolved on what
-        // the previous one answered (CRuby's own rule). Privacy is deliberately
-        // NOT consulted: `const_get` reaches a `private_constant`, and only the
-        // scope OPERATOR is gated.
-        if let Some((head, rest)) = name.split_once("::") {
-            let head_search = inherit_search(inherit);
-            // Only the HEAD gets `const_get`'s reach. Every segment past it is
-            // a scope operator, and CRuby searches it as one -- so
-            // `Object.const_get("K::TOP")` raises where a written `K::TOP`
-            // raises, even though `K.const_get(:TOP)` answers.
-            let rest_search = match head_search {
-                Search::Own => Search::Own,
-                _ => Search::Scoped,
+        // Privacy is deliberately NOT consulted: `const_get` reaches a
+        // `private_constant`, and only the scope OPERATOR is gated.
+        let mut path = ConstPath::new(recv, name, inherit_flag(inherit))?;
+        while let Some(step) = path.step()? {
+            // A miss dispatches `const_missing` on the scope that failed to
+            // answer; the default hook reports it qualified by that scope.
+            path.scope = match const_lookup(step.scope, &step.name, step.how) {
+                Some(v) => v,
+                None => crate::dispatch::const_miss(step.scope, &step.name)?,
             };
-            check_const_name(head, recv)?;
-            let mut cur = const_lookup(cid, head, head_search)
-                .ok_or_else(|| name_error!("uninitialized constant {head}"))?;
-            // A miss past the head dispatches `const_missing` on the scope
-            // that failed to answer; the default hook reports it qualified
-            // by that scope, CRuby's wording.
-            for seg in rest.split("::") {
-                let RubyValue::Class(scope) = cur else {
-                    return Err(type_error!("{} is not a class/module", cur.inspect_string()));
-                };
-                check_const_name(seg, &cur)?;
-                cur = match const_lookup(scope, seg, rest_search) {
-                    Some(v) => v,
-                    None => crate::dispatch::const_miss(scope, seg)?,
-                };
-            }
-            return Ok(cur);
         }
-        // A single-segment miss dispatches `const_missing` on the receiver;
-        // the default hook raises qualified by it, which is what tells a
-        // miss on `Foo.const_get(:X)` apart from one on a bare `X`.
-        check_const_name(&name, recv)?;
-        match const_lookup(cid, &name, inherit_search(inherit)) {
-            Some(v) => Ok(v),
-            None => crate::dispatch::const_miss(cid, &name),
-        }
+        Ok(path.scope)
     }
     def "const_defined?" cfunc (recv, name, inherit?) {
-        let name = const_name_arg(name)?;
-        check_const_name(&name, recv)?;
-        let cid = recv_cid(recv);
-        // A pending autoload counts: ruby announces the constant when the
-        // autoload is DECLARED, long before the feature loads (and whether or
-        // not it ever can).
-        let found = const_lookup(cid, &name, inherit_search(inherit)).is_some()
-            || pending_autoloads().lock().contains_key(&(cid.0, name.clone()));
-        Ok(RubyValue::Bool(found))
+        let mut path = ConstPath::new(recv, name, inherit_flag(inherit))?;
+        while let Some(step) = path.step()? {
+            let found = const_lookup(step.scope, &step.name, step.how);
+            // A pending autoload counts: ruby announces the constant when the
+            // autoload is DECLARED, long before the feature loads (and whether
+            // or not it ever can). Reading past it runs it.
+            let pending = found.is_none()
+                && pending_autoloads()
+                    .lock()
+                    .contains_key(&(step.scope.0, step.name.clone()));
+            path.scope = match found {
+                Some(v) => v,
+                None if pending && step.last => return Ok(RubyValue::Bool(true)),
+                None if pending => crate::dispatch::const_miss(step.scope, &step.name)?,
+                None => return Ok(RubyValue::Bool(false)),
+            };
+        }
+        Ok(RubyValue::Bool(true))
     }
     // Returns the removed value; NameError when the constant isn't this
     // module's own (an inherited one doesn't count).
@@ -951,17 +1029,17 @@ ruby_class! {
     // `protected_method_defined?` -- true when `name` is an instance method of
     // this exact visibility. A non-method (or a name of another visibility)
     // answers false.
-    def "public_method_defined?" cfunc (recv, arg1, _arg2?) {
+    def "public_method_defined?" cfunc (recv, arg1, arg2?) {
         Ok(RubyValue::Bool(method_defined_with_vis(
-            recv, arg1, crate::dispatch::MethodVisibility::Public)?))
+            recv, arg1, inherit_flag(arg2), crate::dispatch::MethodVisibility::Public)?))
     }
-    def "private_method_defined?" cfunc (recv, arg1, _arg2?) {
+    def "private_method_defined?" cfunc (recv, arg1, arg2?) {
         Ok(RubyValue::Bool(method_defined_with_vis(
-            recv, arg1, crate::dispatch::MethodVisibility::Private)?))
+            recv, arg1, inherit_flag(arg2), crate::dispatch::MethodVisibility::Private)?))
     }
-    def "protected_method_defined?" cfunc (recv, arg1, _arg2?) {
+    def "protected_method_defined?" cfunc (recv, arg1, arg2?) {
         Ok(RubyValue::Bool(method_defined_with_vis(
-            recv, arg1, crate::dispatch::MethodVisibility::Protected)?))
+            recv, arg1, inherit_flag(arg2), crate::dispatch::MethodVisibility::Protected)?))
     }
     // `Module#instance_method(:name)` -> an UnboundMethod for the module/class.
     def "instance_method" (recv, arg) {
@@ -1335,23 +1413,28 @@ ruby_class! {
     // exists with no source behind it. That last is CRuby's answer for every
     // constant defined in C, and so it is here for the ones the runtime seeds.
     def "const_source_location" cfunc (recv, name, inherit?) {
-        let name = const_name_arg(name)?;
-        if !is_const_path(&name) {
-            return Err(name_error!("wrong constant name {name}"));
+        let mut path = ConstPath::new(recv, name, inherit_flag(inherit))?;
+        while let Some(step) = path.step()? {
+            let Some(found) = const_lookup(step.scope, &step.name, step.how) else {
+                return Ok(RubyValue::Nil);
+            };
+            if !step.last {
+                path.scope = found;
+                // Past the first segment only a scope's own constants count.
+                path.inherit = false;
+                continue;
+            }
+            let own = step.how == Search::Own;
+            let at = crate::constants::const_location(step.scope.0, &step.name, own);
+            return Ok(RubyValue::Array(crate::array_new(match at {
+                Some((file, line)) => vec![
+                    RubyValue::Str(crate::string_new(file.to_string())),
+                    RubyValue::Int(line as i64),
+                ],
+                None => Vec::new(),
+            })));
         }
-        let cid = recv_cid(recv);
-        let how = inherit_search(inherit);
-        if const_lookup(cid, &name, how).is_none() {
-            return Ok(RubyValue::Nil);
-        }
-        let found = crate::constants::const_location(cid.0, &name, how == Search::Own);
-        Ok(RubyValue::Array(crate::array_new(match found {
-            Some((file, line)) => vec![
-                RubyValue::Str(crate::string_new(file.to_string())),
-                RubyValue::Int(line as i64),
-            ],
-            None => Vec::new(),
-        })))
+        Ok(RubyValue::Nil)
     }
 
     // `Module#public_instance_method(:name)` -- `instance_method`'s narrowing
@@ -1359,19 +1442,8 @@ ruby_class! {
     def "public_instance_method" (recv, arg) {
         let cid = recv_cid(recv);
         let name = crate::Symbol::intern(&name_arg(arg)?);
-        if crate::dispatch::instance_method_visibility(cid, name)
-            == Some(crate::dispatch::MethodVisibility::Private)
-        {
-            let kind = if crate::dispatch::class_is_module(cid).unwrap_or(false) {
-                "module"
-            } else {
-                "class"
-            };
-            return Err(name_error!(
-                "method '{}' for {kind} '{}' is private",
-                name.name(),
-                crate::dispatch::class_name(cid).unwrap_or_default()
-            ));
+        if let Some(refusal) = crate::builtins::method::not_public(cid, name) {
+            return Err(crate::dispatch::method_name_error(cid, name, refusal));
         }
         crate::builtins::unbound_method::unbound_method_new(cid, arg)
     }

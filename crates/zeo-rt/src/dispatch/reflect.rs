@@ -60,15 +60,10 @@ pub fn responds_to_value(recv: &RubyValue, name: Symbol, include_all: bool) -> b
     if crate::runtime_meta::is_live() && crate::runtime_meta::object_method_undefined(recv, name) {
         return false;
     }
-    if crate::runtime_meta::singletons_may_answer(crate::runtime_meta::is_live(), recv)
-        && crate::runtime_meta::object_has_singleton_method(recv, name)
-    {
+    if let Some(vis) = object_singleton_visibility(recv, name) {
         // The default `respond_to?` reports the PUBLIC surface, on a
         // per-object row exactly as on a class one. `include_all` lifts it.
-        return include_all
-            || crate::runtime_meta::singleton_visibility(recv, name)
-                .unwrap_or(MethodVisibility::Public)
-                == MethodVisibility::Public;
+        return include_all || vis == MethodVisibility::Public;
     }
     // A class/module receiver also responds to its class methods -- a user
     // `def self.x`, a `module_function`, or a `class << self` accessor (stored
@@ -515,8 +510,7 @@ pub fn method_defined(recv_class: ClassId, name: Symbol) -> bool {
 }
 
 /// `Module#method_defined?(name, inherit)` -- with `inherit` false the lookup is
-/// restricted to methods `recv_class` defines DIRECTLY (its own `def`s and attr
-/// accessors), skipping the ancestor walk. A private own method still answers
+/// restricted to methods `recv_class` itself owns. A private own method still answers
 /// false, matching the inherit-true contract.
 pub fn method_defined_inherit(recv_class: ClassId, name: Symbol, inherit: bool) -> bool {
     if crate::runtime_meta::not_yet_defined(recv_class, name) {
@@ -525,11 +519,8 @@ pub fn method_defined_inherit(recv_class: ClassId, name: Symbol, inherit: bool) 
     if inherit {
         return method_defined(recv_class, name);
     }
-    let Some(r) = REGISTRY.get() else {
-        return false;
-    };
-    r.defines_own(recv_class, name)
-        && r.own_method_visibility(recv_class, name) != Some(MethodVisibility::Private)
+    owns_method(recv_class, name)
+        && instance_method_visibility(recv_class, name) != Some(MethodVisibility::Private)
 }
 
 /// A row this build DEFINES but cannot perform -- CRuby's `rb_f_notimplement`.
@@ -585,12 +576,15 @@ pub(crate) fn value_singleton_visibility(sclass: ClassId, name: Symbol) -> Metho
 /// barrier asks, since `recv.class_id()` names the object's ordinary class and
 /// says nothing about its own rows.
 pub fn object_singleton_visibility(recv: &RubyValue, name: Symbol) -> Option<MethodVisibility> {
-    if !crate::runtime_meta::singletons_may_answer(crate::runtime_meta::is_live(), recv)
-        || !crate::runtime_meta::object_has_singleton_method(recv, name)
-    {
+    if !crate::runtime_meta::singletons_may_answer(crate::runtime_meta::is_live(), recv) {
         return None;
     }
-    Some(crate::runtime_meta::singleton_visibility(recv, name).unwrap_or(MethodVisibility::Public))
+    // The mark alone is enough: `class << obj; public :format; end` re-scopes
+    // a method `obj` only inherits.
+    crate::runtime_meta::singleton_visibility(recv, name).or_else(|| {
+        crate::runtime_meta::object_has_singleton_method(recv, name)
+            .then_some(MethodVisibility::Public)
+    })
 }
 
 /// Does `recv_class`, or any ancestor, provide `name`?
@@ -693,6 +687,13 @@ pub fn responds_to(recv_class: ClassId, name: Symbol, include_all: bool) -> bool
                 return true;
             }
         }
+        // A re-scoped inherited builtin: the mark answers for the row above.
+        if let Some(v) = REGISTRY
+            .get()
+            .and_then(|r| r.inherited_visibility(anc, name))
+        {
+            return include_all || v == MethodVisibility::Public;
+        }
         if let Some(table) = crate::builtins::class_table(anc)
             && table(n).is_some()
         {
@@ -726,6 +727,16 @@ pub fn responds_to(recv_class: ClassId, name: Symbol, include_all: bool) -> bool
         return responds_to(recv_class, old, include_all);
     }
     false
+}
+
+/// Whether `class` itself holds the entry for instance method `name`, rather
+/// than inheriting it. A singleton class's entries live with its owner.
+pub fn owns_method(class: ClassId, name: Symbol) -> bool {
+    match crate::runtime_meta::singleton_owner_value(class) {
+        Some(RubyValue::Class(owner)) => class_method_names_in(owner, false).contains(&name),
+        Some(owner) => object_singleton_visibility(&owner, name).is_some(),
+        None => method_owner(class, name) == Some(class),
+    }
 }
 
 /// The class or module that actually defines `name` for an instance of
@@ -809,7 +820,9 @@ fn scan_owner(recv_class: ClassId, skip: usize, name: Symbol) -> Option<ClassId>
             if crate::runtime_meta::overlay_is_removed(anc, name) {
                 continue;
             }
-            if crate::runtime_meta::overlay_has_instance_method(anc, name) {
+            if crate::runtime_meta::overlay_has_instance_method(anc, name)
+                || crate::runtime_meta::overlay_method_visibility(anc, name).is_some()
+            {
                 return Some(anc);
             }
         }
@@ -820,7 +833,7 @@ fn scan_owner(recv_class: ClassId, skip: usize, name: Symbol) -> Option<ClassId>
             // `defines_own`, not `lookup`: materialization flattens an inherited
             // method onto every descendant's table, so only the direct-def set
             // pins down where it actually originated.
-            if r.defines_own(anc, name) {
+            if r.defines_own(anc, name) || rescopes_inherited(anc, name) {
                 return Some(anc);
             }
         }
@@ -835,6 +848,24 @@ fn scan_owner(recv_class: ClassId, skip: usize, name: Symbol) -> Option<ClassId>
         }
     }
     None
+}
+
+/// The class whose BODY runs for `name` as `owner` holds it: `owner`, or, where
+/// `owner` only re-declares the visibility of a method it inherits, the
+/// ancestor that defines it.
+pub(crate) fn body_owner(owner: ClassId, name: Symbol) -> ClassId {
+    let holds_body = |id: ClassId| {
+        crate::runtime_meta::overlay_has_instance_method(id, name)
+            || class_defines_own_instance_method_if_registered(id, name)
+            || crate::builtins::class_table(id).is_some_and(|t| t(name.name_str()).is_some())
+    };
+    let chain = ancestors_of_value(owner);
+    let from = chain.iter().position(|&a| a == owner).unwrap_or(0);
+    chain[from..]
+        .iter()
+        .copied()
+        .find(|&id| holds_body(id))
+        .unwrap_or(owner)
 }
 
 /// The ancestor chain the MRO walk runs over: the registry's (richer --
@@ -1082,6 +1113,17 @@ pub fn instance_method_names(class: ClassId, filter: VisFilter, inherit: bool) -
             // thor's `private_method?` reads before it will run a command, so
             // `bundle exec` answered `Could not find command "exec"`.
             for (name, vis) in r.own_instance_method_names(anc, !inherit) {
+                if !inherit
+                    && r.inherited_visibility(anc, name).is_some()
+                    && !rescopes_inherited(anc, name)
+                {
+                    continue;
+                }
+                // A row flattened in from an ancestor that a run-time
+                // `undef_method` has since retired.
+                if inherit && live && r.retired_before_owner(anc, name) {
+                    continue;
+                }
                 if !removed(name) && seen.insert(name) && filter.matches(vis) {
                     out.push(name);
                 }
@@ -1186,20 +1228,45 @@ pub fn instance_method_visibility(class: ClassId, name: Symbol) -> Option<Method
             // rule, for the same reason.
             Some(owner)
                 if !matches!(owner, RubyValue::Class(_))
-                    && crate::runtime_meta::object_has_singleton_method(&owner, name) =>
+                    && object_singleton_visibility(&owner, name).is_some() =>
             {
                 return Some(value_singleton_visibility(class, name));
             }
             _ => {}
         }
     }
+    visibility_along(ancestors_of_value(class), name).or_else(|| {
+        // An alias of an inherited builtin is a name indirection with no row.
+        // It takes the visibility of what it aliases.
+        let old = alias_target(class, name)?;
+        visibility_along(ancestors_of_value(class), old)
+    })
+}
+
+/// Whether `id` re-declares the visibility of a method it inherits and gives
+/// it a DIFFERENT one. Restating the visibility a method already has plants no
+/// entry (`rb_export_method` compares first), so the name stays its
+/// ancestor's.
+fn rescopes_inherited(id: ClassId, name: Symbol) -> bool {
+    REGISTRY
+        .get()
+        .and_then(|r| r.inherited_visibility(id, name))
+        .is_some_and(|vis| {
+            let chain = ancestors_of_value(id);
+            let above = chain.iter().position(|&a| a == id).map_or(0, |i| i + 1);
+            visibility_along(&chain[above..], name) != Some(vis)
+        })
+}
+
+/// [`instance_method_visibility`]'s walk over `chain`, nearest first.
+fn visibility_along(chain: &[ClassId], name: Symbol) -> Option<MethodVisibility> {
     let reg = REGISTRY.get()?;
     // `name_str`, not `name()`: this walk is on the explicit-receiver barrier's
     // path, so a `String` per call would be a heap allocation on every dynamic
     // call a site's inline cache does not serve. `name_str` itself is two
     // indexes into the published symbol slab -- no lock (see `symbol.rs`).
     let name_str = name.name_str();
-    for anc in ancestors_of_value(class) {
+    for anc in chain {
         // Runtime marks first: an explicit `class_eval { private :m }` (or an
         // alias's inherited visibility) on the nearest ancestor beats the
         // frozen registry's compile-time flags, and a runtime-defined method
