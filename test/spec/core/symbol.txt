@@ -1,23 +1,5 @@
 # The examples of ruby/spec's core/symbol that zeo does not pass.
 # `cargo xtask spec --write core/symbol` writes this file.
-casecmp_spec.rb
-  Symbol#casecmp? doesn't do case mapping for non-ascii and non-unicode characters
-  Symbol#casecmp? returns nil when comparing characters with different encodings
-element_reference_spec.rb
-  Symbol#[] with a Range slice that is out of bounds returns nil if the first range value starts from the end and is out of bounds and the last value starts from the end and is less than the length
-  Symbol#[] with a Range slice that is out of bounds returns nil if the first range value starts from the end and is within bounds and the last value starts from the end and is greater than the length
-  Symbol#[] with a Range subclass slice returns a slice
-  Symbol#[] with a Regex slice with a capture index and an index that cannot be converted to an Integer raises a TypeError when given an Array
-  Symbol#[] with a Regex slice with a capture index and an index that cannot be converted to an Integer raises a TypeError when given an Hash
-  Symbol#[] with a Regex slice with a capture index and an index that cannot be converted to an Integer raises a TypeError when given an Object
-  Symbol#[] with a Regex slice with a capture index converts the index to an Integer
-  Symbol#[] with a Regex slice with a capture index raises a TypeError if the index is nil
-end_with_spec.rb
-  Symbol#end_with? raises an Encoding::CompatibilityError if the encodings are incompatible
-inspect_spec.rb
-  Symbol#inspect quotes BINARY symbols
-  Symbol#inspect quotes and escapes symbols in dummy encodings
-  Symbol#inspect quotes symbols in non-ASCII-compatible encodings
 name_spec.rb
   Symbol#name returns same string instance
 to_proc_spec.rb

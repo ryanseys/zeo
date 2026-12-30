@@ -3,16 +3,35 @@
 
 use super::*;
 
+/// `IO::WRITABLE`.
+const WRITABLE: i64 = 4;
+
 /// The `RIo` backend arms every writer shares -- BYTES in, so a BINARY
 /// string's raw bytes reach the fd untouched (the display pipeline's
 /// `to_utf8_lossy` promotes `0xB4` to `0xC2 0xB4`, which corrupted every
 /// binary-image benchmark's output; see `write_value`).
-pub(super) fn write_rio(io: &RIo, bytes: &[u8]) -> Result<(), Signal> {
+///
+/// `target` is the object `io` is the inside of.
+pub(super) fn write_rio(target: &RubyValue, io: &RIo, bytes: &[u8]) -> Result<(), Signal> {
     // BEFORE the descriptor is touched: a read-only handle written to is an
     // `IOError` in ruby, not the kernel's `EBADF`.
     if matches!(access_mode(io), Some((_, false))) {
         return Err(io_error!("not opened for writing"));
     }
+    let mut rest = bytes;
+    while !write_some(io, &mut rest)? {
+        // The lock is free again, so the scheduler can run another fiber that
+        // writes here too.
+        crate::concurrency::scheduler::io_wait(target, WRITABLE)?;
+    }
+    Ok(())
+}
+
+/// Write until `rest` is empty, or until there is no room and a fiber
+/// scheduler has to do the waiting: false then.
+fn write_some(io: &RIo, rest: &mut &[u8]) -> Result<bool, Signal> {
+    let scheduled = crate::concurrency::scheduler::current_scheduler().is_some();
+    let bytes = *rest;
     // Gvl-released like `with_file`: a write to a full pipe blocks until
     // the reader drains it, and an armed holder must not stall siblings
     // behind that.
@@ -25,16 +44,16 @@ pub(super) fn write_rio(io: &RIo, bytes: &[u8]) -> Result<(), Signal> {
                 // equivalent here.
                 std::process::exit(0);
             }
-            Ok(())
+            Ok(true)
         }
         IoBackend::Std(StdStream::Stderr) => {
             let _ = std::io::stderr().write_all(bytes);
-            Ok(())
+            Ok(true)
         }
         IoBackend::Std(StdStream::Stdin) => Err(io_error!("not opened for writing")),
         IoBackend::File(None) | IoBackend::Pipe(None) => Err(io_error!("closed stream")),
         IoBackend::Uninit => Err(io_error!("uninitialized stream")),
-        IoBackend::File(Some(f)) | IoBackend::Pipe(Some(f)) => blocking_write_all(f, bytes)
+        IoBackend::File(Some(f)) | IoBackend::Pipe(Some(f)) => blocking_write_all(f, rest, scheduled)
             .map_err(|e| {
                 crate::builtins::file::raise_errno(
                     &e,
@@ -52,7 +71,7 @@ pub fn write_str(target: &RubyValue, s: &str) -> Result<(), Signal> {
     if let RubyValue::Object(o) = target
         && let Some(io) = o.as_any().downcast_ref::<RIo>()
     {
-        return write_rio(io, s.as_bytes());
+        return write_rio(target, io, s.as_bytes());
     }
     crate::dispatch::send_value(
         target,
@@ -72,7 +91,7 @@ pub fn write_bytes(target: &RubyValue, bytes: &[u8]) -> Result<(), Signal> {
     if let RubyValue::Object(o) = target
         && let Some(io) = o.as_any().downcast_ref::<RIo>()
     {
-        return write_rio(io, bytes);
+        return write_rio(target, io, bytes);
     }
     crate::dispatch::send_value(
         target,
@@ -101,7 +120,7 @@ pub fn write_value(target: &RubyValue, v: &RubyValue) -> Result<i64, Signal> {
         if let RubyValue::Object(o) = target
             && let Some(io) = o.as_any().downcast_ref::<RIo>()
         {
-            write_rio(io, &bytes)?;
+            write_rio(target, io, &bytes)?;
             return Ok(bytes.len() as i64);
         }
         crate::dispatch::send_value(
@@ -177,20 +196,26 @@ pub fn render_puts(args: &[RubyValue], buf: &mut Vec<u8>) -> Result<(), Signal> 
 }
 
 /// [`blocking_read`]'s write twin: `write_all` over a descriptor that may be
-/// non-blocking, waiting for room in a full pipe instead of failing.
-pub(super) fn blocking_write_all(f: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+/// non-blocking, waiting for room in a full pipe instead of failing. With
+/// `scheduled` the caller does that waiting: false is "no room yet", and
+/// `rest` is what has still to go.
+fn blocking_write_all(
+    f: &mut std::fs::File,
+    rest: &mut &[u8],
+    scheduled: bool,
+) -> std::io::Result<bool> {
     use std::io::ErrorKind::{Interrupted, WouldBlock, WriteZero};
-    let mut rest = bytes;
     while !rest.is_empty() {
         match std::io::Write::write(f, rest) {
             Ok(0) => return Err(WriteZero.into()),
-            Ok(n) => rest = &rest[n..],
+            Ok(n) => *rest = &rest[n..],
             Err(e) if e.kind() == Interrupted => continue,
+            Err(e) if e.kind() == WouldBlock && scheduled => return Ok(false),
             Err(e) if e.kind() == WouldBlock => wait_ready(f, libc::POLLOUT)?,
             Err(e) => return Err(e),
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The bytes `putc` writes for its argument: a String's FIRST CHARACTER in
