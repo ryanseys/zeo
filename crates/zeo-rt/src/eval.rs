@@ -60,8 +60,15 @@ pub fn cref_of(req: &EvalRequest<'_>) -> (Vec<zeo_abi::ClassId>, Option<String>)
         return (req.cref_chain.to_vec(), crate::dispatch::class_name(head));
     }
     if let Some(b) = req.binding {
+        // A Binding records the class it was taken in, and the scope that
+        // calls a bare `eval` publishes the classes around that one too.
+        let caller = caller_cref();
+        let chain = match caller.first() {
+            Some(&head) if b.cref == Some(head) => caller,
+            _ => b.cref.into_iter().collect(),
+        };
         return (
-            b.cref.into_iter().collect(),
+            chain,
             b.cref.and_then(crate::dispatch::class_name),
         );
     }
@@ -456,7 +463,18 @@ pub fn class_open(
             .map_or_else(|| ":".to_string(), |(file, line)| format!("{file}:{line}"));
         crate::builtins::type_error!("{name} is not a {kind}\n{at}: previous definition of {name} was here")
     };
-    let existing = match crate::constants::const_get(owner_id, name) {
+    crate::builtins::rmodule::run_pending_autoload(owner_id, name)?;
+    // A `class` keyword reopens what its owner OWNS. A name the owner only
+    // inherits is a different class: `class PP < PrettyPrint` writes its own
+    // `SingleLine`, whose superclass is `PrettyPrint::SingleLine`. The top
+    // level is the exception, where ruby looks past `Object` as well.
+    let top_level = owner_id == zeo_abi::OBJECT_CLASS.0
+        || crate::boxes::box_of_surrogate_class(crate::ClassId(owner_id)).is_some();
+    let bound = match top_level {
+        true => crate::constants::const_get(owner_id, name),
+        false => crate::constants::const_get_own(owner_id, name),
+    };
+    let existing = match bound {
         Some(RubyValue::Class(cid)) => Some(cid),
         // The constant is taken by something that is not a class at all --
         // ruby's own `TypeError`, raised before anything is minted.
@@ -702,6 +720,58 @@ pub fn eval_string_located(
     line: Option<u32>,
 ) -> Result<RubyValue, Signal> {
     eval_string_entered(src, self_val, box_id, mode, file, line, None)
+}
+
+/// Runs a FILE's source, for a `require` or `load` no compile saw.
+///
+/// A file shares nothing with the scope that required it. Its `self` is
+/// `main`, it has no enclosing class for a constant to resolve in and no
+/// method whose block a `yield` could reach, and a `return` at its own level
+/// ends the file and nothing else. A backtrace calls that level
+/// `<top (required)>`, with no `eval` frame under it.
+pub fn load_file(src: &str, path: &str, box_id: u32) -> Result<RubyValue, Signal> {
+    let _scope = FileScope::enter();
+    let answer = compiler()?.eval(&EvalRequest {
+        src,
+        file: path,
+        line: 1,
+        self_val: crate::main_object(),
+        box_id,
+        mode: EvalMode::Caller,
+        label: "<top (required)>",
+        binding: None,
+        cref_chain: &[],
+    });
+    match answer {
+        Err(Signal::Return(_)) if crate::signal::return_targets_here() => Ok(RubyValue::Nil),
+        other => other,
+    }
+}
+
+/// The requiring scope's ambient state, set aside while a file runs and put
+/// back when it ends, however it ends.
+struct FileScope {
+    homes: Vec<EvalHome>,
+    crefs: Vec<Vec<zeo_abi::ClassId>>,
+    methods: Vec<crate::signal::ProcHome>,
+}
+
+impl FileScope {
+    fn enter() -> FileScope {
+        FileScope {
+            homes: swap_eval_homes(Vec::new()),
+            crefs: swap_cref_stack(Vec::new()),
+            methods: crate::signal::swap_home_stack(Vec::new()),
+        }
+    }
+}
+
+impl Drop for FileScope {
+    fn drop(&mut self) {
+        swap_eval_homes(std::mem::take(&mut self.homes));
+        swap_cref_stack(std::mem::take(&mut self.crefs));
+        crate::signal::swap_home_stack(std::mem::take(&mut self.methods));
+    }
 }
 
 /// A BOX's `eval`, which names itself differently everywhere a backtrace can

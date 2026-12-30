@@ -437,6 +437,14 @@ fn process_top_stmt_inner(
         else_body,
     } = &compiler.hir[stmt]
     {
+        // A snippet registers nothing, so its guard decides nothing here: the
+        // `if` runs where it is written, and so do the definitions in the
+        // branch it takes. Folding it would also answer from this one source,
+        // which cannot say what the running program has defined.
+        if compiler.hir.mode.is_eval() {
+            main_statements.push(stmt);
+            return Ok(());
+        }
         // Only intercept an `if` when a branch holds definition nodes the
         // walk must register; a plain top-level `if` stays a normal
         // statement (codegen's `constfold::static_cond` already folds
@@ -724,6 +732,11 @@ pub(super) fn register_nested_class_defs_in(
     box_id: u32,
     conditional: Conditional,
 ) -> Result<(), AnalyzeError> {
+    // A snippet's class table is the running program's. One registered here
+    // would get an id that belongs to some other class there.
+    if compiler.hir.mode.is_eval() {
+        return Ok(());
+    }
     for &(s, reach) in nested {
         let HirNode::ClassDef {
             name,
