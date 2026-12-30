@@ -1,0 +1,8 @@
+# The examples of ruby/spec's core/filetest that zeo does not pass.
+# `cargo xtask spec --write core/filetest` writes this file.
+directory_spec.rb
+  FileTest.directory? calls #to_io to convert a non-IO object
+grpowned_spec.rb
+  FileTest.grpowned? takes non primary groups into account
+sticky_spec.rb
+  FileTest.sticky? returns true if the named file has the sticky bit, otherwise false

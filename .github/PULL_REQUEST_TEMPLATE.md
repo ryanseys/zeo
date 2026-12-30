@@ -20,5 +20,6 @@ the conventions; this list is the short version.
       [Compatibility](../docs/reference/compatibility.md), and a program
       under [`test/gaps/`](../test/gaps) when it is not deliberate.
 
-<!-- A performance claim needs a fresh measurement beside it. Performance is
-     not a gate: see docs/how-to/measure-performance.md. -->
+<!-- If `cargo xtask speed` moved a recorded count, say why. A claim about
+     time needs a fresh measurement beside it: see
+     docs/how-to/measure-performance.md. -->

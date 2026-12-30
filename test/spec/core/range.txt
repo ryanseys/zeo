@@ -1,0 +1,106 @@
+# The examples of ruby/spec's core/range that zeo does not pass.
+# `cargo xtask spec --write core/range` writes this file.
+bsearch_spec.rb
+  Range#bsearch raises TypeError when non-Numeric begin/end and block not passed
+  Range#bsearch raises a TypeError if the Range has Object values
+  Range#bsearch raises a TypeError if the Range has String values
+  Range#bsearch raises a TypeError if the block returns a String and boundaries are Float values
+  Range#bsearch with beginless ranges and Float values with a block returning negative, zero, positive numbers accepts (+/-)Float::INFINITY from the block
+  Range#bsearch with beginless ranges and Float values with a block returning negative, zero, positive numbers returns an element at an index for which block returns 0
+  Range#bsearch with beginless ranges and Float values with a block returning negative, zero, positive numbers returns an element at an index for which block returns 0.0
+  Range#bsearch with beginless ranges and Float values with a block returning negative, zero, positive numbers returns nil if the block never returns zero
+  Range#bsearch with beginless ranges and Float values with a block returning negative, zero, positive numbers returns nil if the block returns greater than zero for every element
+  Range#bsearch with beginless ranges and Float values with a block returning negative, zero, positive numbers returns nil if the block returns less than zero for every element
+  Range#bsearch with beginless ranges and Float values with a block returning negative, zero, positive numbers works with infinity bounds
+  Range#bsearch with beginless ranges and Float values with a block returning true or false returns nil if the block returns nil for every element
+  Range#bsearch with beginless ranges and Float values with a block returning true or false returns nil if the block returns true for every element
+  Range#bsearch with beginless ranges and Float values with a block returning true or false returns the smallest element for which block returns true
+  Range#bsearch with beginless ranges and Float values with a block returning true or false works with infinity bounds
+  Range#bsearch with beginless ranges and Integer values with a block returning negative, zero, positive numbers accepts Float::INFINITY from the block
+  Range#bsearch with beginless ranges and Integer values with a block returning negative, zero, positive numbers returns an element at an index for which block returns 0
+  Range#bsearch with beginless ranges and Integer values with a block returning negative, zero, positive numbers returns an element at an index for which block returns 0.0
+  Range#bsearch with beginless ranges and Integer values with a block returning negative, zero, positive numbers returns nil if the block never returns zero
+  Range#bsearch with beginless ranges and Integer values with a block returning negative, zero, positive numbers returns nil if the block returns greater than zero for every element
+  Range#bsearch with beginless ranges and Integer values with a block returning true or false returns the smallest element for which block returns true
+  Range#bsearch with endless ranges and Float values with a block returning negative, zero, positive numbers accepts (+/-)Float::INFINITY from the block
+  Range#bsearch with endless ranges and Float values with a block returning negative, zero, positive numbers returns an element at an index for which block returns 0
+  Range#bsearch with endless ranges and Float values with a block returning negative, zero, positive numbers returns an element at an index for which block returns 0.0
+  Range#bsearch with endless ranges and Float values with a block returning negative, zero, positive numbers returns nil if the block never returns zero
+  Range#bsearch with endless ranges and Float values with a block returning negative, zero, positive numbers returns nil if the block returns greater than zero for every element
+  Range#bsearch with endless ranges and Float values with a block returning negative, zero, positive numbers returns nil if the block returns less than zero for every element
+  Range#bsearch with endless ranges and Float values with a block returning negative, zero, positive numbers works with infinity bounds
+  Range#bsearch with endless ranges and Float values with a block returning true or false returns minimum element if the block returns true for every element
+  Range#bsearch with endless ranges and Float values with a block returning true or false returns nil if the block returns false for every element
+  Range#bsearch with endless ranges and Float values with a block returning true or false returns nil if the block returns nil for every element
+  Range#bsearch with endless ranges and Float values with a block returning true or false returns the smallest element for which block returns true
+  Range#bsearch with endless ranges and Float values with a block returning true or false works with infinity bounds
+case_compare_spec.rb
+  Range#=== compares values using <=>
+  Range#=== uses the range element's <=> to make the comparison
+clone_spec.rb
+  Range#clone duplicates the range
+cover_spec.rb
+  Range#cover? compares values using <=>
+  Range#cover? range argument with Integer boundaries when other range is partially interleaved returns false if self and other are endless and self.begin < other.begin but self.exclude_end? is true
+  Range#cover? range argument with Integer boundaries when other range is partially interleaved returns false if self and other are endless and self.begin == other.begin but self.exclude_end? is true
+  Range#cover? range argument with Integer boundaries when other range is partially interleaved returns false if self is (nil...nil) and other is endless
+  Range#cover? uses the range element's <=> to make the comparison
+dup_spec.rb
+  Range#dup creates an unfrozen range
+  Range#dup duplicates the range
+each_spec.rb
+  Range#each passes each element to the given block by using #succ
+  Range#each raises a TypeError if the first element does not respond to #succ
+  Range#each supports Time objects that respond to #succ
+eql_spec.rb
+  Range#eql? returns true for subclasses of Range
+frozen_spec.rb
+  Range#frozen? is false for Range.allocate
+include_spec.rb
+  Range#include? compares values using <=>
+  Range#include? does not include U+9995 in the range U+0999..U+9999
+  Range#include? on string elements argument conversion to String converts the passed argument to a String using #to_str
+  Range#include? on string elements argument conversion to String raises a TypeError if the passed argument responds to #to_str but it returns non-String value
+  Range#include? with beginless and endless range raises TypeError for non-Numeric/Time values
+  Range#include? with custom Comparable objects (without #succ) raises TypeError for (nil..nil)
+initialize_spec.rb
+  Range#initialize initializes correctly the Range object when given 2 arguments
+  Range#initialize initializes correctly the Range object when given 3 arguments
+  Range#initialize raises an ArgumentError if arguments don't respond to <=>
+  Range#initialize raises an ArgumentError if passed with four or more arguments
+  Range#initialize raises an ArgumentError if passed without or with only one argument
+max_spec.rb
+  ! does not finish
+min_spec.rb
+  Range#min given a block calls #> and #< on the return value of the block
+minmax_spec.rb
+  Range#minmax on an exclusive range should return nil pair if beginning and end are equal without iterating the range
+  Range#minmax on an exclusive range should return nil pair if beginning is greater than end without iterating the range
+  Range#minmax on an exclusive range should return the minimum and maximum values according to the provided block by iterating the range
+  Range#minmax on an exclusive range should return the minimum and maximum values for a non-numeric range by iterating the range
+  Range#minmax on an exclusive range should return the minimum and maximum values for a numeric range without iterating the range
+  Range#minmax on an inclusive range should return nil pair if beginning is greater than end without iterating the range
+  Range#minmax on an inclusive range should return the minimum and maximum values according to the provided block by iterating the range
+  Range#minmax on an inclusive range should return the minimum and maximum values for a non-numeric range without iterating the range
+new_spec.rb
+  Range.new does not rescue exception raised in #<=> when compares the given start and end
+  Range.new raises an ArgumentError when the given start and end can't be compared by using #<=>
+overlap_spec.rb
+  Range#overlap? return false when other Range is empty
+  Range#overlap? return false when self is empty
+  Range#overlap? returns false when Ranges are not compatible
+reverse_each_spec.rb
+  Range#reverse_each non-Integer boundaries uses #succ to iterate a Range of non-Integer elements
+  Range#reverse_each when no block is given returned Enumerator size raises TypeError when the range is not iterable
+  Range#reverse_each when no block is given returned Enumerator size returns Infinity when Range size is infinite
+  Range#reverse_each when no block is given returned Enumerator size returns the Range size when Range size is finite
+size_spec.rb
+  Range#size raises TypeError if a range is not iterable
+step_spec.rb
+  Range#step calls #coerce to coerce step to an Integer
+  Range#step when no block is given returned Enumerator size return nil and not raises a TypeError if the first element is not of compatible type
+  Range#step with inclusive end and String values calls #+ on begin and each element returned by #+
+  Range#step with inclusive end and String values does no iteration of the direction of the range and of the step don't match
+  Range#step with inclusive end and String values iterates backward if the step is decreasing values, and the range is backward
+to_set_spec.rb
+  ! does not finish

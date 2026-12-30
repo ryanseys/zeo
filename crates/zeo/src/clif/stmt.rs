@@ -25,7 +25,9 @@ pub(crate) fn lower_stmts(fx: &mut Fx, stmts: &[NodeId]) -> CResult<()> {
             {
                 j += 1;
             }
-            singleton_frame(fx, origin, &stmts[i..j], None)?;
+            super::frames::with_inner_frame(fx, |fx| {
+                singleton_frame(fx, origin, &stmts[i..j], None)
+            })?;
             i = j;
             continue;
         }
@@ -225,7 +227,9 @@ pub(crate) fn lower_value_body(fx: &mut Fx, stmts: &[NodeId], dest: Dest) -> CRe
         let Dest::Mem(dst) = dest else {
             unreachable!("a body with a singleton group has no int lane");
         };
-        return singleton_frame(fx, origin, &stmts[start..], Some(dst));
+        return super::frames::with_inner_frame(fx, |fx| {
+            singleton_frame(fx, origin, &stmts[start..], Some(dst))
+        });
     }
     lower_stmts(fx, init)?;
     stamp_line(fx, tail);

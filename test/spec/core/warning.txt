@@ -1,0 +1,15 @@
+# The examples of ruby/spec's core/warning that zeo does not pass.
+# `cargo xtask spec --write core/warning` writes this file.
+element_reference_spec.rb
+  Warning.[] returns default values for categories :deprecated and :experimental
+element_set_spec.rb
+  Warning.[]= :experimental emits and suppresses warnings for :experimental
+  Warning.[]= emits and suppresses warnings for :deprecated
+performance_warning_spec.rb
+  Performance warnings when redefined optimised methods emits performance warning for redefining Integer#+
+warn_spec.rb
+  Warning.warn doesn't print message when category is :strict_unused_block but Warning[:strict_unused_block] is false
+  Warning.warn is called by Kernel.warn with given category keyword converted to a symbol
+  Warning.warn is called by Kernel.warn with nil category keyword
+  Warning.warn is called by parser warnings
+  Warning.warn warns when category is :strict_unused_block but Warning[:strict_unused_block] is false

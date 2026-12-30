@@ -37,11 +37,42 @@ pub(crate) fn call_value_fn(
     }
 }
 
+/// Run a capi entry's body, turning a Rust panic into the `RuntimeError`
+/// the Ruby caller can rescue.
+///
+/// Every entry is `extern "C"`, so a panic that reaches one aborts the
+/// process: compiled frames have no landing pads, and nothing may unwind
+/// through them. A built-in's bug is caught in the entry that called it
+/// instead, before any compiled frame. Every Rust local below the entry has
+/// dropped by then, so locks and frame guards are released as they are on a
+/// raise. The panic hook has already printed the message and its source line,
+/// which keeps a bug visible in a program that rescues it.
+///
+/// The body costs nothing until it panics: the landing pad is an entry in the
+/// unwind tables.
+#[inline(always)]
+pub(crate) fn caught(body: impl FnOnce() -> i32) -> i32 {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+        Ok(status) => status,
+        Err(payload) => panicked(payload),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn panicked(payload: Box<dyn std::any::Any + Send>) -> i32 {
+    crate::signal::set_pending(crate::ffi::panic_signal("a built-in method", payload));
+    STATUS_SIGNAL
+}
+
 /// The result-to-status inverse of [`call_value_fn`]: every fallible capi
-/// entry funnels its `Result` through here.
-#[inline]
-pub(crate) fn status_out(r: Result<RubyValue, Signal>, out: *mut RubyValue) -> i32 {
-    match r {
+/// entry that answers a value runs its body through here, under [`caught`].
+#[inline(always)]
+pub(crate) fn status_out(
+    body: impl FnOnce() -> Result<RubyValue, Signal>,
+    out: *mut RubyValue,
+) -> i32 {
+    caught(|| match body() {
         Ok(v) => {
             super::leakcheck::created(&v);
             unsafe { out.write(v) };
@@ -51,7 +82,7 @@ pub(crate) fn status_out(r: Result<RubyValue, Signal>, out: *mut RubyValue) -> i
             crate::signal::set_pending(sig);
             STATUS_SIGNAL
         }
-    }
+    })
 }
 
 /// The borrowed views a send entry needs from its raw arguments.
@@ -90,7 +121,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_cached(
 ) -> i32 {
     let (args, block) = unsafe { call_views(argv, argc, blk) };
     status_out(
-        crate::dispatch::send_value_cached(
+        || crate::dispatch::send_value_cached(
             site,
             box_id,
             unsafe { &*recv },
@@ -115,7 +146,7 @@ pub unsafe extern "C" fn zeo_rt_alias_in_default_definee(
     out: *mut RubyValue,
 ) -> i32 {
     status_out(
-        crate::dispatch::alias_in_default_definee(
+        || crate::dispatch::alias_in_default_definee(
             unsafe { &*cref },
             unsafe { &*slf },
             unsafe { &*new }.clone(),
@@ -138,7 +169,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_in(
 ) -> i32 {
     let (args, block) = unsafe { call_views(argv, argc, blk) };
     status_out(
-        crate::dispatch::send_value_in(
+        || crate::dispatch::send_value_in(
             box_id,
             unsafe { &*recv },
             Symbol::from_u32(sym),
@@ -162,7 +193,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_vcall_in(
     out: *mut RubyValue,
 ) -> i32 {
     status_out(
-        crate::dispatch::send_value_vcall_in(box_id, unsafe { &*recv }, Symbol::from_u32(sym)),
+        || crate::dispatch::send_value_vcall_in(box_id, unsafe { &*recv }, Symbol::from_u32(sym)),
         out,
     )
 }
@@ -183,7 +214,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_explicit_in(
 ) -> i32 {
     let (args, block) = unsafe { call_views(argv, argc, blk) };
     status_out(
-        crate::dispatch::send_value_explicit_in(
+        || crate::dispatch::send_value_explicit_in(
             box_id,
             unsafe { &*recv },
             Symbol::from_u32(sym),
@@ -240,7 +271,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_dyn_cached(
 ) -> i32 {
     let (args, block) = unsafe { call_views(argv, argc, blk) };
     status_out(
-        crate::dispatch::send_value_dyn_cached(
+        || crate::dispatch::send_value_dyn_cached(
             site,
             box_id,
             unsafe { &*recv },
@@ -283,7 +314,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_kw_cached(
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    let r = unsafe {
+    let r = || unsafe {
         with_kw_args(argv, argc, kw, blk, |args, block| {
             crate::dispatch::send_value_cached(
                 site,
@@ -314,7 +345,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_args_cached(
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    let r = unsafe {
+    let r = || unsafe {
         with_array_args(args, unmark, kw, blk, |full, block| {
             crate::dispatch::send_value_cached(
                 site,
@@ -341,7 +372,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_vcall_cached(
     out: *mut RubyValue,
 ) -> i32 {
     status_out(
-        crate::dispatch::send_value_vcall_cached(
+        || crate::dispatch::send_value_vcall_cached(
             site,
             box_id,
             unsafe { &*recv },
@@ -363,7 +394,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_kw_in(
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    let r = unsafe {
+    let r = || unsafe {
         with_kw_args(argv, argc, kw, blk, |args, block| {
             crate::dispatch::send_value_in(box_id, &*recv, Symbol::from_u32(sym), args, block)
         })
@@ -384,7 +415,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_explicit_kw_in(
     caller: u32,
     out: *mut RubyValue,
 ) -> i32 {
-    let r = unsafe {
+    let r = || unsafe {
         with_kw_args(argv, argc, kw, blk, |args, block| {
             crate::dispatch::send_value_explicit_in(
                 box_id,
@@ -450,7 +481,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_args_in(
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    let r = unsafe {
+    let r = || unsafe {
         with_array_args(args, unmark, kw, blk, |full, block| {
             crate::dispatch::send_value_in(box_id, &*recv, Symbol::from_u32(sym), full, block)
         })
@@ -471,7 +502,7 @@ pub unsafe extern "C" fn zeo_rt_send_value_explicit_args_in(
     caller: u32,
     out: *mut RubyValue,
 ) -> i32 {
-    let r = unsafe {
+    let r = || unsafe {
         with_array_args(args, unmark, kw, blk, |full, block| {
             crate::dispatch::send_value_explicit_in(
                 box_id,
@@ -536,7 +567,7 @@ pub unsafe extern "C" fn zeo_rt_native_row_call(
                 .and_then(|lookup| lookup(n))
                 .map(|f| (anc, f))
         });
-    let r = match row {
+    let r = || match row {
         Some((anc, f)) => {
             crate::dispatch::with_c_frame_ids(anc, name, '#', || f(recv, args, block))
         }
@@ -582,23 +613,25 @@ pub unsafe extern "C" fn zeo_rt_array_push_splat(
     dst: *const RubyValue,
     src: *const RubyValue,
 ) -> i32 {
-    let RubyValue::Array(a) = (unsafe { &*dst }) else {
-        panic!("array_push_splat's destination must be the args Array")
-    };
-    let mut extra = Vec::new();
-    match crate::value::collections::array_splat_into(&mut extra, unsafe { &*src }) {
-        Ok(()) => {
-            let mut al = a.lock();
-            for v in extra {
-                al.push(v);
+    caught(|| {
+        let RubyValue::Array(a) = (unsafe { &*dst }) else {
+            panic!("array_push_splat's destination must be the args Array")
+        };
+        let mut extra = Vec::new();
+        match crate::value::collections::array_splat_into(&mut extra, unsafe { &*src }) {
+            Ok(()) => {
+                let mut al = a.lock();
+                for v in extra {
+                    al.push(v);
+                }
+                STATUS_OK
             }
-            STATUS_OK
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
-        }
-    }
+    })
 }
 
 /// `**expr` at a call site: coerce `src` to a Hash (Ruby's `to_hash`
@@ -606,28 +639,30 @@ pub unsafe extern "C" fn zeo_rt_array_push_splat(
 /// hash being built at `dst` -- later keys overwrite, Ruby's merge order.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_kw_splat_into(dst: *const RubyValue, src: *const RubyValue) -> i32 {
-    let RubyValue::Hash(d) = (unsafe { &*dst }) else {
-        panic!("kw_splat_into's destination must be the kw Hash")
-    };
-    // `**nil` is ruby's "pass no keywords" spelling -- a no-op, never a
-    // conversion. Only the literal `nil` qualifies; anything else that is
-    // not a Hash still has to answer `to_hash` or raise.
-    if matches!(unsafe { &*src }, RubyValue::Nil) {
-        return STATUS_OK;
-    }
-    match crate::rproc::to_hash_coerce(unsafe { &*src }) {
-        Ok(h) => {
-            let pairs: Vec<(RubyValue, RubyValue)> = h.lock().values().cloned().collect();
-            for (k, v) in pairs {
-                crate::value::collections::hash_set(d, k, v);
+    caught(|| {
+        let RubyValue::Hash(d) = (unsafe { &*dst }) else {
+            panic!("kw_splat_into's destination must be the kw Hash")
+        };
+        // `**nil` is ruby's "pass no keywords" spelling -- a no-op, never a
+        // conversion. Only the literal `nil` qualifies; anything else that is
+        // not a Hash still has to answer `to_hash` or raise.
+        if matches!(unsafe { &*src }, RubyValue::Nil) {
+            return STATUS_OK;
+        }
+        match crate::rproc::to_hash_coerce(unsafe { &*src }) {
+            Ok(h) => {
+                let pairs: Vec<(RubyValue, RubyValue)> = h.lock().values().cloned().collect();
+                for (k, v) in pairs {
+                    crate::value::collections::hash_set(d, k, v);
+                }
+                STATUS_OK
             }
-            STATUS_OK
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
-        }
-    }
+    })
 }
 
 /// [`crate::dispatch::send_class_cached`] -- the class-method-receiver
@@ -646,7 +681,7 @@ pub unsafe extern "C" fn zeo_rt_send_class_cached(
 ) -> i32 {
     let (args, block) = unsafe { call_views(argv, argc, blk) };
     status_out(
-        crate::dispatch::send_class_cached(
+        || crate::dispatch::send_class_cached(
             site,
             cid,
             unsafe { &*recv },
@@ -717,16 +752,18 @@ pub unsafe extern "C" fn zeo_rt_case_eq(
     subject: *const RubyValue,
     hit: *mut i8,
 ) -> i32 {
-    match crate::value::case_eq(unsafe { &*pattern }, unsafe { &*subject }) {
-        Ok(b) => {
-            unsafe { hit.write(i8::from(b)) };
-            STATUS_OK
+    caught(|| {
+        match crate::value::case_eq(unsafe { &*pattern }, unsafe { &*subject }) {
+            Ok(b) => {
+                unsafe { hit.write(i8::from(b)) };
+                STATUS_OK
+            }
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
-        }
-    }
+    })
 }
 
 /// `K.method(:name)` captured BEFORE every own `def self.name` in the
@@ -741,7 +778,7 @@ pub unsafe extern "C" fn zeo_rt_method_capture_inherited(
     out: *mut RubyValue,
 ) -> i32 {
     status_out(
-        crate::builtins::method::method_capture_inherited(unsafe { &*recv }, unsafe { &*name_arg }),
+        || crate::builtins::method::method_capture_inherited(unsafe { &*recv }, unsafe { &*name_arg }),
         out,
     )
 }
@@ -754,16 +791,18 @@ pub unsafe extern "C" fn zeo_rt_case_eq_any(
     subject: *const RubyValue,
     hit: *mut i8,
 ) -> i32 {
-    match crate::value::case_eq_any(unsafe { &*candidates }, Some(unsafe { &*subject })) {
-        Ok(b) => {
-            unsafe { hit.write(i8::from(b)) };
-            STATUS_OK
+    caught(|| {
+        match crate::value::case_eq_any(unsafe { &*candidates }, Some(unsafe { &*subject })) {
+            Ok(b) => {
+                unsafe { hit.write(i8::from(b)) };
+                STATUS_OK
+            }
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
-        }
-    }
+    })
 }
 
 /// A SUBJECTLESS `case`'s `when *candidates`: each spread element's own
@@ -773,16 +812,18 @@ pub unsafe extern "C" fn zeo_rt_splat_any_truthy(
     candidates: *const RubyValue,
     hit: *mut i8,
 ) -> i32 {
-    match crate::value::case_eq_any(unsafe { &*candidates }, None) {
-        Ok(b) => {
-            unsafe { hit.write(i8::from(b)) };
-            STATUS_OK
+    caught(|| {
+        match crate::value::case_eq_any(unsafe { &*candidates }, None) {
+            Ok(b) => {
+                unsafe { hit.write(i8::from(b)) };
+                STATUS_OK
+            }
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
-        }
-    }
+    })
 }
 
 /// An instance-method `super`: resume the MRO walk after `defining_class`
@@ -802,7 +843,7 @@ pub unsafe extern "C" fn zeo_rt_send_super_from_args(
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    let r = unsafe {
+    let r = || unsafe {
         with_array_args(args, unmark, kw, blk, |full, block| {
             crate::dispatch::send_super_from(
                 &*recv,
@@ -829,7 +870,7 @@ pub unsafe extern "C" fn zeo_rt_send_super_dynamic_args(
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    let r = unsafe {
+    let r = || unsafe {
         with_array_args(args, unmark, kw, blk, |full, block| {
             crate::runtime_meta::send_super_dynamic(&*recv, full, block)
         })
@@ -852,7 +893,7 @@ pub unsafe extern "C" fn zeo_rt_send_super_class_from_args(
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    let r = unsafe {
+    let r = || unsafe {
         with_array_args(args, unmark, kw, blk, |full, block| {
             crate::dispatch::send_super_class_from(
                 zeo_abi::ClassId(recv_class),
@@ -883,7 +924,7 @@ pub unsafe extern "C" fn zeo_rt_call_singleton_super_target_args(
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    let r = unsafe {
+    let r = || unsafe {
         with_array_args(args, unmark, kw, blk, |full, block| {
             crate::dispatch::call_singleton_super_target(
                 zeo_abi::ClassId(target),
@@ -913,7 +954,7 @@ pub unsafe extern "C" fn zeo_rt_value_super_args(
     out: *mut RubyValue,
 ) -> i32 {
     let mname = unsafe { super::str_slice(name, len) };
-    let r = unsafe {
+    let r = || unsafe {
         with_array_args(args, unmark, kw, blk, |full, block| {
             crate::value_super(&*recv, mname, full, block)
         })
@@ -977,15 +1018,17 @@ pub unsafe extern "C" fn zeo_rt_defined_ivar(
     len: usize,
     hit: *mut i8,
 ) -> i32 {
-    use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
-    let recv = unsafe { &*recv };
-    if let Err(sig) = crate::ractor::ivar_isolation_check(recv) {
-        crate::signal::set_pending(sig);
-        return STATUS_SIGNAL;
-    }
-    let name = unsafe { super::str_slice(name, len) };
-    unsafe { hit.write(i8::from(crate::dispatch::ivar_defined(recv, name))) };
-    STATUS_OK
+    caught(|| {
+        use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
+        let recv = unsafe { &*recv };
+        if let Err(sig) = crate::ractor::ivar_isolation_check(recv) {
+            crate::signal::set_pending(sig);
+            return STATUS_SIGNAL;
+        }
+        let name = unsafe { super::str_slice(name, len) };
+        unsafe { hit.write(i8::from(crate::dispatch::ivar_defined(recv, name))) };
+        STATUS_OK
+    })
 }
 
 /// `defined?(@@x)` / `defined?($g)` / `defined?(Scope::N)` /
@@ -1071,7 +1114,7 @@ pub unsafe extern "C" fn zeo_rt_refined_send_in(
             explicit != 0,
         )
     };
-    let r = unsafe {
+    let r = || unsafe {
         if kw.is_null() {
             let (args, block) = call_views(argv, argc, blk);
             call(args, block)
@@ -1102,7 +1145,7 @@ pub unsafe extern "C" fn zeo_rt_refined_send_args_in(
     out: *mut RubyValue,
 ) -> i32 {
     let cands = unsafe { refine_candidates(ids, n_ids) };
-    let r = unsafe {
+    let r = || unsafe {
         with_array_args(args, unmark, kw, blk, |full, block| {
             crate::dispatch::refined_send_in(
                 box_id,
@@ -1146,7 +1189,7 @@ pub unsafe extern "C" fn zeo_rt_reflect_dispatch_in(
     };
     let cands = unsafe { refine_candidates(ids, n_ids) };
     let (args, block) = unsafe { call_views(argv, argc, blk) };
-    let r =
+    let r = ||
         crate::dispatch::reflect_dispatch_in(box_id, unsafe { &*recv }, entry, args, block, &cands);
     status_out(r, out)
 }
@@ -1187,7 +1230,7 @@ pub unsafe extern "C" fn zeo_rt_eval_reflect_dispatch(
     };
     let cands = crate::eval::using_candidates(slots);
     let (args, block) = unsafe { call_views(argv, argc, blk) };
-    let r =
+    let r = ||
         crate::dispatch::reflect_dispatch_in(box_id, unsafe { &*recv }, entry, args, block, &cands);
     status_out(r, out)
 }

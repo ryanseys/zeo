@@ -1,0 +1,91 @@
+# The examples of ruby/spec's core/encoding that zeo does not pass.
+# `cargo xtask spec --write core/encoding` writes this file.
+compatible_spec.rb
+  Encoding.compatible? Encoding, Encoding returns nil if one of the encodings is a dummy encoding
+  Encoding.compatible? Regexp, Regexp returns US-ASCII if both are US-ASCII
+  Encoding.compatible? Regexp, Regexp returns the first's Encoding if it is not US-ASCII and not ASCII only
+  Encoding.compatible? Regexp, String returns US-ASCII if both are US-ASCII
+  Encoding.compatible? Regexp, String returns the Regexp's Encoding if the String has the same non-ASCII encoding
+  Encoding.compatible? Regexp, String returns the String's Encoding when the String is ASCII only with a different encoding
+  Encoding.compatible? Regexp, Symbol returns US-ASCII if both are US-ASCII
+  Encoding.compatible? Regexp, Symbol returns the first's Encoding if it is not US-ASCII and not ASCII only
+  Encoding.compatible? String, Encoding returns the Encoding if the String's encoding is ASCII compatible and the String is ASCII only
+  Encoding.compatible? String, Encoding returns the String's encoding if the Encoding is US-ASCII
+  Encoding.compatible? String, Regexp returns US-ASCII if both are US-ASCII
+  Encoding.compatible? String, Regexp returns the Regexp's Encoding if the String is ASCII only and the Regexp is not
+  Encoding.compatible? String, Regexp returns the String's Encoding if it is not US-ASCII but both are ASCII only
+  Encoding.compatible? String, Regexp returns the String's Encoding if the String is not ASCII only
+  Encoding.compatible? String, Symbol returns US-ASCII if both are ASCII only
+  Encoding.compatible? String, Symbol returns the String's Encoding if it is not US-ASCII but both are ASCII only
+  Encoding.compatible? String, Symbol returns the String's Encoding if the String is not ASCII only
+  Encoding.compatible? Symbol, Regexp returns US-ASCII if both are US-ASCII
+  Encoding.compatible? Symbol, Regexp returns the Regexp's Encoding if it is not US-ASCII and not ASCII only
+  Encoding.compatible? Symbol, String returns US-ASCII if both are ASCII only
+  Encoding.compatible? Symbol, Symbol returns US-ASCII if both are US-ASCII
+  Encoding.compatible? Symbol, Symbol returns the first's Encoding if it is not ASCII only
+converter/finish_spec.rb
+  Encoding::Converter#finish returns an empty String if self was not given anything to convert
+  Encoding::Converter#finish returns an empty String if there is nothing more to convert
+  Encoding::Converter#finish returns an empty String on subsequent invocations
+converter/last_error_spec.rb
+  Encoding::Converter#last_error returns nil if the last conversion succeeded but the penultimate failed
+converter/new_spec.rb
+  Encoding::Converter.new accepts an empty String for the replacement object
+  Encoding::Converter.new calls #to_hash to convert the options argument to a Hash if not an Integer
+  Encoding::Converter.new calls #to_str to convert the replacement object to a String
+  Encoding::Converter.new raises a TypeError if #to_str does not return a String
+  Encoding::Converter.new raises a TypeError if passed an Integer for the replacement object
+  Encoding::Converter.new raises a TypeError if passed false for the replacement object
+  Encoding::Converter.new raises a TypeError if passed true for the replacement object
+  Encoding::Converter.new sets replacement from the options Hash
+converter/primitive_convert_spec.rb
+  Encoding::Converter#primitive_convert clears the source buffer when returning :source_buffer_empty
+  Encoding::Converter#primitive_convert keeps removing invalid bytes from the source buffer
+  Encoding::Converter#primitive_convert raises FrozenError when the destination buffer is a frozen String
+  Encoding::Converter#primitive_convert raises an ArgumentError if the destination byte offset is greater than the bytesize of the destination buffer
+  Encoding::Converter#primitive_convert removes consumed and erroneous bytes from the source buffer when returning :invalid_byte_sequence
+  Encoding::Converter#primitive_convert returns :source_buffer_empty when source buffer ends unexpectedly and :partial_input is true
+  Encoding::Converter#primitive_convert reuses read-again bytes after the first error
+  Encoding::Converter#primitive_convert sets the destination buffer's encoding to the destination encoding if the conversion failed
+  Encoding::Converter#primitive_convert sets the destination buffer's encoding to the destination encoding if the conversion succeeded
+  Encoding::Converter#primitive_convert uses the destination byte offset to determine where to write the result in the destination buffer
+converter/primitive_errinfo_spec.rb
+  Encoding::Converter#primitive_errinfo returns [:destination_buffer_full,nil,nil,nil,nil] when #primitive_convert last returned :destination_buffer_full
+  Encoding::Converter#primitive_errinfo returns [:finished,nil,nil,nil,nil] when #primitive_convert last returned :finished
+  Encoding::Converter#primitive_errinfo returns the state, source encoding, target encoding, and erroneous bytes when #primitive_convert last returned :incomplete_input
+  Encoding::Converter#primitive_errinfo returns the state, source encoding, target encoding, erroneous bytes, and the read-again bytes when #convert last raised InvalidByteSequenceError
+  Encoding::Converter#primitive_errinfo returns the state, source encoding, target encoding, erroneous bytes, and the read-again bytes when #finish last raised InvalidByteSequenceError
+  Encoding::Converter#primitive_errinfo returns the state, source encoding, target encoding, erroneous bytes, and the read-again bytes when #primitive_convert last returned :invalid_byte_sequence
+  Encoding::Converter#primitive_errinfo returns the status of the last primitive conversion, even if it was successful and the previous one wasn't
+converter/putback_spec.rb
+  Encoding::Converter#putback accepts an integer argument corresponding to the number of bytes to be put back
+  Encoding::Converter#putback returns the bytes buffered due to an :invalid_byte_sequence error
+  Encoding::Converter#putback returns the problematic bytes for UTF-16LE
+default_external_spec.rb
+  Encoding.default_external= raises an ArgumentError if the argument is nil
+find_spec.rb
+  Encoding.find raises an ArgumentError when the name is in a non-ASCII-compatible encoding
+invalid_byte_sequence_error/destination_encoding_name_spec.rb
+  Encoding::InvalidByteSequenceError#destination_encoding_name is equal to the destination encoding name of the object that raised it
+invalid_byte_sequence_error/destination_encoding_spec.rb
+  Encoding::InvalidByteSequenceError#destination_encoding is equal to the destination encoding of the object that raised it
+invalid_byte_sequence_error/error_bytes_spec.rb
+  Encoding::InvalidByteSequenceError#error_bytes returns the bytes that caused the exception
+  Encoding::InvalidByteSequenceError#error_bytes uses BINARY as the encoding
+invalid_byte_sequence_error/incomplete_input_spec.rb
+  Encoding::InvalidByteSequenceError#incomplete_input? returns nil by default
+  Encoding::InvalidByteSequenceError#incomplete_input? returns true if #primitive_convert returned :incomplete_input for the same data
+invalid_byte_sequence_error/readagain_bytes_spec.rb
+  Encoding::InvalidByteSequenceError#readagain_bytes returns a String
+  Encoding::InvalidByteSequenceError#readagain_bytes returns the bytes to be read again
+  Encoding::InvalidByteSequenceError#readagain_bytes uses BINARY as the encoding
+invalid_byte_sequence_error/source_encoding_name_spec.rb
+  Encoding::UndefinedConversionError#source_encoding_name is equal to the source encoding at the stage of the conversion path where the error occurred
+locale_charmap_spec.rb
+  Encoding.locale_charmap when setting LC_ALL=C returns a value based on the LC_ALL environment variable
+undefined_conversion_error/error_char_spec.rb
+  Encoding::UndefinedConversionError#error_char uses the source encoding
+undefined_conversion_error/source_encoding_name_spec.rb
+  Encoding::UndefinedConversionError#source_encoding_name is equal to the source encoding at the stage of the conversion path where the error occurred
+undefined_conversion_error/source_encoding_spec.rb
+  Encoding::UndefinedConversionError#source_encoding is equal to the source encoding at the stage of the conversion path where the error occurred

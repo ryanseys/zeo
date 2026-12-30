@@ -1,0 +1,13 @@
+# The examples of ruby/spec's core/main that zeo does not pass.
+# `cargo xtask spec --write core/main` writes this file.
+include_spec.rb
+  main#include in a file loaded with wrapping includes the given Module in the load wrapper
+using_spec.rb
+  main.using does not affect methods defined before it is called
+  main.using does not propagate refinements of new modules added after it is called
+  main.using does not raise error when wrapped with module
+  main.using propagates refinements added to existing modules after it is called
+  main.using requires one Module argument
+  main.using uses refinements from the given module for method calls in the target file
+  main.using uses refinements from the given module in the eval string
+  main.using uses refinements from the given module only in the target file

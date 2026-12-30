@@ -1,0 +1,7 @@
+# The examples of ruby/spec's core/false that zeo does not pass.
+# `cargo xtask spec --write core/false` writes this file.
+singleton_method_spec.rb
+  FalseClass#singleton_method raises regardless of whether FalseClass defines the method
+to_s_spec.rb
+  FalseClass#to_s always returns the same string
+  FalseClass#to_s returns a frozen string

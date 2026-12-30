@@ -1352,7 +1352,7 @@ unsafe fn invoke_callback_caught(
     let call = std::panic::AssertUnwindSafe(|| unsafe { invoke_callback(data, args) });
     match std::panic::catch_unwind(call) {
         Ok(r) => r,
-        Err(payload) => Err(panic_signal("FFI callback", payload)),
+        Err(payload) => Err(panic_signal("an FFI callback", payload)),
     }
 }
 
@@ -1363,7 +1363,7 @@ pub fn panic_signal(where_: &str, payload: Box<dyn std::any::Any + Send>) -> Sig
         .map(String::as_str)
         .or_else(|| payload.downcast_ref::<&str>().copied())
         .unwrap_or("non-string panic payload");
-    runtime_error!("internal error in an {where_}: {msg}")
+    runtime_error!("internal error in {where_}: {msg}")
 }
 
 /// Trampoline for a callback returning `float`/`double`.

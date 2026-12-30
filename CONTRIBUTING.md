@@ -59,8 +59,12 @@ for every commit that lands on main. Locally, on macOS:
   hundred files predate the habit. Keep formatting to the code you touched.
   `cargo fmt` reformats the whole module tree from any file you hand it,
   which buries a real change in noise.
-- Performance is **not** a gate. A perf claim needs a fresh measurement
-  beside it — see [Measure performance](docs/how-to/measure-performance.md).
+- `cargo xtask spec` holds ruby/spec to the known failures in `test/spec/`,
+  on Linux in CI — see [Run the Ruby specs](docs/how-to/run-the-ruby-specs.md).
+- `cargo xtask speed` holds a set of programs to a recorded instruction
+  count, on Linux in CI. A claim that something is faster still needs a fresh
+  timing beside it — see
+  [Measure performance](docs/how-to/measure-performance.md).
 
 ## Code conventions
 

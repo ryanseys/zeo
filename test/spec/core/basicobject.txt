@@ -1,0 +1,48 @@
+# The examples of ruby/spec's core/basicobject that zeo does not pass.
+# `cargo xtask spec --write core/basicobject` writes this file.
+basicobject_spec.rb
+  BasicObject does not define built-in constants (according to const_defined?)
+  BasicObject does not define built-in constants (according to defined?)
+  BasicObject instance metaclass contains methods defined for the BasicObject instance
+  BasicObject instance metaclass has BasicObject as superclass
+  BasicObject instance metaclass is an instance of Class
+  BasicObject raises NameError when referencing built-in constants
+  BasicObject raises NoMethodError for nonexistent methods after #method_missing is removed
+instance_eval_spec.rb
+  BasicObject#instance_eval class variables lookup does not have access to class variables in the receiver class when called with a String
+  BasicObject#instance_eval class variables lookup does not have access to class variables in the receiver's singleton class when called with a String
+  BasicObject#instance_eval class variables lookup gets class variables in the caller class when called with a String
+  BasicObject#instance_eval class variables lookup sets class variables in the caller class when called with a String
+  BasicObject#instance_eval constants lookup when a String given looks in the caller class next
+  BasicObject#instance_eval constants lookup when a String given looks in the caller outer scopes next
+  BasicObject#instance_eval constants lookup when a String given looks in the receiver class hierarchy next
+  BasicObject#instance_eval constants lookup when a String given looks in the receiver class next
+  BasicObject#instance_eval constants lookup when a String given looks in the receiver singleton class first
+  BasicObject#instance_eval converts filename argument with #to_str method
+  BasicObject#instance_eval converts lineno argument with #to_int method
+  BasicObject#instance_eval evaluates string with given filename and linenumber
+  BasicObject#instance_eval evaluates string with given filename and negative linenumber
+  BasicObject#instance_eval has access to the caller's local variables
+  BasicObject#instance_eval raises ArgumentError if returned value is not Integer
+  BasicObject#instance_eval raises ArgumentError if returned value is not String
+  BasicObject#instance_eval raises an ArgumentError when a block and normal arguments are given
+  BasicObject#instance_eval raises an ArgumentError when more than 3 arguments are given
+method_missing_spec.rb
+  BasicObject#method_missing for a Class raises a NoMethodError when a protected method is called
+  BasicObject#method_missing for a Class with #method_missing defined is called when an protected method is called
+  BasicObject#method_missing for a Module raises a NoMethodError when a protected method is called
+  BasicObject#method_missing for a Module with #method_missing defined is called when a protected method is called
+  BasicObject#method_missing for an instance raises a NoMethodError when a private method is called
+  BasicObject#method_missing for an instance raises a NoMethodError when a protected method is called
+  BasicObject#method_missing for an instance sets the receiver of the raised NoMethodError
+  BasicObject#method_missing for an instance with #method_missing defined is called when an private method is called
+  BasicObject#method_missing for an instance with #method_missing defined is called when an protected method is called
+singleton_method_added_spec.rb
+  BasicObject#singleton_method_added is called when a singleton method is defined on an object
+  BasicObject#singleton_method_added when singleton_method_added is undefined calls #method_missing
+  BasicObject#singleton_method_added when singleton_method_added is undefined raises NoMethodError for a metaclass
+  BasicObject#singleton_method_added when singleton_method_added is undefined raises NoMethodError for a singleton instance
+singleton_method_removed_spec.rb
+  BasicObject#singleton_method_removed is called when a method is removed on self
+singleton_method_undefined_spec.rb
+  BasicObject#singleton_method_undefined is called when a method is removed on self

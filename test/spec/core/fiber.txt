@@ -1,0 +1,99 @@
+# The examples of ruby/spec's core/fiber that zeo does not pass.
+# `cargo xtask spec --write core/fiber` writes this file.
+blocking_spec.rb
+  Fiber#blocking? root Fiber of a new thread returns false for blocking: false
+  Fiber#blocking? root Fiber of the main thread returns false for blocking: false
+  Fiber#blocking? when fiber is blocking root Fiber of a new thread returns true for blocking: true
+  Fiber#blocking? when fiber is blocking root Fiber of the main thread returns true for blocking: true
+  Fiber.blocking when fiber is non-blocking can become blocking
+  Fiber.blocking? root Fiber of a new thread returns false for blocking: false
+  Fiber.blocking? root Fiber of the main thread returns false for blocking: false
+  Fiber.blocking? when fiber is blocking root Fiber of a new thread returns 1 for blocking: true
+  Fiber.blocking? when fiber is blocking root Fiber of the main thread returns 1 for blocking: true
+current_scheduler_spec.rb
+  Fiber.current_scheduler when a scheduler is set returns nil inside Fiber.blocking in a non-blocking Fiber
+  Fiber.current_scheduler when a scheduler is set returns nil inside a blocking Fiber nested in a non-blocking Fiber
+  Fiber.current_scheduler when a scheduler is set returns nil inside a blocking Fiber, where Fiber.scheduler still returns the scheduler
+  Fiber.current_scheduler when a scheduler is set returns nil on the root Fiber after a blocking Fiber has been killed
+  Fiber.current_scheduler when a scheduler is set returns nil on the root Fiber after a blocking Fiber has finished
+  Fiber.current_scheduler when a scheduler is set returns nil on the root Fiber after a blocking Fiber has raised
+  Fiber.current_scheduler when a scheduler is set returns nil on the root Fiber, which is blocking
+  Fiber.current_scheduler when a scheduler is set returns the scheduler again after Fiber.blocking returns
+  Fiber.current_scheduler when a scheduler is set returns the scheduler inside a non-blocking Fiber
+  Fiber.current_scheduler when a scheduler is set returns the scheduler inside a non-blocking Fiber nested in a blocking Fiber
+current_spec.rb
+  Fiber.current returns the current Fiber when called from a Fiber that transferred to another
+kill_spec.rb
+  Fiber#kill does not execute rescue block
+  Fiber#kill kills a resumed fiber from a child
+raise_spec.rb
+  Fiber#raise accepts error class with error message and backtrace information
+  Fiber#raise allows Exception, message, and backtrace_locations parameters
+  Fiber#raise allows extra keyword arguments for compatibility
+  Fiber#raise allows the message parameter to be a hash
+  Fiber#raise does not accept only error message and backtrace information
+  Fiber#raise passes no arguments to the constructor when given only an exception class
+  Fiber#raise raises a TypeError when passed a message and an extra argument
+  Fiber#raise raises on itself
+  Fiber#raise raises on the resumed fiber
+  Fiber#raise raises result from #exception with given arguments when passed a non-Exception object
+  Fiber#raise re-raises a previously rescued exception with cleaned backtrace and sets a new backtrace
+  Fiber#raise should raise on parent fiber
+  Fiber#raise with cause keyword argument accepts a cause keyword argument that overrides the last exception
+  Fiber#raise with cause keyword argument allows setting exception's cause
+  Fiber#raise with cause keyword argument raises ArgumentError when cause creates a circular reference
+  Fiber#raise with cause keyword argument raises ArgumentError when only cause is given with no arguments
+  Fiber#raise with cause keyword argument raises TypeError when cause is not an Exception
+  Fiber#raise with cause keyword argument raises a TypeError when given cause is not an instance of Exception or nil
+  Fiber#raise with cause keyword argument raises an ArgumentError when only cause is given
+  Fiber#raise with cause keyword argument raises an ArgumentError when only cause is given and is nil
+  Fiber#raise with cause keyword argument supports cause: exception, overriding previous exception
+  Fiber#raise with cause keyword argument supports exception class with message and cause
+  Fiber#raise with cause keyword argument supports exception class with message, backtrace and cause
+  Fiber#raise without cause keyword argument supports automatic cause chaining from a previous exception
+resume_spec.rb
+  Fiber#resume can resume a fiber that was transferred away from and back before it yielded
+  Fiber#resume raises a FiberError if the Fiber attempts to resume a resuming fiber
+  Fiber#resume raises a FiberError if the Fiber tries to resume itself
+  Fiber#resume raises a FiberError when resuming a fiber suspended by transfer
+  Fiber#resume raises a LocalJumpError if the block includes a break statement
+  Fiber#resume raises a LocalJumpError if the block includes a return statement
+schedule_spec.rb
+  Fiber.schedule when a scheduler is set calls the scheduler's #fiber hook
+  Fiber.schedule when a scheduler is set can be called from inside a non-blocking Fiber
+  Fiber.schedule when a scheduler is set returns the Fiber which runs the block
+  Fiber.schedule when a scheduler is set runs the block in a Fiber which sees the scheduler as its current scheduler
+  Fiber.schedule when a scheduler is set uses the scheduler of the Thread owning the Fiber it is called from
+set_scheduler_spec.rb
+  Fiber.scheduler can remove the scheduler
+  Fiber.scheduler can set and get the scheduler
+  Fiber.scheduler returns the scheduler after setting it
+  Fiber.scheduler validates the scheduler for required methods
+storage_spec.rb
+  Fiber#storage cannot be accessed from a different fiber
+  Fiber#storage= can clear the storage of the fiber
+  Fiber#storage= can set the storage of the fiber
+  Fiber#storage= can't set the storage of the fiber to a frozen hash
+  Fiber.[] can access the storage of the parent fiber
+  Fiber.[] can use any object that responds to #to_str as a key
+  Fiber.[] can use keys as strings
+  Fiber.[] returns nil if the current fiber has no storage
+  Fiber.[] returns nil if the key is not present in the storage of the current fiber
+  Fiber.[] returns the value of the given key in the storage of the current fiber
+  Fiber.[]= deletes the fiber storage key when assigning nil
+  Fiber.[]= does not overwrite the storage of the parent fiber
+  Fiber.[]= sets the value of the given key in the storage of the current fiber
+  Fiber.[]= sets the value of the given key in the storage of the current fiber
+  Fiber.new(storage:) cannot create a fiber with a frozen hash as storage
+  Fiber.new(storage:) cannot create a fiber with a storage hash with non-symbol keys
+  Fiber.new(storage:) cannot create a fiber with non-hash storage
+  Fiber.new(storage:) creates a Fiber with the given storage
+  Fiber.new(storage:) creates a fiber by inheriting the storage of the parent fiber
+  Fiber.new(storage:) creates a fiber with lazily initialized storage
+  Thread.new creates a thread with the storage of the current fiber
+transfer_spec.rb
+  Fiber#transfer can be invoked from the same Fiber it transfers control to
+  Fiber#transfer can not transfer control to a Fiber that has suspended by Fiber.yield
+  Fiber#transfer raises a LocalJumpError if the block includes a break statement
+  Fiber#transfer raises a LocalJumpError if the block includes a return statement
+  Fiber#transfer returns to the root Fiber when finished

@@ -19,8 +19,9 @@
 //! # What this promises
 //!
 //! * Only a `Signal` travels this way. A genuine Rust panic inside a C frame
-//!   is rethrown by `protect` exactly as it arrived, never turned into a
-//!   Ruby exception.
+//!   is rethrown by `protect` exactly as it arrived. The runtime entry that
+//!   compiled code called turns it into a `RuntimeError`, as it does for any
+//!   built-in (`zeo_rt::capi::dispatch`).
 //! * There is never an `extern "C"` Rust frame between a `raise` and the
 //!   `protect` that catches it, and no zeo binary builds with
 //!   `panic = "abort"`.
