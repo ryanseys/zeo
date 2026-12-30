@@ -1282,6 +1282,33 @@ fn range_reinit_refusal(recv: &crate::RubyValue) -> crate::Signal {
     )
 }
 
+/// `reverse_each`'s size: what it will yield, or the reason it cannot start.
+pub(crate) fn reverse_size(recv: &RubyValue) -> Result<RubyValue, Signal> {
+    let RubyValue::Range(r) = recv else {
+        return Ok(RubyValue::Nil);
+    };
+    let (first, last, _) = r.parts();
+    let int = |v: Option<&RubyValue>| matches!(v, Some(RubyValue::Int(_) | RubyValue::BigInt(_)));
+    let nil = |v: Option<&RubyValue>| matches!(v, None | Some(RubyValue::Nil));
+    let numeric = |v: Option<&RubyValue>| {
+        v.is_some_and(|v| crate::dispatch::is_a_value(v, zeo_abi::NUMERIC_CLASS))
+    };
+    let from = last.cloned().unwrap_or(RubyValue::Nil);
+    if nil(last) || (int(first) && !numeric(last)) || (nil(first) && !int(last)) {
+        return Err(crate::builtins::type_error!(
+            "can't iterate from {}",
+            crate::builtins::class_name_of(&from)
+        ));
+    }
+    if nil(first) {
+        return Ok(RubyValue::Float(f64::INFINITY));
+    }
+    if int(first) {
+        return crate::dispatch::send_value(recv, crate::Symbol::intern("size"), &[], None);
+    }
+    Ok(RubyValue::Nil)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

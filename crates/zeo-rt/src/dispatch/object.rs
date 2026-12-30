@@ -348,11 +348,7 @@ pub fn ivar_set_dyn(recv: &RubyValue, name: &str, v: RubyValue) -> Result<RubyVa
         _ => {
             crate::builtins::check_frozen(recv)?;
             if !crate::value_ivars::set(recv, name, v.clone()) {
-                return Err(frozen_error!(
-                    "can't modify frozen {}: {}",
-                    crate::builtins::class_name_of(recv),
-                    recv.inspect_string()
-                ));
+                return Err(crate::builtins::frozen_refusal(recv));
             }
             Ok(v)
         }

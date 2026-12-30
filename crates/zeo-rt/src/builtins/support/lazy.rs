@@ -717,8 +717,9 @@ pub(crate) fn lazy_iterate(recv: &RubyValue, meth: &str) -> Result<RubyValue, Si
 
 /// `rewind` answers the LAZY, not the enumerator doing the iterating.
 pub(crate) fn lazy_rewind(recv: &RubyValue) -> Result<RubyValue, Signal> {
-    if lazy_of(recv).external.lock().is_some() {
-        iterate(recv, "rewind")?;
+    let external = lazy_of(recv).external.lock().take();
+    if let Some(RubyValue::Enumerator(e)) = external {
+        crate::builtins::enumerator::clear_iteration(&e);
     }
     Ok(recv.clone())
 }

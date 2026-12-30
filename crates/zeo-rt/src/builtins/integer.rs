@@ -165,9 +165,8 @@ fn int_mod_slow(a: &RubyValue, b: &RubyValue) -> RubyValue {
 
 /// `a ** b` -- fallible: a NEGATIVE exponent is a Rational result
 /// (`2 ** -2 == (1/4)`, oracle-verified), `0 ** -n` raises
-/// ZeroDivisionError, and an exponent beyond u32 range mirrors CRuby's
-/// "may be too big" posture by answering Float::INFINITY for |a| > 1
-/// (without the warning).
+/// ZeroDivisionError, and a result too big to compute raises CRuby's
+/// `exponent is too large`.
 pub fn int_pow(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal> {
     // A base of 1 or -1 answers an INTEGER whatever the exponent's sign --
     // CRuby tests both before it looks at the sign at all, which is why
@@ -203,15 +202,14 @@ pub fn int_pow(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal> {
         return crate::builtins::rational::rational_new(BigInt::from(1), to_bigint(&pos));
     }
     let base = to_bigint(a);
-    let Some(exp) = exp.to_u32() else {
-        // |a| <= 1 has closed forms; anything else is CRuby's Infinity.
-        return Ok(match base.to_i64() {
-            Some(0) => RubyValue::Int(0),
-            Some(1) => RubyValue::Int(1),
-            Some(-1) => RubyValue::Int(if to_bigint(b).is_even() { 1 } else { -1 }),
-            _ => RubyValue::Float(f64::INFINITY),
-        });
-    };
+    if base.is_zero() {
+        return Ok(RubyValue::Int(i64::from(exp.is_zero())));
+    }
+    // CRuby's `BIGLEN_LIMIT`: a result past 16 Gbit is refused, not computed.
+    let exp = exp
+        .to_u32()
+        .filter(|e| u64::from(*e) * base.bits() <= 1u64 << 34)
+        .ok_or_else(|| arg_error!("exponent is too large"))?;
     Ok(int_value(num_traits::pow::Pow::pow(base, exp)))
 }
 
@@ -285,20 +283,18 @@ fn int_mask_arg(v: &RubyValue) -> Result<BigInt, Signal> {
     }
 }
 
-/// The limit of an `upto`/`downto` walk has to be COMPARABLE with the
-/// receiver, and ruby says so before yielding anything: `1.upto("a")` is
-/// `comparison of Integer with String failed`, not an empty walk. The check is
-/// deliberately after the blockless-Enumerator return, so it fires when the
-/// walk runs rather than when it is built.
-fn guard_comparable_limit(recv: &RubyValue, limit: &RubyValue) -> Result<(), Signal> {
-    if crate::builtins::numeric::num_cmp(recv, limit).is_some() {
-        return Ok(());
-    }
-    Err(arg_error!(
-        "comparison of {} with {} failed",
-        crate::builtins::class_name_of(recv),
-        crate::builtins::class_name_of(limit)
-    ))
+/// `i > limit` (`upto`) or `i < limit` (`downto`), asked the way CRuby asks
+/// it -- so a limit that joins through `coerce` works, and one that cannot
+/// raises `comparison of Integer with String failed` before anything is
+/// yielded.
+fn walk_is_past(i: &RubyValue, limit: &RubyValue, op: &str) -> Result<bool, Signal> {
+    Ok(crate::dispatch::send_value(
+        i,
+        crate::Symbol::intern(op),
+        std::slice::from_ref(limit),
+        None,
+    )?
+    .truthy())
 }
 
 /// `Integer#[]`: extracts bit(s) from `recv`'s two's-complement (infinite for
@@ -311,78 +307,63 @@ fn int_bit_ref(
     index: &RubyValue,
     len: Option<&RubyValue>,
 ) -> Result<RubyValue, Signal> {
-    use num_traits::One;
-    // Every INDEX goes through the conversion protocol: a non-Integer here is
-    // ruby's `no implicit conversion` TypeError, and a `to_int` duck is
-    // accepted. `to_bigint` panics on anything else, which took the process
-    // down for `5[nil]`.
-    let arg_int = |v: &RubyValue| -> Result<BigInt, Signal> {
-        Ok(to_bigint(&crate::builtins::convert::to_int(v)?))
-    };
-    let val = to_bigint(recv);
-    let (shift, width): (BigInt, Option<BigInt>) = if let Some(len) = len {
-        (arg_int(index)?, Some(arg_int(len)?))
-    } else if let RubyValue::Range(__rg) = index {
-        let (begin, end, exclusive) = __rg.parts();
-        let Some(b) = begin else {
-            return Err(arg_error!(
-                "The beginless range for Integer#[] results in infinity"
-            ));
-        };
-        let start = arg_int(b)?;
-        match end {
-            None => (start, None),
-            Some(e) => {
-                let last = arg_int(e)?;
-                let mut w = &last - &start;
-                if !exclusive {
-                    w += 1;
-                }
-                (start, Some(w))
-            }
-        }
-    } else {
-        (arg_int(index)?, Some(BigInt::one()))
-    };
-
-    // A NEGATIVE start shifts the other way (`n[-k, len]` == `(n << k)[0, len]`);
-    // a non-negative start shifts right. (Absurdly-large left shifts, which
-    // don't fit `usize`, are clamped rather than allowed to OOM.)
-    let shifted = if shift.is_negative() {
-        &val << (-&shift).to_usize().unwrap_or(0)
-    } else {
-        match shift.to_usize() {
-            Some(s) => &val >> s,
-            None => {
-                // Shifted right past every bit: all-ones for a negative endless
-                // range, else 0.
-                return Ok(RubyValue::Int(if val.is_negative() && width.is_none() {
-                    -1
-                } else {
-                    0
-                }));
-            }
-        }
-    };
-    // Width `None` (endless range) or NEGATIVE keeps the whole shifted value;
-    // a POSITIVE width masks to that many low bits; ZERO selects nothing --
-    // all CRuby's rules (`5[2, -1] == 1`, `5[2, 0] == 0`).
-    match width {
-        None => Ok(int_value(shifted)),
-        Some(w) if w.is_negative() => Ok(int_value(shifted)),
-        Some(w) if w.is_positive() => {
-            let bits = w.to_usize().unwrap_or(usize::MAX);
-            let mask = (BigInt::one() << bits) - 1;
-            Ok(int_value(shifted & mask))
-        }
-        Some(_) => Ok(RubyValue::Int(0)),
+    use crate::builtins::convert::to_int;
+    if let Some(len) = len {
+        return bit_field(recv, &to_int(index)?, &to_int(len)?);
     }
+    let RubyValue::Range(range) = index else {
+        return bit_field(recv, &to_int(index)?, &RubyValue::Int(1));
+    };
+    let (begin, end, exclusive) = range.parts();
+    let end = end.map(to_int).transpose()?;
+    let past = |end: &RubyValue| match exclusive {
+        true => end.clone(),
+        false => int_add(end, &RubyValue::Int(1)),
+    };
+    let Some(begin) = begin else {
+        // Everything below `end` is an infinite run of bits to the right of
+        // the point, which only a run of zeros can be read as a number.
+        return match end {
+            Some(end) if int_lt(&end, &RubyValue::Int(0)) => Ok(RubyValue::Int(0)),
+            Some(end) if int_is_zero(&bit_field(recv, &RubyValue::Int(0), &past(&end))?) => {
+                Ok(RubyValue::Int(0))
+            }
+            _ => Err(arg_error!(
+                "The beginless range for Integer#[] results in infinity"
+            )),
+        };
+    };
+    let begin = to_int(begin)?;
+    match end {
+        Some(end) => match int_ord(&begin, &end) {
+            Ordering::Less => bit_field(recv, &begin, &int_sub(&past(&end), &begin)),
+            Ordering::Equal if exclusive => Ok(RubyValue::Int(0)),
+            Ordering::Equal => bit_field(recv, &begin, &RubyValue::Int(1)),
+            // A backwards range has no upper bound to respect.
+            Ordering::Greater => int_shr(recv, &begin),
+        },
+        None => int_shr(recv, &begin),
+    }
+}
+
+/// `n[start, len]`: `(n >> start) & ((1 << len) - 1)`, which is also what a
+/// negative `len` means -- its mask is all ones.
+fn bit_field(recv: &RubyValue, start: &RubyValue, len: &RubyValue) -> Result<RubyValue, Signal> {
+    let shifted = int_shr(recv, start)?;
+    if let RubyValue::Int(1) = len {
+        return Ok(int_band(&shifted, &RubyValue::Int(1)));
+    }
+    let mask = int_sub(&int_shl(&RubyValue::Int(1), len)?, &RubyValue::Int(1));
+    Ok(int_band(&shifted, &mask))
 }
 
 pub fn int_shl(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal> {
     let amount = to_bigint(b);
     if amount.is_negative() {
         return int_shr(a, &int_value(-amount));
+    }
+    if int_is_zero(a) {
+        return Ok(RubyValue::Int(0));
     }
     let Some(amount) = amount.to_u32() else {
         return Err(range_error!("shift width too big"));
@@ -443,16 +424,6 @@ pub fn int_cmp(a: &RubyValue, b: &RubyValue) -> i64 {
     int_ord(a, b) as i64
 }
 
-/// The coercion TypeError every operator row raises for a non-numeric
-/// operand -- CRuby's exact shape (`5 + "x"` -> `String can't be coerced
-/// into Integer`).
-fn coerce_error(arg: &RubyValue, into: &str) -> Signal {
-    type_error!(
-        "{} can't be coerced into {into}",
-        crate::builtins::class_name_of(arg)
-    )
-}
-
 use crate::builtins::numeric::num_op_row;
 
 ruby_class! {
@@ -503,19 +474,19 @@ ruby_class! {
     def "&" (recv, other) {
         match other {
             RubyValue::Int(_) | RubyValue::BigInt(_) => Ok(int_band(recv, other)),
-            other => Err(coerce_error(other, "Integer")),
+            other => crate::builtins::numeric::num_coerce_bit(recv, other, "&"),
         }
     }
     def "|" (recv, other) {
         match other {
             RubyValue::Int(_) | RubyValue::BigInt(_) => Ok(int_bor(recv, other)),
-            other => Err(coerce_error(other, "Integer")),
+            other => crate::builtins::numeric::num_coerce_bit(recv, other, "|"),
         }
     }
     def "^" (recv, other) {
         match other {
             RubyValue::Int(_) | RubyValue::BigInt(_) => Ok(int_bxor(recv, other)),
-            other => Err(coerce_error(other, "Integer")),
+            other => crate::builtins::numeric::num_coerce_bit(recv, other, "^"),
         }
     }
     // The shift COUNT goes through `rb_to_int`, like the bit predicates'
@@ -575,17 +546,15 @@ ruby_class! {
     def "ceildiv" params "other" (recv, arg) {
         // `ceildiv(other)` == `-((-self).div(other))`; a Float/Rational divisor
         // rides the floored-division tower, still answering an Integer.
-        if matches!(arg, RubyValue::Float(_) | RubyValue::Rational(_)) {
-            let neg_self = int_neg(recv);
-            let floored = crate::dispatch::send_value(
-                &neg_self,
-                crate::Symbol::intern("div"),
-                std::slice::from_ref(arg),
-                None,
-            )?;
-            return Ok(int_neg(&floored));
+        // Any other operand goes through `-div(0 - other)`, ruby's own body.
+        if !matches!(arg, RubyValue::Int(_) | RubyValue::BigInt(_)) {
+            let send = |r: &RubyValue, m: &str, a: &[RubyValue]| {
+                crate::dispatch::send_value(r, crate::Symbol::intern(m), a, None)
+            };
+            let negated = send(&RubyValue::Int(0), "-", std::slice::from_ref(arg))?;
+            return send(&send(recv, "div", &[negated])?, "-@", &[]);
         }
-        let b = int_mask_arg(arg)?;
+        let b = to_bigint(arg);
         if b.is_zero() {
             return Err(crate::builtins::zero_division_error!("divided by 0"));
         }
@@ -628,10 +597,12 @@ ruby_class! {
     // before `Comparable#==` in the chain. A non-tower operand answers for
     // itself (`y == x`, CRuby's num_equal).
     def "==" (recv, other) {
-        if recv.rb_eq(other) {
-            return Ok(RubyValue::Bool(true));
+        // An operand outside the tower answers for itself (`y == x`), once --
+        // CRuby's num_equal, and how `1.5 == BigDecimal("1.5")` holds.
+        match crate::builtins::numeric::num_eq(recv, other) {
+            Some(equal) => Ok(RubyValue::Bool(equal)),
+            None => crate::builtins::numeric::reverse_eq(recv, other),
         }
-        crate::builtins::numeric::reverse_eq(recv, other)
     }
     // `div` -- floored integer division (what `/` already does for Ints);
     // `fdiv` -- float division regardless of operand kinds.
@@ -640,22 +611,22 @@ ruby_class! {
             RubyValue::Int(0) => Err(crate::builtins::zero_division_error!("divided by 0")),
             RubyValue::Int(_) | RubyValue::BigInt(_) => Ok(int_div(recv, arg)),
             RubyValue::Float(f) => {
-                let a = match recv {
-                    RubyValue::Int(i) => *i as f64,
-                    _ => return Ok(int_div(recv, arg)),
-                };
-                Ok(RubyValue::Int((a / f).floor() as i64))
+                if *f == 0.0 {
+                    return Err(crate::builtins::zero_division_error!("divided by 0"));
+                }
+                let a = crate::builtins::numeric::num_to_f64_unchecked(recv);
+                crate::builtins::float::float_to_integer((a / f).floor())
             }
             // A Rational divisor: `(self / other).floor` stays exact.
             RubyValue::Rational(_) => {
-                let q = crate::builtins::numeric::num_div(recv, arg)
-                    .expect("Integer / Rational is defined")?;
+                let computed = crate::builtins::numeric::num_div(recv, arg);
+                let q = crate::builtins::numeric::num_coerce_bin(recv, arg, computed, "/")?;
                 match q {
                     RubyValue::Rational(r) => Ok(int_value(r.num.div_floor(&r.den))),
                     other => Ok(other),
                 }
             }
-            other => Err(type_error!("{} can't be coerced into Integer", crate::builtins::class_name_of(other))),
+            other => crate::builtins::numeric::num_coerce_bin(recv, other, None, "div"),
         }
     }
     def "fdiv" (recv, arg) {
@@ -667,9 +638,22 @@ ruby_class! {
                 _ => None,
             }
         };
+        // Two Integers divide EXACTLY first, so a pair too big for a double
+        // each still has its quotient.
+        if let RubyValue::Int(_) | RubyValue::BigInt(_) = arg
+            && matches!((recv, arg), (RubyValue::BigInt(_), _) | (_, RubyValue::BigInt(_)))
+            && !int_is_zero(arg)
+        {
+            let q = crate::builtins::rational::rational_new(to_bigint(recv), to_bigint(arg))?;
+            return Ok(RubyValue::Float(crate::builtins::numeric::num_to_f64_unchecked(&q)));
+        }
         match (to_f(recv), to_f(arg)) {
             (Some(a), Some(b)) => Ok(RubyValue::Float(a / b)),
-            _ => Err(type_error!("{} can't be coerced into Integer", crate::builtins::class_name_of(arg))),
+            // Whatever the coerced pair answers is itself made a Float.
+            _ => {
+                let q = crate::builtins::numeric::num_coerce_bin(recv, arg, None, "fdiv")?;
+                Ok(RubyValue::Float(crate::builtins::convert::to_float(&q)?))
+            }
         }
     }
     def "abs" | "magnitude" (recv) {
@@ -699,7 +683,7 @@ ruby_class! {
     // for the byte encodings). Out-of-range is a RangeError.
     def "chr"(recv, arg?) {
         let RubyValue::Int(i) = recv else {
-            return Err(range_error!("{} out of char range", recv.to_display_string()));
+            return Err(range_error!("bignum out of char range"));
         };
         let i = *i;
         let range_err = || {
@@ -738,7 +722,10 @@ ruby_class! {
     }
     // An Integer is already exact, so `rationalize([eps])` ignores its
     // optional precision argument and equals `to_r`.
-    def "to_r" arity 0 | "rationalize"(recv, _arg?) {
+    def "to_r" (recv) {
+        crate::builtins::rational::rational_new(to_bigint(recv), BigInt::from(1))
+    }
+    def "rationalize"(recv, _arg?) {
         crate::builtins::rational::rational_new(to_bigint(recv), BigInt::from(1))
     }
     def "numerator" (recv) {
@@ -861,17 +848,18 @@ ruby_class! {
         match modulo {
             None => match crate::builtins::numeric::num_pow(recv, exponent) {
                 Some(r) => r,
-                None => Err(coerce_error(exponent, "Integer")),
+                None => crate::builtins::numeric::num_coerce_bin(recv, exponent, None, "**"),
             },
             Some(modulo) => {
-                let (RubyValue::Int(_) | RubyValue::BigInt(_), RubyValue::Int(_) | RubyValue::BigInt(_)) =
-                    (exponent, modulo)
-                else {
-                    return Err(type_error!("Integer#pow() 2nd argument not allowed unless all arguments are integers"));
-                };
+                if !matches!(exponent, RubyValue::Int(_) | RubyValue::BigInt(_)) {
+                    return Err(type_error!("Integer#pow() 2nd argument not allowed unless a 1st argument is integer"));
+                }
                 let e = to_bigint(exponent);
                 if e.is_negative() {
                     return Err(range_error!("Integer#pow() 1st argument cannot be negative when 2nd argument specified"));
+                }
+                if !matches!(modulo, RubyValue::Int(_) | RubyValue::BigInt(_)) {
+                    return Err(type_error!("Integer#pow() 2nd argument not allowed unless all arguments are integers"));
                 }
                 let m = to_bigint(modulo);
                 if m.is_zero() {
@@ -926,7 +914,6 @@ ruby_class! {
     }
     def "upto"(recv, limit, &block) {
         let p = block_or_enum!(recv, __args, block);
-        guard_comparable_limit(recv, limit)?;
         // Fast i64 path; otherwise iterate as BigInt -- the VALUES may exceed
         // i64 even when the SPAN is small (`(2**100).upto(2**100 + 2)`).
         if let (RubyValue::Int(a), RubyValue::Int(b)) = (recv, limit) {
@@ -940,7 +927,7 @@ ruby_class! {
         // handles the mixed comparison (a Float limit is compared, not
         // converted). Spans are assumed small even when the values are huge.
         let mut i = to_bigint(recv);
-        while matches!(int_value(i.clone()).rb_cmp(limit), Some(c) if c <= 0) {
+        while !walk_is_past(&int_value(i.clone()), limit, ">")? {
             p.call(&[int_value(i.clone())])?;
             i += 1;
         }
@@ -948,7 +935,6 @@ ruby_class! {
     }
     def "downto"(recv, limit, &block) {
         let p = block_or_enum!(recv, __args, block);
-        guard_comparable_limit(recv, limit)?;
         if let (RubyValue::Int(a), RubyValue::Int(b)) = (recv, limit) {
             let mut i = *a;
             while i >= *b {
@@ -963,7 +949,7 @@ ruby_class! {
             return Ok(recv.clone());
         }
         let mut i = to_bigint(recv);
-        while matches!(int_value(i.clone()).rb_cmp(limit), Some(c) if c >= 0) {
+        while !walk_is_past(&int_value(i.clone()), limit, "<")? {
             p.call(&[int_value(i.clone())])?;
             i -= 1;
         }
@@ -980,25 +966,25 @@ ruby_class! {
     def "<"(recv, other) {
         match crate::builtins::numeric::int_float_relop(recv, other, |o| o < 0) {
             Some(b) => Ok(RubyValue::Bool(b)),
-            None => inherited_row!(comparable, "<", recv, __args, None),
+            None => crate::builtins::numeric::coerce_relop(recv, other, "<"),
         }
     }
     def "<="(recv, other) {
         match crate::builtins::numeric::int_float_relop(recv, other, |o| o <= 0) {
             Some(b) => Ok(RubyValue::Bool(b)),
-            None => inherited_row!(comparable, "<=", recv, __args, None),
+            None => crate::builtins::numeric::coerce_relop(recv, other, "<="),
         }
     }
     def ">"(recv, other) {
         match crate::builtins::numeric::int_float_relop(recv, other, |o| o > 0) {
             Some(b) => Ok(RubyValue::Bool(b)),
-            None => inherited_row!(comparable, ">", recv, __args, None),
+            None => crate::builtins::numeric::coerce_relop(recv, other, ">"),
         }
     }
     def ">="(recv, other) {
         match crate::builtins::numeric::int_float_relop(recv, other, |o| o >= 0) {
             Some(b) => Ok(RubyValue::Bool(b)),
-            None => inherited_row!(comparable, ">=", recv, __args, None),
+            None => crate::builtins::numeric::coerce_relop(recv, other, ">="),
         }
     }
     def "==="(recv, _other) { inherited_row!(kernel, "===", recv, __args, None) }
@@ -1087,14 +1073,31 @@ pub(crate) fn int_round_family(
     half: HalfMode,
 ) -> Result<RubyValue, Signal> {
     let ndigits = match ndigits {
-        Some(RubyValue::Int(n)) => *n,
-        Some(other) => {
-            return Err(coerce_error(other, "Integer"));
-        }
+        Some(v) => crate::builtins::convert::to_int32(v)?,
         None => 0,
     };
     if ndigits >= 0 {
         return Ok(recv.clone());
+    }
+    // `10 ** -ndigits` outgrows the value long before it fits in memory:
+    // CRuby's `int_round_zero_p`, which reads the receiver's width in bytes.
+    let bytes = match recv {
+        RubyValue::BigInt(b) => b.bits().div_ceil(8) as f64,
+        _ => 8.0,
+    };
+    let toward_zero = match mode {
+        RoundMode::HalfAway | RoundMode::Trunc => true,
+        RoundMode::Floor => matches!(
+            int_ord(recv, &RubyValue::Int(0)),
+            Ordering::Greater | Ordering::Equal
+        ),
+        RoundMode::Ceil => matches!(
+            int_ord(recv, &RubyValue::Int(0)),
+            Ordering::Less | Ordering::Equal
+        ),
+    };
+    if toward_zero && -0.415241 * ndigits as f64 - 0.125 > bytes {
+        return Ok(RubyValue::Int(0));
     }
     let p = num_traits::pow::Pow::pow(BigInt::from(10), (-ndigits) as u32);
     let a = to_bigint(recv);

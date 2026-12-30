@@ -504,27 +504,104 @@ pub(crate) fn cpx_mul(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal>
         return complex_new(comp_mul(&c.real, b)?, comp_mul(&c.imag, b)?);
     }
     let ((ar, ai), (br, bi)) = (as_components(a), as_components(b));
+    let (arz, aiz) = (comp_zero(&ar)?, comp_zero(&ai)?);
+    let (brz, biz) = (comp_zero(&br)?, comp_zero(&bi)?);
     // (ar + ai*i)(br + bi*i) = (ar*br - ai*bi) + (ar*bi + ai*br)i
-    let real = comp_sub(&comp_mul(&ar, &br)?, &comp_mul(&ai, &bi)?)?;
-    let imag = comp_add(&comp_mul(&ar, &bi)?, &comp_mul(&ai, &br)?)?;
+    let real = comp_sub(
+        &safe_mul(&ar, &br, arz, brz)?,
+        &safe_mul(&ai, &bi, aiz, biz)?,
+    )?;
+    let imag = comp_add(
+        &safe_mul(&ar, &bi, arz, biz)?,
+        &safe_mul(&ai, &br, aiz, brz)?,
+    )?;
     complex_new(real, imag)
 }
 
 pub(crate) fn cpx_div(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal> {
+    divide(a, b, comp_quo)
+}
+
+/// CRuby's `f_divide`, behind both `/` and `fdiv`, which differ only in how
+/// one component divides another. A real divisor divides each component; a
+/// Complex one is scaled by its LARGER component first (Smith's method), so
+/// the squares neither overflow nor lose the digits a plain `a * conj(b) /
+/// |b|^2` would.
+fn divide(
+    a: &RubyValue,
+    b: &RubyValue,
+    quo: fn(&RubyValue, &RubyValue) -> Result<RubyValue, Signal>,
+) -> Result<RubyValue, Signal> {
     let (ar, ai) = as_components(a);
-    // Dividing by a REAL scalar divides each component directly (CRuby's
-    // componentwise rule): a Float `0.0` divisor yields Infinity, an Integer
-    // `0` raises ZeroDivisionError. The conjugate formula below would instead
-    // turn a zero divisor into `0/0 == NaN`.
-    if !matches!(b, RubyValue::Complex(_)) {
-        return complex_new(comp_quo(&ar, b)?, comp_quo(&ai, b)?);
+    let RubyValue::Complex(d) = b else {
+        return complex_new(quo(&ar, b)?, quo(&ai, b)?);
+    };
+    let (br, bi) = (&d.real, &d.imag);
+    let one = RubyValue::Int(1);
+    let scaled = |v: &RubyValue, r: &RubyValue| comp_mul(v, &comp_add(&one, &comp_mul(r, r)?)?);
+    let (re, im) = if comp_greater(&comp_abs(br)?, &comp_abs(bi)?)? {
+        let r = quo(bi, br)?;
+        let n = scaled(br, &r)?;
+        (
+            quo(&comp_add(&ar, &comp_mul(&ai, &r)?)?, &n)?,
+            quo(&comp_sub(&ai, &comp_mul(&ar, &r)?)?, &n)?,
+        )
+    } else {
+        let r = quo(br, bi)?;
+        let n = scaled(bi, &r)?;
+        (
+            quo(&comp_add(&comp_mul(&ar, &r)?, &ai)?, &n)?,
+            quo(&comp_sub(&comp_mul(&ai, &r)?, &ar)?, &n)?,
+        )
+    };
+    complex_new(re, im)
+}
+
+/// CRuby's `f_gt_p`.
+fn comp_greater(a: &RubyValue, b: &RubyValue) -> Result<bool, Signal> {
+    match crate::builtins::numeric::num_cmp(a, b) {
+        Some(ord) => Ok(ord == Some(1)),
+        None => Ok(dispatch(a, ">", std::slice::from_ref(b))?.truthy()),
     }
-    let (br, bi) = as_components(b);
-    // (a / b) = (a * conj(b)) / |b|^2, componentwise via quo.
-    let denom = comp_add(&comp_mul(&br, &br)?, &comp_mul(&bi, &bi)?)?;
-    let real_num = comp_add(&comp_mul(&ar, &br)?, &comp_mul(&ai, &bi)?)?;
-    let imag_num = comp_sub(&comp_mul(&ai, &br)?, &comp_mul(&ar, &bi)?)?;
-    complex_new(comp_quo(&real_num, &denom)?, comp_quo(&imag_num, &denom)?)
+}
+
+/// CRuby's `f_fdiv`, canonicalized as `f_divide` does.
+fn comp_fdiv(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal> {
+    Ok(canon(dispatch(a, "fdiv", std::slice::from_ref(b))?))
+}
+
+/// CRuby's `rb_num_pow` over components.
+fn comp_pow(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal> {
+    comp_op(a, b, crate::builtins::numeric::num_pow, "**")
+}
+
+/// CRuby's `safe_mul`: an infinite factor against an exact zero would be NaN,
+/// so a float beside a zero counts only by its sign.
+fn safe_mul(a: &RubyValue, b: &RubyValue, az: bool, bz: bool) -> Result<RubyValue, Signal> {
+    let sign_only = |v: &RubyValue| match v {
+        RubyValue::Float(f) if !f.is_nan() => RubyValue::Float(1f64.copysign(*f)),
+        other => other.clone(),
+    };
+    match (az, bz) {
+        (false, true) => comp_mul(&sign_only(a), b),
+        (true, false) => comp_mul(a, &sign_only(b)),
+        _ => comp_mul(a, b),
+    }
+}
+
+/// One of `Complex`'s binary rows. CRuby computes for a Complex or for a
+/// `Numeric` that answers `real?` with true; every other operand is asked to
+/// `coerce`.
+fn complex_op(
+    recv: &RubyValue,
+    other: &RubyValue,
+    compute: fn(&RubyValue, &RubyValue) -> Result<RubyValue, Signal>,
+    op: &str,
+) -> Result<RubyValue, Signal> {
+    if matches!(other, RubyValue::Complex(_)) || is_real_numeric(other)? == Some(true) {
+        return compute(recv, other);
+    }
+    crate::builtins::numeric::num_coerce_bin(recv, other, None, op)
 }
 
 /// True for an exactly-zero numeric component (a `0` Integer or a `0/1`
@@ -552,55 +629,127 @@ fn normalize_pow_exponent(b: &RubyValue) -> RubyValue {
     }
 }
 
-/// `complex ** integer` stays exact via square-and-multiply over the exact
-/// component ops; every other exponent shape takes the polar-form path
-/// `z ** w == exp(w * log z)` in `f64` (CRuby's `rb_complex_pow`).
+/// CRuby's `rb_complex_pow`. An Integer exponent stays exact; every other one
+/// takes the polar form. A REAL base with a Complex exponent is lifted first,
+/// which is what its `coerce` does.
 pub(crate) fn cpx_pow(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal> {
-    let b_owned = normalize_pow_exponent(b);
-    let b = &b_owned;
-    match b {
-        RubyValue::Int(_) | RubyValue::BigInt(_) => {
-            let e = crate::builtins::integer::to_bigint(b);
-            let negative = e < BigInt::from(0);
-            let mut e = e.magnitude().clone();
-            let mut base = a.clone();
-            let mut acc = complex_new(RubyValue::Int(1), RubyValue::Int(0))?;
-            let one: num_bigint::BigUint = One::one();
-            while e > num_bigint::BigUint::ZERO {
-                if (&e & &one) == one {
-                    acc = cpx_mul(&acc, &base)?;
-                }
-                base = cpx_mul(&base, &base)?;
-                e >>= 1;
-            }
-            if negative {
-                cpx_div(&complex_new(RubyValue::Int(1), RubyValue::Int(0))?, &acc)
-            } else {
-                Ok(acc)
-            }
-        }
-        // z^w = exp(w * log z), with log z = ln|z| + i*arg(z).
-        _ => {
-            let (ar, ai) = as_components(a);
-            let (br, bi) = as_components(b);
-            let (ar, ai, br, bi) = (
-                comp_to_f64(&ar)?,
-                comp_to_f64(&ai)?,
-                comp_to_f64(&br)?,
-                comp_to_f64(&bi)?,
-            );
-            let ln_r = ar.hypot(ai).ln();
-            let theta = ai.atan2(ar);
-            // w * log z
-            let re = br * ln_r - bi * theta;
-            let im = br * theta + bi * ln_r;
-            let scale = re.exp();
-            complex_new(
-                RubyValue::Float(scale * im.cos()),
-                RubyValue::Float(scale * im.sin()),
-            )
-        }
+    let (xr, xi) = as_components(a);
+    if is_exact_zero(b) {
+        return complex_new(RubyValue::Int(1), RubyValue::Int(0));
     }
+    let exponent = normalize_pow_exponent(b);
+    if let RubyValue::Int(1) = exponent {
+        return complex_new(xr, xi);
+    }
+    if matches!(exponent, RubyValue::Int(_) | RubyValue::BigInt(_))
+        && let Some(r) = pow_on_an_axis(&xr, &xi, &exponent)?
+    {
+        return Ok(r);
+    }
+    let base = RComplexData { real: xr, imag: xi };
+    match &exponent {
+        RubyValue::Int(0) => complex_new(RubyValue::Int(1), RubyValue::Int(0)),
+        RubyValue::Int(n) => pow_by_squaring(base, *n),
+        // z ** w == exp(w * log z), log z being ln|z| + i*arg(z).
+        RubyValue::Complex(w) => {
+            let ln = RubyValue::Float(comp_to_f64(&complex_abs_value(&base)?)?.ln());
+            let theta = RubyValue::Float(complex_arg(&base)?);
+            let grown = comp_sub(&comp_mul(&w.real, &ln)?, &comp_mul(&w.imag, &theta)?)?;
+            let turned = comp_add(&comp_mul(&theta, &w.real)?, &comp_mul(&w.imag, &ln)?)?;
+            complex_new_polar(RubyValue::Float(comp_to_f64(&grown)?.exp()), turned)
+        }
+        real => complex_new_polar(
+            comp_pow(&complex_abs_value(&base)?, real)?,
+            comp_mul(&RubyValue::Float(complex_arg(&base)?), real)?,
+        ),
+    }
+}
+
+/// CRuby's `complex_pow_for_special_angle`: a base on an axis or a diagonal
+/// turns by a whole number of eighths, so its power is one real power and a
+/// direction, with nothing lost to the cross products.
+fn pow_on_an_axis(
+    re: &RubyValue,
+    im: &RubyValue,
+    n: &RubyValue,
+) -> Result<Option<RubyValue>, Signal> {
+    let (mut x, mut eighths) = if comp_zero(im)? {
+        (re.clone(), 0)
+    } else if comp_zero(re)? {
+        (im.clone(), 2)
+    } else if comp_equal(re, im)? {
+        (re.clone(), 1)
+    } else if comp_equal(re, &comp_negate(im)?)? {
+        (im.clone(), 3)
+    } else {
+        return Ok(None);
+    };
+    if comp_negative(&x)? {
+        x = comp_negate(&x)?;
+        eighths += 4;
+    }
+    let count = crate::builtins::integer::to_bigint(n);
+    let size = if eighths % 2 == 0 {
+        comp_pow(&x, n)?
+    } else {
+        // |x + xi| squared is 2x**2: half the exponent over that, and one
+        // more x when the exponent is odd.
+        let square = comp_mul(&comp_mul(&RubyValue::Int(2), &x)?, &x)?;
+        let half = crate::builtins::integer::int_div(n, &RubyValue::Int(2));
+        let even = comp_pow(&square, &half)?;
+        if num_integer::Integer::is_odd(&count) {
+            comp_mul(&even, &x)?
+        } else {
+            even
+        }
+    };
+    let turn = num_integer::Integer::mod_floor(&(count * eighths), &BigInt::from(8));
+    let (re, im) = match num_traits::ToPrimitive::to_u32(&turn).unwrap_or(0) {
+        0 => (1, 0),
+        1 => (1, 1),
+        2 => (0, 1),
+        3 => (-1, 1),
+        4 => (-1, 0),
+        5 => (-1, -1),
+        6 => (0, -1),
+        _ => (1, -1),
+    };
+    let part = |sign: i32| match sign {
+        1 => Ok(size.clone()),
+        -1 => comp_negate(&size),
+        _ => match &size {
+            RubyValue::Float(_) => Ok(RubyValue::Float(0.0)),
+            RubyValue::Rational(_) => {
+                crate::builtins::rational::rational_new(BigInt::from(0), BigInt::from(1))
+            }
+            _ => Ok(RubyValue::Int(0)),
+        },
+    };
+    Ok(Some(complex_new(part(re)?, part(im)?)?))
+}
+
+/// `z ** n` for a z off every axis; a negative n inverts z first.
+fn pow_by_squaring(base: RComplexData, n: i64) -> Result<RubyValue, Signal> {
+    let base = RubyValue::Complex(Arc::new(base));
+    let mut x = if n < 0 {
+        cpx_div(&RubyValue::Int(1), &base)?
+    } else {
+        base
+    };
+    let mut z = x.clone();
+    let mut n = n.unsigned_abs() - 1;
+    while n > 0 {
+        while n.is_multiple_of(2) {
+            let (re, im) = as_components(&x);
+            let real = comp_sub(&comp_mul(&re, &re)?, &comp_mul(&im, &im)?)?;
+            let imag = comp_mul(&comp_mul(&RubyValue::Int(2), &re)?, &im)?;
+            x = complex_new(real, imag)?;
+            n /= 2;
+        }
+        z = cpx_mul(&z, &x)?;
+        n -= 1;
+    }
+    Ok(z)
 }
 
 /// Structural equality: componentwise `==` (a plain numeric compares as
@@ -752,8 +901,6 @@ mod tests {
     }
 }
 
-use crate::builtins::numeric::num_op_row;
-
 fn recv_complex(recv: &RubyValue) -> &RComplexData {
     match recv {
         RubyValue::Complex(c) => c,
@@ -859,24 +1006,36 @@ ruby_class! {
     // + i sin arg)`, computed by the shared `complex_new_polar` the string
     // parser already uses for the `r@theta` form.
     def self."polar" cfunc (_recv, arg1, arg2?) {
-        let mag = (*arg1).clone();
-        let angle = arg2.cloned().unwrap_or(RubyValue::Int(0));
+        let mag = real_check(arg1)?;
+        let angle = match arg2 {
+            Some(v) => real_check(v)?,
+            None => RubyValue::Int(0),
+        };
         complex_new_polar(mag, angle)
     }
 
-    def "+" (recv, other) { num_op_row!(other, recv, num_add, "+") }
-    def "-" (recv, other) { num_op_row!(other, recv, num_sub, "-") }
-    def "*" (recv, other) { num_op_row!(other, recv, num_mul, "*") }
-    def "/" (recv, other) { num_op_row!(other, recv, num_div, "/") }
-    def "**" (recv, other) { num_op_row!(other, recv, num_pow, "**") }
+    def "+" (recv, other) { complex_op(recv, other, cpx_add, "+") }
+    def "-" (recv, other) { complex_op(recv, other, cpx_sub, "-") }
+    def "*" (recv, other) { complex_op(recv, other, cpx_mul, "*") }
+    def "/" | "quo" (recv, other) { complex_op(recv, other, cpx_div, "/") }
+    def "**" (recv, other) { complex_op(recv, other, cpx_pow, "**") }
     // CRuby's `rb_complex_uminus` negates each COMPONENT (`f_negate`), which
     // is not `0 - self`: the zero would have to coerce.
     def "-@" (recv) {
         let c = recv_complex(recv);
         complex_new(comp_negate(&c.real)?, comp_negate(&c.imag)?)
     }
+    // `nucomp_eqeq_p`: a real operand is compared with the real part, and
+    // anything that is not a number answers for itself.
     def "==" (recv, other) {
-        Ok(RubyValue::Bool(recv.rb_eq(other)))
+        let c = recv_complex(recv);
+        Ok(RubyValue::Bool(if let RubyValue::Complex(o) = other {
+            comp_equal(&c.real, &o.real)? && comp_equal(&c.imag, &o.imag)?
+        } else if is_real_numeric(other)? == Some(true) {
+            comp_equal(&c.real, other)? && comp_zero(&c.imag)?
+        } else {
+            return crate::builtins::numeric::reverse_eq(recv, other);
+        }))
     }
     def "real" (recv) {
         Ok(recv_complex(recv).real.clone())
@@ -942,10 +1101,10 @@ ruby_class! {
     }
     def "infinite?" (recv) {
         let c = recv_complex(recv);
-        Ok(if component_finite(&c.real) && component_finite(&c.imag) {
-            RubyValue::Nil
-        } else {
+        Ok(if comp_infinite(&c.real)? || comp_infinite(&c.imag)? {
             RubyValue::Int(1)
+        } else {
+            RubyValue::Nil
         })
     }
     // `coerce(other)`: lift a real numeric to `Complex(other, 0)`, pass a
@@ -953,7 +1112,7 @@ ruby_class! {
     def "coerce" (recv, arg) {
         let other = match arg {
             RubyValue::Complex(_) => (*arg).clone(),
-            v if is_component(v) => complex_new(v.clone(), RubyValue::Int(0))?,
+            v if is_real_numeric(v)? == Some(true) => complex_new(v.clone(), RubyValue::Int(0))?,
             other => {
                 return Err(type_error!("{} can't be coerced into Complex",
                         crate::builtins::class_name_of(other)))
@@ -974,7 +1133,11 @@ ruby_class! {
         real_projection(recv, "to_r")
     }
     def "rationalize"(recv, _arg?) {
-        real_projection(recv, "to_r")
+        let c = recv_complex(recv);
+        if !exactly_zero(&c.imag)? {
+            return Err(not_convertible(recv, "Rational"));
+        }
+        dispatch(&c.real, "rationalize", __args)
     }
     // `denominator` = lcm of the two components' denominators; `numerator`
     // scales both components up to that shared denominator (CRuby complex.c).
@@ -993,54 +1156,51 @@ ruby_class! {
     // a plain real Numeric), compare the real parts; otherwise nil.
     def "<=>" (recv, other) {
         let c = recv_complex(recv);
-        if !is_exact_zero(&c.imag) {
+        if is_real_numeric(other)?.is_none() {
+            return crate::builtins::numeric::coerce_cmp(recv, other);
+        }
+        if !exactly_zero(&c.imag)? {
             return Ok(RubyValue::Nil);
         }
-        let other_real = match other {
-            RubyValue::Complex(o) if is_exact_zero(&o.imag) => o.real.clone(),
-            RubyValue::Complex(_) => return Ok(RubyValue::Nil),
-            v if is_component(v) => v.clone(),
-            _ => return Ok(RubyValue::Nil),
-        };
-        Ok(match c.real.rb_cmp(&other_real) {
-            Some(n) => RubyValue::Int(n),
-            None => RubyValue::Nil,
-        })
-    }
-    // `Complex#fdiv(other)` -- complex division carried out in floating point,
-    // so `(2+3i).fdiv(2)` is `(1.0+1.5i)` (each component divided) and a
-    // Complex divisor gets the full `(ar*br+ai*bi + (ai*br-ar*bi)i)/|b|^2`.
-    def "fdiv" (recv, arg) {
-        if !matches!(arg, RubyValue::Complex(_)) && !is_component(arg) {
-            // Routed through the GENERIC numeric machinery in CRuby, so the
-            // operand reads in inspect form (`nil`), unlike `coerce`'s own
-            // class-named raise above -- oracle-verified both ways.
-            return Err(type_error!(
-                "{} can't be coerced into Complex",
-                crate::builtins::coerce_operand_name(arg)
-            ));
+        if let RubyValue::Complex(o) = other {
+            return if exactly_zero(&o.imag)? {
+                dispatch(&c.real, "<=>", std::slice::from_ref(&o.real))
+            } else {
+                Ok(RubyValue::Nil)
+            };
         }
-        let c = recv_complex(recv);
-        let (ar, ai) = (comp_to_f64(&c.real)?, comp_to_f64(&c.imag)?);
-        let (br, bi) = as_components(arg);
-        let (br, bi) = (comp_to_f64(&br)?, comp_to_f64(&bi)?);
-        let denom = br * br + bi * bi;
-        complex_new(
-            RubyValue::Float((ar * br + ai * bi) / denom),
-            RubyValue::Float((ai * br - ar * bi) / denom),
-        )
+        if is_real_numeric(other)? == Some(true) {
+            return dispatch(&c.real, "<=>", std::slice::from_ref(other));
+        }
+        crate::builtins::numeric::coerce_cmp(&c.real, other)
+    }
+    // `Complex#fdiv(other)` -- the same division as `/`, each component by
+    // its own `fdiv`, so `(2+3i).fdiv(2)` is `(1.0+1.5i)`.
+    def "fdiv" (recv, arg) {
+        complex_op(recv, arg, |a, b| divide(a, b, comp_fdiv), "fdiv")
     }
 
     // ---- rows ruby OWNS on this class while the body lives on an ancestor.
     // Each calls the very row it would otherwise have inherited, so `.owner`
     // and `instance_methods(false)` agree and there is still only one body.
-    def "eql?"(recv, _other) { inherited_row!(kernel, "eql?", recv, __args, None) }
+    // Equal by `==` AND part by part of the same class: `1+2i` is not
+    // `eql?` to `1.0+2i`.
+    def "eql?"(recv, other) {
+        let (c, RubyValue::Complex(o)) = (recv_complex(recv), other) else {
+            return Ok(RubyValue::Bool(false));
+        };
+        Ok(RubyValue::Bool(
+            c.real.class_id() == o.real.class_id()
+                && c.imag.class_id() == o.imag.class_id()
+                && comp_equal(&c.real, &o.real)?
+                && comp_equal(&c.imag, &o.imag)?,
+        ))
+    }
     def "hash"(recv) { inherited_row!(kernel, "hash", recv, __args, None) }
     def "inspect"(recv) { Ok(RubyValue::Str(crate::string_new(recv.structural_inspect()?))) }
     // NOT an alias of `#inspect`: `Complex`, `Rational` and `Regexp` all
     // spell the two differently, so each goes to its own Kernel row.
     def "to_s"(recv) { Ok(RubyValue::Str(crate::string_new(recv.structural_to_s()?))) }
-    def "quo"(recv, _other) { inherited_row!(numeric, "quo", recv, __args, None) }
 }
 
 /// A component's `denominator` as a BigInt (`Integer` -> 1, `Rational` -> den).
@@ -1067,30 +1227,57 @@ fn component_finite(v: &RubyValue) -> bool {
     !matches!(v, RubyValue::Float(f) if !f.is_finite())
 }
 
-/// True for an EXACT zero (`Integer`/`Rational` zero) -- a Float `0.0` is
-/// deliberately excluded (`Complex(6, 0.0).to_i` raises, per CRuby).
-fn imag_is_exact_zero(v: &RubyValue) -> bool {
-    use num_traits::Zero;
+/// CRuby's `f_infinite_p`.
+fn comp_infinite(v: &RubyValue) -> Result<bool, Signal> {
     match v {
-        RubyValue::Int(0) => true,
-        RubyValue::BigInt(b) => b.is_zero(),
-        RubyValue::Rational(r) => r.num.is_zero(),
-        _ => false,
+        RubyValue::Float(f) => Ok(f.is_infinite()),
+        v if is_native_component(v) => Ok(false),
+        other => Ok(dispatch(other, "infinite?", &[])?.truthy()),
+    }
+}
+
+/// CRuby's `f_eqeq_p` over components: a user `Numeric` answers for itself.
+fn comp_equal(a: &RubyValue, b: &RubyValue) -> Result<bool, Signal> {
+    match crate::builtins::numeric::num_eq(a, b) {
+        Some(eq) => Ok(eq),
+        None => Ok(dispatch(a, "==", std::slice::from_ref(b))?.truthy()),
+    }
+}
+
+/// CRuby's `k_exact_zero_p`: zero, and not a Float (`Complex(6, 0.0).to_i`
+/// raises). A user `Numeric` is exact and is asked.
+fn exactly_zero(v: &RubyValue) -> Result<bool, Signal> {
+    Ok(!matches!(v, RubyValue::Float(_)) && comp_zero(v)?)
+}
+
+fn not_convertible(recv: &RubyValue, target: &str) -> Signal {
+    match recv.structural_to_s() {
+        Ok(text) => range_error!("can't convert {text} into {target}"),
+        Err(raised) => raised,
     }
 }
 
 /// `to_f`/`to_i`/`to_r` on a real-valued Complex: forward the real component
 /// to its own conversion, else raise CRuby's "can't convert to X" RangeError.
+/// `to_r` alone lets a Float `0.0` pass for zero, or a part whose own `to_r`
+/// is.
 fn real_projection(recv: &RubyValue, conv: &str) -> Result<RubyValue, Signal> {
     let c = recv_complex(recv);
-    if !imag_is_exact_zero(&c.imag) {
-        return Err(range_error!(
-            "can't convert {} into {}",
-            recv.to_display_string(),
-            conv_target(conv)
-        ));
+    let real = match &c.imag {
+        RubyValue::Float(f) if conv == "to_r" => *f == 0.0,
+        imag if exactly_zero(imag)? => true,
+        imag if conv == "to_r" => {
+            match crate::builtins::convert::check_convert(imag, "Rational", "to_r")? {
+                Some(r) => exactly_zero(&r)?,
+                None => false,
+            }
+        }
+        _ => false,
+    };
+    if !real {
+        return Err(not_convertible(recv, conv_target(conv)));
     }
-    crate::dispatch::send_value(&c.real, crate::Symbol::intern(conv), &[], None)
+    dispatch(&c.real, conv, &[])
 }
 
 /// The Ruby class named in the RangeError for each real-projection verb.

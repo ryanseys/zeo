@@ -3,20 +3,14 @@
 
 use crate::RubyValue;
 use crate::builtins::enumerable::{self, own_row};
-use crate::builtins::{
-    arg_error, block_or_enum, convert, frozen_error, inherited_row, recv_hash, type_error,
-};
+use crate::builtins::{arg_error, block_or_enum, convert, inherited_row, recv_hash, type_error};
 use zeo_macros::ruby_class;
 
 /// CRuby's `rb_hash_modify` guard: a frozen Hash raises before any in-place
 /// mutation. Shared by every mutator so a frozen receiver can't slip through.
-fn guard_hash_frozen(recv: &RubyValue) -> Result<(), crate::Signal> {
+pub(crate) fn guard_hash_frozen(recv: &RubyValue) -> Result<(), crate::Signal> {
     if recv_hash!(recv).is_frozen() {
-        return Err(crate::dispatch::raise_error_details(
-            "FrozenError",
-            format!("can't modify frozen Hash: {}", recv.inspect_string()),
-            &[("receiver", recv.clone())],
-        ));
+        return Err(crate::builtins::frozen_refusal(recv));
     }
     Ok(())
 }
@@ -175,7 +169,7 @@ ruby_class! {
     def "compare_by_identity" (recv) {
         let h = rhash;
         if h.is_frozen() {
-            return Err(frozen_error!("can't modify frozen Hash: {}", recv.inspect_string()));
+            return Err(crate::builtins::frozen_refusal(recv));
         }
         crate::hash_enable_compare_by_identity(h);
         Ok(recv.clone())
@@ -188,22 +182,14 @@ ruby_class! {
         // CRuby's `rb_hash_aset` checks modifiability first, so `h[k] = v` (and
         // the `h[k] += v` opassign desugaring) on a frozen Hash raises.
         if h.is_frozen() {
-            return Err(crate::dispatch::raise_error_details(
-                "FrozenError",
-                format!("can't modify frozen Hash: {}", recv.inspect_string()),
-                &[("receiver", recv.clone())],
-            ));
+            return Err(crate::builtins::frozen_refusal(recv));
         }
         crate::collections::hash_set_checked(h, (*arg1).clone(), (*arg2).clone())
     }
     def "delete" (recv, arg, &block) {
         let h = rhash;
         if h.is_frozen() {
-            return Err(crate::dispatch::raise_error_details(
-                "FrozenError",
-                format!("can't modify frozen Hash: {}", recv.inspect_string()),
-                &[("receiver", recv.clone())],
-            ));
+            return Err(crate::builtins::frozen_refusal(recv));
         }
         // A block supplies the return value when the key is ABSENT
         // (`h.delete(:z) { |k| ... }`), instead of the default nil.
@@ -808,10 +794,7 @@ fn hash_filter_bang(
     // `rb_hash_modify_check` at the top of every in-place filter, whether or
     // not an entry would actually be removed.
     if h.is_frozen() {
-        return Err(frozen_error!(
-            "can't modify frozen Hash: {}",
-            recv.inspect_string()
-        ));
+        return Err(crate::builtins::frozen_refusal(recv));
     }
     let pairs: Vec<(RubyValue, RubyValue)> = h
         .lock()

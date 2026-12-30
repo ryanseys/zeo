@@ -22,30 +22,17 @@
 //! nil, N==1 -> the value, N>1 -> an Array (so `Hash#each`'s two-value
 //! yields make the element `[k, v]`). Methods that consume the element as
 //! a value (to_a/include?/find/first/reduce/min/max/sum, and
-//! select/reject's RESULT arrays) use the packed form; invocations of the
-//! USER's block forward the RAW yielded values (CRuby's
-//! `rb_yield_values2` rule for map/count -- and our approximation of
-//! `enum_yield`'s force-blockarg splatting for select/find/any?-family:
-//! passing raw values is equivalent for the idiomatic multi-param block
-//! `{|k, v| ...}`; a SINGLE-param block over a Hash sees only `k` where
-//! real Ruby would hand it the packed `[k, v]` -- the same documented
-//! no-auto-splat approximation this runtime's block binding already makes
-//! everywhere else).
+//! select/reject's RESULT arrays) use the packed form. The USER's block gets
+//! whichever `enum.c` hands it: the raw values from `rb_yield_values2`
+//! (map/count/find_index/any?...), the packed element from `enum_yield`
+//! (select/find/partition/group_by/sort_by...). A block with several
+//! parameters cannot tell; one with a single parameter can.
 //!
 //! **Blockless forms return real Enumerators** (via the
 //! `block_or_enum!` early return): each captures `(recv, method, args)`
 //! and re-invokes the method when iterated -- see
 //! `builtins::enumerator`'s module docs for the fiber-backed external
 //! iteration behind `#next`/`#peek`.
-//!
-//! Documented divergences beyond the block-splat note above: `find`'s
-//! optional `if_none` callable and `any?`/`all?`/`none?`/`one?`'s
-//! pattern-arg (`===`) forms are rejected loudly (`min(n)`/`max(n)` ARE
-//! handled -- see `min_max`'s collect-then-sort);
-//! blockless `min`/`max` compare via a native Int/Float/String `<=>` only
-//! (no user-defined `<=>` dispatch); `sum`'s float path IS
-//! Kahan-Babuska-compensated like CRuby's, but the Rational leg of its
-//! numeric tower doesn't exist here.
 
 use crate::builtins::block_or_enum;
 use crate::builtins::{arg_error, arity_err, check_arity, type_error};
@@ -96,17 +83,29 @@ pub(crate) struct Src<'a> {
     /// and a row answering `recv`, both need it whichever way iteration goes.
     pub(crate) recv: &'a RubyValue,
     own: Option<&'a Own>,
+    /// What `each` is sent with: the methods that take arguments of their own
+    /// choosing (`to_a(*args)`, `each_with_index(*args)`) forward them there.
+    args: &'a [RubyValue],
 }
 
 impl<'a> Src<'a> {
     pub(crate) fn sending(recv: &'a RubyValue) -> Src<'a> {
-        Src { recv, own: None }
+        Src::forwarding(recv, &[])
+    }
+
+    pub(crate) fn forwarding(recv: &'a RubyValue, args: &'a [RubyValue]) -> Src<'a> {
+        Src {
+            recv,
+            own: None,
+            args,
+        }
     }
 
     pub(crate) fn own(recv: &'a RubyValue, own: &'a Own) -> Src<'a> {
         Src {
             recv,
             own: Some(own),
+            args: &[],
         }
     }
 }
@@ -283,7 +282,7 @@ fn for_each(
     match send_value(
         src.recv,
         crate::symbol::wk::each(),
-        &[],
+        src.args,
         Some(RubyValue::Proc(proc_)),
     ) {
         Ok(_) => Ok(()),
@@ -325,26 +324,86 @@ pub fn each_values(recv: &RubyValue, bind: ForBind) -> Result<Vec<RubyValue>, Si
     Ok(items)
 }
 
-/// Invokes a user block from inside a `for_each` driver, routing a user
-/// `break <v>` into `stash` and converting it to the internal early-stop
-/// signal so `for_each` ends the iteration. The Enumerable method then
-/// returns the stashed value (`user_break`) -- CRuby's TAG_BREAK: a `break`
-/// in the block makes the whole iterator call evaluate to that value, rather
-/// than the partial accumulator. Ordinary results and other signals (a raise,
-/// a `Signal::Return`) pass through untouched. Without this, `for_each`'s
-/// blanket `Break` swallow (which exists for internal early-stop like `find`)
-/// would discard the user's break value.
-fn yield_block(
-    blk: &RProc,
-    args: &[RubyValue],
-    stash: &Mutex<Option<RubyValue>>,
-) -> Result<RubyValue, Signal> {
-    match blk.call(args) {
-        Err(Signal::Break(v)) => {
-            *stash.lock() = Some(v);
-            Err(Signal::Break(RubyValue::Nil))
+/// A user block called from inside a `for_each` driver.
+///
+/// A `break <v>` in it ends the whole Enumerable call with `v` (CRuby's
+/// TAG_BREAK), but `for_each` reads any `Break` as its own early stop. So the
+/// value is stashed here, the driver is stopped with a bare one, and the
+/// method answers through [`UserBlock::finish`]. A raise passes untouched.
+#[derive(Clone)]
+struct UserBlock {
+    proc_: RProc,
+    broke: Arc<Mutex<Option<RubyValue>>>,
+}
+
+impl UserBlock {
+    fn new(proc_: RProc) -> UserBlock {
+        UserBlock {
+            proc_,
+            broke: Arc::default(),
         }
-        other => other,
+    }
+
+    /// The block of a method where it is optional.
+    fn given(block: Option<RubyValue>) -> Option<UserBlock> {
+        match block {
+            Some(RubyValue::Proc(p)) => Some(UserBlock::new(p)),
+            _ => None,
+        }
+    }
+
+    /// `rb_yield_values2`: the block sees the values exactly as yielded, so a
+    /// lone parameter takes the first of several.
+    fn call(&self, args: &[RubyValue]) -> Result<RubyValue, Signal> {
+        match self.proc_.call(args) {
+            Err(Signal::Break(v)) => {
+                *self.broke.lock() = Some(v);
+                Err(Signal::Break(RubyValue::Nil))
+            }
+            other => other,
+        }
+    }
+
+    /// `enum_yield`: the block sees the ELEMENT, so a lone parameter takes
+    /// several yielded values as one Array. Several parameters split it again,
+    /// and a lambda -- which splits nothing -- is handed them apart.
+    fn call_packed(&self, yielded: &[RubyValue]) -> Result<RubyValue, Signal> {
+        if yielded.len() < 2 || (self.proc_.is_lambda() && !matches!(self.proc_.arity(), 1 | -1)) {
+            return self.call(yielded);
+        }
+        self.call(&[pack(yielded)])
+    }
+
+    /// The method's answer, unless the user's block broke.
+    fn finish(&self, answer: impl FnOnce() -> RubyValue) -> Result<RubyValue, Signal> {
+        self.settle().map(|()| answer())
+    }
+
+    /// Send a `break` on outward, value and all. It belongs to the call the
+    /// block was WRITTEN at, which is not always this one: a method that hands
+    /// its own block down (`def each(&b) = @a.each_entry(&b)`) ends as well.
+    fn settle(&self) -> Result<(), Signal> {
+        let broke = self.broke.lock().take();
+        match broke {
+            Some(v) => Err(Signal::Break(v)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// CRuby's `WARN_UNUSED_BLOCK`: a value argument outranks a block.
+fn warn_unused_block(args: &[RubyValue], block: &Option<RubyValue>) {
+    if !args.is_empty() && block.is_some() {
+        crate::builtins::warning::rb_warn("given block not used");
+    }
+}
+
+/// What `find`'s and `rfind`'s `ifnone` argument answers when nothing matched:
+/// anything that responds to `call`.
+pub(crate) fn call_ifnone(ifnone: Option<&RubyValue>) -> Result<RubyValue, Signal> {
+    match ifnone {
+        None | Some(RubyValue::Nil) => Ok(RubyValue::Nil),
+        Some(callable) => send_value(callable, Symbol::intern("call"), &[], None),
     }
 }
 
@@ -352,20 +411,16 @@ fn yield_block(
 /// the two CRuby accepts (`inject("+")` works). Anything else is CRuby's
 /// own TypeError, which names both spellings.
 fn operator_name(v: &RubyValue) -> Result<Symbol, Signal> {
-    match v {
-        RubyValue::Symbol(op) => Ok(*op),
-        RubyValue::Str(s) => Ok(Symbol::intern(&s.lock().to_utf8_lossy())),
-        other => Err(type_error!(
+    if let RubyValue::Symbol(op) = v {
+        return Ok(*op);
+    }
+    match crate::builtins::convert::check_to_str(v)? {
+        Some(RubyValue::Str(s)) => Ok(Symbol::intern(&s.lock().to_utf8_lossy())),
+        _ => Err(type_error!(
             "{} is not a symbol nor a string",
-            other.inspect_string()
+            v.inspect_string()
         )),
     }
-}
-
-/// The value a user `break` stashed (see [`yield_block`]), if any -- the
-/// early-return an Enumerable method makes before yielding its normal result.
-fn user_break(stash: &Mutex<Option<RubyValue>>) -> Option<RubyValue> {
-    stash.lock().take()
 }
 
 /// The zero-argument rule these methods share. CRuby's own answer for an
@@ -373,10 +428,8 @@ fn user_break(stash: &Mutex<Option<RubyValue>>) -> Option<RubyValue> {
 /// body is the wrong instrument for one, since a panic cannot unwind out
 /// of `extern "C"` and so ends the process.
 ///
-/// Two of the callers are looser in CRuby than this: `reverse_each`
-/// FORWARDS its arguments to `each` (so `reverse_each(1)` answers an
-/// Enumerator), and `to_set(K)` reads the argument as the Set class under
-/// a deprecation warning. Both are recorded rather than copied.
+/// `to_set(K)` is looser in CRuby, which reads the argument as the Set class
+/// under a deprecation warning. That is recorded rather than copied.
 fn reject_args(args: &[RubyValue]) -> Result<(), Signal> {
     check_arity(args.len(), 0, Some(0))
 }
@@ -393,14 +446,13 @@ pub(crate) fn select(
     method: &'static str,
 ) -> Result<RubyValue, Signal> {
     reject_args(args)?;
-    let blk = block_or_enum!(src.recv, method, args, block);
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-    let brk2 = brk.clone();
+    let blk = UserBlock::new(block_or_enum!(src.recv, method, args, block));
+    let test = blk.clone();
     let items = fold_each(
         src,
         Vec::new(),
         move |yielded| {
-            let hit = yield_block(&blk, yielded, &brk2)?.truthy() == keep;
+            let hit = test.call_packed(yielded)?.truthy() == keep;
             Ok(hit.then(|| pack(yielded)))
         },
         |out: &mut Vec<RubyValue>, kept| {
@@ -410,10 +462,7 @@ pub(crate) fn select(
             Ok(())
         },
     )?;
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
-    }
-    Ok(RubyValue::Array(array_new(items)))
+    blk.finish(|| RubyValue::Array(array_new(items)))
 }
 
 pub(crate) enum Quantifier {
@@ -435,87 +484,44 @@ pub(crate) fn any_all(
     block: Option<RubyValue>,
     q: Quantifier,
 ) -> Result<RubyValue, Signal> {
+    check_arity(args.len(), 0, Some(1))?;
+    warn_unused_block(args, &block);
     // `any?(pattern)`/... tests `pattern === element` (case equality). A
     // pattern argument takes precedence over a block, matching CRuby.
     let pattern = args.first().cloned();
-    let blk = match block {
-        Some(RubyValue::Proc(p)) => Some(p),
-        _ => None,
-    };
+    let blk = UserBlock::given(block);
+    let test_blk = blk.clone();
     let test = move |yielded: &[RubyValue]| -> Result<bool, Signal> {
         if let Some(pat) = &pattern {
-            let elem = pack(yielded);
-            return Ok(crate::dispatch::send_value(
-                pat,
-                crate::symbol::wk::case_eq(),
-                std::slice::from_ref(&elem),
-                None,
-            )?
-            .truthy());
+            return case_eq(pat, &pack(yielded));
         }
-        match &blk {
+        match &test_blk {
             Some(b) => Ok(b.call(yielded)?.truthy()),
             None => Ok(pack(yielded).truthy()),
         }
     };
-    match q {
-        Quantifier::Any => {
-            let hit = Arc::new(Mutex::new(false));
-            let hit2 = hit.clone();
-            for_each(src, move |yielded| {
-                if test(yielded)? {
-                    *hit2.lock() = true;
-                    return Err(Signal::Break(RubyValue::Nil));
-                }
-                Ok(RubyValue::Nil)
-            })?;
-            let result = *hit.lock();
-            Ok(RubyValue::Bool(result))
+    // How many elements passed, stopping as soon as the answer is known.
+    let (counts_hits, enough) = match q {
+        Quantifier::Any | Quantifier::None => (true, 1),
+        Quantifier::All => (false, 1),
+        Quantifier::One => (true, 2),
+    };
+    let hits = fold_each(src, 0u8, test, move |n: &mut u8, passed| {
+        if passed == counts_hits {
+            *n += 1;
+            if *n >= enough {
+                return Err(Signal::Break(RubyValue::Nil));
+            }
         }
-        Quantifier::All => {
-            let ok = Arc::new(Mutex::new(true));
-            let ok2 = ok.clone();
-            for_each(src, move |yielded| {
-                if !test(yielded)? {
-                    *ok2.lock() = false;
-                    return Err(Signal::Break(RubyValue::Nil));
-                }
-                Ok(RubyValue::Nil)
-            })?;
-            let result = *ok.lock();
-            Ok(RubyValue::Bool(result))
-        }
-        Quantifier::None => {
-            let ok = Arc::new(Mutex::new(true));
-            let ok2 = ok.clone();
-            for_each(src, move |yielded| {
-                if test(yielded)? {
-                    *ok2.lock() = false;
-                    return Err(Signal::Break(RubyValue::Nil));
-                }
-                Ok(RubyValue::Nil)
-            })?;
-            let result = *ok.lock();
-            Ok(RubyValue::Bool(result))
-        }
-        Quantifier::One => {
-            // Qundef -> first truthy -> true; second truthy -> false +
-            // break; never-truthy -> false (enum.c:1933-1943).
-            let state = Arc::new(Mutex::new(0u8)); // 0=none, 1=one, 2=many
-            let state2 = state.clone();
-            for_each(src, move |yielded| {
-                if test(yielded)? {
-                    let mut s = state2.lock();
-                    *s += 1;
-                    if *s >= 2 {
-                        return Err(Signal::Break(RubyValue::Nil));
-                    }
-                }
-                Ok(RubyValue::Nil)
-            })?;
-            let result = *state.lock() == 1;
-            Ok(RubyValue::Bool(result))
-        }
+        Ok(())
+    })?;
+    let answer = match q {
+        Quantifier::Any | Quantifier::One => hits == 1,
+        Quantifier::None | Quantifier::All => hits == 0,
+    };
+    match blk {
+        Some(b) => b.finish(|| RubyValue::Bool(answer)),
+        None => Ok(RubyValue::Bool(answer)),
     }
 }
 
@@ -571,10 +577,8 @@ pub(crate) fn min_max(
             .finish()?;
         return Ok(RubyValue::Array(array_new(items)));
     }
-    let blk = match block {
-        Some(RubyValue::Proc(p)) => Some(p),
-        _ => None,
-    };
+    let user = UserBlock::given(block);
+    let blk = user.clone();
     let best: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
     let best2 = best.clone();
     for_each(src, move |yielded| {
@@ -605,60 +609,24 @@ pub(crate) fn min_max(
         Ok(RubyValue::Nil)
     })?;
     let result = best.lock().take().unwrap_or(RubyValue::Nil);
-    Ok(result)
-}
-
-/// Materializes the receiver's elements -- the shared front half of every
-/// whole-collection method below (sort/group_by/...; CRuby's own enum.c
-/// materializes for these too). The RAW yielded values are kept alongside
-/// the packed element: user blocks receive the raw shape (`|k, v|` on a
-/// Hash -- the auto-splat CRuby's rb_yield does at proc-call time),
-/// result collections carry the packed one.
-struct Element {
-    /// The raw shape, stored ONLY when it differs from `packed` -- that is,
-    /// when the source yielded anything other than exactly one value.
-    /// `pack` already answers `args[0].clone()` for the single-value case,
-    /// which is every element of an Array, a Range, and anything driven
-    /// through `Own::List`, so the common element is one `RubyValue` and
-    /// no `Vec` at all -- no one-element `Vec` per element on every
-    /// `sort_by`/`min_by`/`max_by`/`group_by`/`each_slice`.
-    multi: Option<Vec<RubyValue>>,
-    packed: RubyValue,
-}
-
-impl Element {
-    /// What the user's block is called with -- the raw yielded shape, which
-    /// for a single value borrows `packed` in place.
-    fn raw(&self) -> &[RubyValue] {
-        match &self.multi {
-            Some(v) => v,
-            None => std::slice::from_ref(&self.packed),
-        }
+    match user {
+        Some(b) => b.finish(|| result),
+        None => Ok(result),
     }
 }
 
-fn collect_elements(src: Src<'_>) -> Result<Vec<Element>, Signal> {
+/// The receiver's packed elements, all of them -- for the methods that cannot
+/// answer before the source ends anyway.
+fn collect_packed(src: Src<'_>) -> Result<Vec<RubyValue>, Signal> {
     fold_each(
         src,
         Vec::new(),
-        |yielded| {
-            Ok(Element {
-                multi: (yielded.len() != 1).then(|| yielded.to_vec()),
-                packed: pack(yielded),
-            })
-        },
-        |out: &mut Vec<Element>, e| {
-            out.push(e);
+        |yielded| Ok(pack(yielded)),
+        |out: &mut Vec<RubyValue>, v| {
+            out.push(v);
             Ok(())
         },
     )
-}
-
-fn collect_packed(src: Src<'_>) -> Result<Vec<RubyValue>, Signal> {
-    Ok(collect_elements(src)?
-        .into_iter()
-        .map(|e| e.packed)
-        .collect())
 }
 
 fn min_max_by(
@@ -668,6 +636,8 @@ fn min_max_by(
     min: bool,
 ) -> Result<RubyValue, Signal> {
     let name = if min { "min_by" } else { "max_by" };
+    check_arity(args.len(), 0, Some(1))?;
+    let blk = UserBlock::new(block_or_enum!(recv, name, args, block));
     // Optional count `n`: the n smallest (min_by, ascending) / largest (max_by,
     // descending) elements by key, as an Array. A negative count raises
     // ArgumentError; no count answers the single best element.
@@ -681,45 +651,43 @@ fn min_max_by(
             Some(n as usize)
         }
     };
-    let blk = block_or_enum!(recv, name, &[], block);
-    let items = collect_elements(Src::sending(recv))?;
+    let keyed = blk.clone();
+    let key_of = move |yielded: &[RubyValue]| Ok((keyed.call_packed(yielded)?, pack(yielded)));
 
     // NOT sort-then-take: CRuby quickselects through `nmin_run`, and WHICH of
     // several equal keys survive is decided there rather than by the order
     // they arrived in.
     if let Some(n) = count {
-        let mut run = crate::builtins::sort::Nmin::new(n, !min, |a: &RubyValue, b: &RubyValue| {
-            match a.rb_cmp(b) {
-                Some(c) => Ok(c as i32),
-                None => Err(crate::value::cmp_error(a, b)),
-            }
+        let run = crate::builtins::sort::Nmin::new(n, !min, |a: &RubyValue, b: &RubyValue| {
+            crate::value::cmp_or_raise(a, b).map(|c| c as i32)
         });
-        for e in items {
-            let key = blk.call(e.raw())?;
-            run.push(key, e.packed)?;
-        }
-        return Ok(RubyValue::Array(array_new(run.finish()?)));
+        let run = fold_each(Src::sending(recv), run, key_of, |run, (key, e)| {
+            run.push(key, e)
+        })?;
+        let items = run.finish()?;
+        return blk.finish(|| RubyValue::Array(array_new(items)));
     }
 
-    let mut best: Option<(RubyValue, RubyValue)> = None;
-    for e in items {
-        let key = blk.call(e.raw())?;
-        let e = e.packed;
-        let better = match &best {
-            None => true,
-            // An incomparable pair RAISES here, naming both operands.
-            // Answering `false` made `[1, "a"].min_by { |x| x }` succeed
-            // and hand back whichever element came first.
-            Some((bk, _)) => match key.rb_cmp(bk) {
-                Some(c) => (min && c < 0) || (!min && c > 0),
-                None => return Err(crate::value::cmp_error(&key, bk)),
-            },
-        };
-        if better {
-            best = Some((key, e));
-        }
-    }
-    Ok(best.map(|(_, e)| e).unwrap_or(RubyValue::Nil))
+    let best = fold_each(
+        Src::sending(recv),
+        None,
+        key_of,
+        move |best: &mut Option<(RubyValue, RubyValue)>, (key, e)| {
+            let better = match &best {
+                None => true,
+                // An incomparable pair RAISES here, naming both operands.
+                Some((bk, _)) => {
+                    let c = crate::value::cmp_or_raise(&key, bk)?;
+                    if min { c < 0 } else { c > 0 }
+                }
+            };
+            if better {
+                *best = Some((key, e));
+            }
+            Ok(())
+        },
+    )?;
+    blk.finish(|| best.map_or(RubyValue::Nil, |(_, e)| e))
 }
 
 pub(crate) fn slice_size(args: &[RubyValue], method: &str) -> Result<usize, Signal> {
@@ -747,7 +715,8 @@ pub(crate) fn slice_size(args: &[RubyValue], method: &str) -> Result<usize, Sign
 }
 
 pub(crate) fn take_drop(src: Src<'_>, args: &[RubyValue], take: bool) -> Result<RubyValue, Signal> {
-    let n = &crate::builtins::convert::to_index(args.first().unwrap_or(&RubyValue::Nil))?;
+    check_arity(args.len(), 1, Some(1))?;
+    let n = &crate::builtins::convert::to_index(&args[0])?;
     if *n < 0 {
         // CRuby names the actual method: `drop(-1)` says "drop", not "take".
         let verb = if take { "take" } else { "drop" };
@@ -786,7 +755,7 @@ pub(crate) fn take_drop(src: Src<'_>, args: &[RubyValue], take: bool) -> Result<
 /// ENDLESS source. Collecting first and scanning afterwards, as this used to,
 /// cannot: `(1..).take_while { |x| x < 4 }` never reaches the scan.
 ///
-/// The predicate runs through [`yield_block`], not `blk.call`, so a `break`
+/// The predicate runs through a [`UserBlock`], so a `break`
 /// inside the USER's block is stashed and returned as the whole call's value
 /// instead of being mistaken for the internal stop.
 pub(crate) fn take_while_own(
@@ -795,23 +764,24 @@ pub(crate) fn take_while_own(
     block: Option<RubyValue>,
 ) -> Result<RubyValue, Signal> {
     reject_args(args)?;
-    let blk = block_or_enum!(src.recv, "take_while", args, block);
-    let out: Arc<Mutex<Vec<RubyValue>>> = Arc::new(Mutex::new(Vec::new()));
-    let out2 = out.clone();
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-    let brk2 = brk.clone();
-    for_each(src, move |yielded| {
-        if !yield_block(&blk, yielded, &brk2)?.truthy() {
-            return Err(Signal::Break(RubyValue::Nil));
-        }
-        out2.lock().push(pack(yielded));
-        Ok(RubyValue::Nil)
-    })?;
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
-    }
-    let items = std::mem::take(&mut *out.lock());
-    Ok(RubyValue::Array(array_new(items)))
+    let blk = UserBlock::new(block_or_enum!(src.recv, "take_while", args, block));
+    let test = blk.clone();
+    let items = fold_each(
+        src,
+        Vec::new(),
+        move |yielded| {
+            if test.call(yielded)?.truthy() {
+                Ok(pack(yielded))
+            } else {
+                Err(Signal::Break(RubyValue::Nil))
+            }
+        },
+        |out: &mut Vec<RubyValue>, v| {
+            out.push(v);
+            Ok(())
+        },
+    )?;
+    blk.finish(|| RubyValue::Array(array_new(items)))
 }
 
 /// `drop_while`: everything AFTER the leading run the block accepts.
@@ -827,26 +797,26 @@ pub(crate) fn drop_while_own(
     block: Option<RubyValue>,
 ) -> Result<RubyValue, Signal> {
     reject_args(args)?;
-    let blk = block_or_enum!(src.recv, "drop_while", args, block);
-    let out: Arc<Mutex<Vec<RubyValue>>> = Arc::new(Mutex::new(Vec::new()));
-    let out2 = out.clone();
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-    let brk2 = brk.clone();
-    let dropping = Arc::new(Mutex::new(true));
-    let dropping2 = dropping.clone();
-    for_each(src, move |yielded| {
-        if *dropping2.lock() && yield_block(&blk, yielded, &brk2)?.truthy() {
-            return Ok(RubyValue::Nil);
-        }
-        *dropping2.lock() = false;
-        out2.lock().push(pack(yielded));
-        Ok(RubyValue::Nil)
-    })?;
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
-    }
-    let items = std::mem::take(&mut *out.lock());
-    Ok(RubyValue::Array(array_new(items)))
+    let blk = UserBlock::new(block_or_enum!(src.recv, "drop_while", args, block));
+    let test = blk.clone();
+    let dropping = std::sync::atomic::AtomicBool::new(true);
+    let items = fold_each(
+        src,
+        Vec::new(),
+        move |yielded| {
+            use std::sync::atomic::Ordering::Relaxed;
+            if dropping.load(Relaxed) && test.call_packed(yielded)?.truthy() {
+                return Ok(None);
+            }
+            dropping.store(false, Relaxed);
+            Ok(Some(pack(yielded)))
+        },
+        |out: &mut Vec<RubyValue>, kept| {
+            out.extend(kept);
+            Ok(())
+        },
+    )?;
+    blk.finish(|| RubyValue::Array(array_new(items)))
 }
 
 /// The shared back half of every `to_h` (Enumerable's, `Array`'s and
@@ -855,33 +825,62 @@ pub(crate) fn drop_while_own(
 /// RAW yielded values (`rb_yield_values2`: `{a: 1}.to_h { |pair| }` sees
 /// just the key, while `{ |k, v| }` sees both), so a Hash's pair-shaped
 /// element and an Array's array-shaped element behave exactly as in CRuby.
-/// Both failure messages carry the element's index, matching enum.c.
 pub(crate) fn to_h_pairs<'a>(
     elements: impl Iterator<Item = (&'a [RubyValue], &'a RubyValue)>,
     block: &Option<RubyValue>,
 ) -> Result<Vec<(RubyValue, RubyValue)>, Signal> {
     let mut pairs = Vec::new();
-    for (i, (raw, packed)) in elements.enumerate() {
+    for (raw, packed) in elements {
         let e = match block {
             Some(RubyValue::Proc(p)) => p.call(raw)?,
             _ => packed.clone(),
         };
-        let RubyValue::Array(pair) = &e else {
-            return Err(type_error!(
-                "wrong element type {} at {i} (expected array)",
-                crate::builtins::class_name_of(&e)
-            ));
-        };
-        let pair = pair.lock().clone();
-        if pair.len() != 2 {
-            return Err(arg_error!(
-                "wrong array length at {i} (expected 2, was {})",
-                pair.len()
-            ));
-        }
-        pairs.push((pair[0].clone(), pair[1].clone()));
+        pairs.push(to_h_pair(&e, None)?);
     }
     Ok(pairs)
+}
+
+/// `Array#to_h`'s pairs: the same rule over a live view of the receiver.
+pub(crate) fn to_h_pairs_live(
+    arr: &crate::RArray,
+    block: &Option<RubyValue>,
+) -> Result<Vec<(RubyValue, RubyValue)>, Signal> {
+    let mut pairs = Vec::new();
+    let mut i = 0usize;
+    while let Some(e) = { arr.lock().get(i).cloned() } {
+        let e = match block {
+            Some(RubyValue::Proc(p)) => p.call(std::slice::from_ref(&e))?,
+            _ => e,
+        };
+        pairs.push(to_h_pair(&e, Some(i))?);
+        i += 1;
+    }
+    Ok(pairs)
+}
+
+/// One `[key, value]` element, through `to_ary`. Array's own `to_h` says which
+/// element was wrong (`at`); every other goes through `rb_hash_set_pair`,
+/// which does not know.
+fn to_h_pair(e: &RubyValue, at: Option<usize>) -> Result<(RubyValue, RubyValue), Signal> {
+    let Some(RubyValue::Array(pair)) = crate::builtins::convert::check_to_ary(e)? else {
+        let class = crate::builtins::class_name_of(e);
+        return Err(match at {
+            Some(i) => type_error!("wrong element type {class} at {i} (expected array)"),
+            None => type_error!("wrong element type {class} (expected array)"),
+        });
+    };
+    let pair = pair.lock();
+    match (&**pair, at) {
+        ([k, v], _) => Ok((k.clone(), v.clone())),
+        (other, Some(i)) => Err(arg_error!(
+            "wrong array length at {i} (expected 2, was {})",
+            other.len()
+        )),
+        (other, None) => Err(arg_error!(
+            "element has wrong array length (expected 2, was {})",
+            other.len()
+        )),
+    }
 }
 
 /// `pattern === value`, dispatched -- the test `grep`/`slice_before`/
@@ -910,17 +909,159 @@ fn grep(
     keep: bool,
 ) -> Result<RubyValue, Signal> {
     check_arity(args.len(), 1, Some(1))?;
-    let mut out = Vec::new();
-    for e in collect_packed(Src::sending(recv))? {
-        if case_eq(&args[0], &e)? != keep {
-            continue;
-        }
-        out.push(match &block {
-            Some(b) => b.as_proc_unchecked().call(&[e])?,
-            None => e,
-        });
+    let pattern = args[0].clone();
+    let blk = UserBlock::given(block);
+    let map = blk.clone();
+    let items = fold_each(
+        Src::sending(recv),
+        Vec::new(),
+        move |yielded| {
+            let e = pack(yielded);
+            if case_eq(&pattern, &e)? != keep {
+                return Ok(None);
+            }
+            Ok(Some(match &map {
+                Some(b) => b.call_packed(yielded)?,
+                None => e,
+            }))
+        },
+        |out: &mut Vec<RubyValue>, kept| {
+            out.extend(kept);
+            Ok(())
+        },
+    )?;
+    let answer = RubyValue::Array(array_new(items));
+    match blk {
+        Some(b) => b.finish(|| answer),
+        None => Ok(answer),
     }
-    Ok(RubyValue::Array(array_new(out)))
+}
+
+/// A Generator-backed Enumerator whose elements `walk` works out, one at a
+/// time, as they are asked for -- the shape `chunk`, `slice_when`,
+/// `chunk_while`, `slice_before` and `slice_after` all answer. Nothing is read
+/// from the receiver until then, so an endless source is fine.
+fn generating(
+    recv: &RubyValue,
+    walk: impl Fn(Src<'_>, &UserBlock) -> Result<(), Signal> + Send + Sync + 'static,
+) -> RubyValue {
+    let recv = recv.clone();
+    crate::builtins::enumerator::generator_by(RProc::new(move |a: &[RubyValue]| {
+        if let Some(RubyValue::Yielder(y)) = a.first() {
+            walk(Src::sending(&recv), &UserBlock::new(y.clone()))?;
+        }
+        Ok(RubyValue::Nil)
+    }))
+}
+
+/// Where a slice ends, as judged on each element.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    /// The element starts a new slice.
+    Before,
+    /// The element is the last of its slice.
+    After,
+    Nowhere,
+}
+
+/// Slices of consecutive elements, cut where `judge` -- given the element
+/// before, if any, and the element -- says.
+fn sliced(
+    recv: &RubyValue,
+    judge: impl Fn(Option<&RubyValue>, &RubyValue) -> Result<Cut, Signal> + Send + Sync + 'static,
+) -> RubyValue {
+    let judge = Arc::new(judge);
+    generating(recv, move |src, out| {
+        let run: Arc<Mutex<Vec<RubyValue>>> = Arc::default();
+        let (cur, judge, emit) = (run.clone(), judge.clone(), out.clone());
+        let slice = |items| RubyValue::Array(array_new(items));
+        for_each(src, move |yielded| {
+            let e = pack(yielded);
+            let prev = cur.lock().last().cloned();
+            let cut = judge(prev.as_ref(), &e)?;
+            if cut == Cut::Before && prev.is_some() {
+                let done = std::mem::take(&mut *cur.lock());
+                emit.call(&[slice(done)])?;
+            }
+            cur.lock().push(e);
+            if cut == Cut::After {
+                let done = std::mem::take(&mut *cur.lock());
+                emit.call(&[slice(done)])?;
+            }
+            Ok(RubyValue::Nil)
+        })?;
+        out.settle()?;
+        let rest = std::mem::take(&mut *run.lock());
+        if !rest.is_empty() {
+            out.call(&[slice(rest)])
+                .or_else(|sig| out.settle().and(Err(sig)))?;
+        }
+        Ok(())
+    })
+}
+
+/// `chunk`'s runs: consecutive elements whose block keys are `==`, as
+/// `[key, elements]`. A `nil` or `:_separator` key drops its element and ends
+/// the run; `:_alone` gives its element a run of one; every other `_` symbol
+/// is reserved.
+fn chunked(recv: &RubyValue, categorize: RProc) -> RubyValue {
+    type Run = Option<(RubyValue, Vec<RubyValue>)>;
+    fn chunk_of((key, items): (RubyValue, Vec<RubyValue>)) -> RubyValue {
+        RubyValue::Array(array_new(vec![key, RubyValue::Array(array_new(items))]))
+    }
+    generating(recv, move |src, out| {
+        let run: Arc<Mutex<Run>> = Arc::default();
+        let (cur, categorize, emit) = (run.clone(), categorize.clone(), out.clone());
+        for_each(src, move |yielded| {
+            let e = pack(yielded);
+            let key = categorize.call(std::slice::from_ref(&e))?;
+            let reserved = match &key {
+                RubyValue::Symbol(s) => Some(s.name()).filter(|n| n.starts_with('_')),
+                _ => None,
+            };
+            let flush = || {
+                let done = cur.lock().take();
+                match done {
+                    Some(done) => emit.call(&[chunk_of(done)]),
+                    None => Ok(RubyValue::Nil),
+                }
+            };
+            match reserved.as_deref() {
+                Some("_alone") => {
+                    flush()?;
+                    return emit.call(&[chunk_of((key, vec![e]))]);
+                }
+                Some("_separator") => return flush(),
+                Some(_) => {
+                    return Err(crate::builtins::runtime_error!(
+                        "symbols beginning with an underscore are reserved"
+                    ));
+                }
+                None if key.is_nil() => return flush(),
+                None => {}
+            }
+            let prev = cur.lock().as_ref().map(|(k, _)| k.clone());
+            let same = match &prev {
+                Some(k) => crate::builtins::basic_object::rb_equal(k, &key)?,
+                None => false,
+            };
+            if !same {
+                flush()?;
+            }
+            cur.lock()
+                .get_or_insert_with(|| (key, Vec::new()))
+                .1
+                .push(e);
+            Ok(RubyValue::Nil)
+        })?;
+        out.settle()?;
+        let rest = run.lock().take();
+        if let Some(rest) = rest {
+            out.call(&[chunk_of(rest)])
+                .or_else(|sig| out.settle().and(Err(sig)))?;
+        }
+        Ok(())
+    })
 }
 
 /// `chunk_while { |a, b| ... }` and `slice_when { |a, b| ... }` -- exact
@@ -932,10 +1073,6 @@ fn grep(
 ///
 /// An empty receiver answers `[]`, and a one-element one `[[x]]` -- the
 /// block never runs in either case (there is no adjacent pair).
-///
-/// With a block, answers a Generator-backed Enumerator over the eagerly
-/// materialized runs (CRuby's shape: first-class Enumerator, Generator
-/// inspect); blockless returns a Method enumerator via `block_or_enum!`.
 fn chunk_while(
     recv: &RubyValue,
     args: &[RubyValue],
@@ -947,79 +1084,50 @@ fn chunk_while(
     // build anything, so a missing block is an ArgumentError rather than an
     // enumerator over a predicate that does not exist.
     let Some(RubyValue::Proc(blk)) = block else {
-        return Err(crate::builtins::arg_error!(
-            "tried to create Proc object without a block"
-        ));
+        return Err(no_block_for_proc());
     };
-    let items = collect_packed(Src::sending(recv))?;
-    let mut out: Vec<RubyValue> = Vec::new();
-    let mut cur: Vec<RubyValue> = Vec::new();
-    for e in items {
-        if let Some(prev) = cur.last().cloned()
-            && blk.call(&[prev, e.clone()])?.truthy() == cut_on
-        {
-            out.push(RubyValue::Array(array_new(std::mem::take(&mut cur))));
-        }
-        cur.push(e);
-    }
-    if !cur.is_empty() {
-        out.push(RubyValue::Array(array_new(cur)));
-    }
-    // CRuby wraps the runs in a Generator-backed Enumerator (lazy); we
-    // materialize eagerly but present the same first-class Enumerator.
-    Ok(crate::builtins::enumerator::generator_of(out))
+    Ok(sliced(recv, move |prev, e| {
+        let Some(prev) = prev else {
+            return Ok(Cut::Nowhere);
+        };
+        let hit = blk.call(&[prev.clone(), e.clone()])?.truthy() == cut_on;
+        Ok(if hit { Cut::Before } else { Cut::Nowhere })
+    }))
+}
+
+fn no_block_for_proc() -> Signal {
+    arg_error!("tried to create Proc object without a block")
 }
 
 /// `slice_before` / `slice_after`, in both their block and pattern-argument
 /// forms. `before` cuts so the matching element STARTS the next slice;
 /// `after` cuts so it ENDS the current one.
-///
-/// The leading-empty-slice case is why `before` can't just push on every
-/// match: `[1,2,3].slice_before { |x| x == 1 }` is `[[1, 2, 3]]`, not
-/// `[[], [1, 2, 3]]` -- a match at the very start opens the first slice
-/// rather than closing an empty one.
 fn slice_before_after(
     recv: &RubyValue,
     args: &[RubyValue],
     block: Option<RubyValue>,
     before: bool,
 ) -> Result<RubyValue, Signal> {
-    let mut out: Vec<RubyValue> = Vec::new();
-    let mut cur: Vec<RubyValue> = Vec::new();
+    let on_hit = if before { Cut::Before } else { Cut::After };
     // Exactly one of a pattern argument or a block, real Ruby's own rule.
-    type SliceTest = Box<dyn Fn(&RubyValue) -> Result<bool, Signal>>;
-    let test: SliceTest = match (args.len(), &block) {
-        (1, None) => {
-            let pattern = args[0].clone();
-            Box::new(move |e: &RubyValue| case_eq(&pattern, e))
-        }
-        (0, Some(b)) => {
-            let b = b.clone();
-            Box::new(move |e: &RubyValue| {
-                Ok(b.as_proc_unchecked()
-                    .call(std::slice::from_ref(e))?
-                    .truthy())
-            })
-        }
+    let cut = move |hit: bool| if hit { on_hit } else { Cut::Nowhere };
+    match (args, block) {
         // CRuby's own two answers: a count it cannot bind, and the pair
         // it refuses by name.
-        (1, Some(_)) => return Err(arg_error!("both pattern and block are given")),
-        (n, _) => return Err(arity_err(n, 1, Some(1))),
-    };
-    for e in collect_packed(Src::sending(recv))? {
-        let hit = test(&e)?;
-        if before && hit && !cur.is_empty() {
-            out.push(RubyValue::Array(array_new(std::mem::take(&mut cur))));
+        ([_], Some(_)) if before => Err(crate::builtins::arg_error!(
+            "wrong number of arguments (given 1, expected 0)"
+        )),
+        ([_], Some(_)) => Err(arg_error!("both pattern and block are given")),
+        ([pattern], None) => {
+            let pattern = pattern.clone();
+            Ok(sliced(recv, move |_, e| Ok(cut(case_eq(&pattern, e)?))))
         }
-        cur.push(e);
-        if !before && hit {
-            out.push(RubyValue::Array(array_new(std::mem::take(&mut cur))));
-        }
+        ([], Some(RubyValue::Proc(p))) => Ok(sliced(recv, move |_, e| {
+            Ok(cut(p.call(std::slice::from_ref(e))?.truthy()))
+        })),
+        (_, Some(_)) => Err(arity_err(args.len(), 0, Some(0))),
+        _ => Err(arity_err(args.len(), 1, Some(1))),
     }
-    if !cur.is_empty() {
-        out.push(RubyValue::Array(array_new(cur)));
-    }
-    Ok(RubyValue::Array(array_new(out)))
 }
 
 // The Enumerable method table. Arity annotations (`[n]` = Method#arity
@@ -1032,16 +1140,52 @@ fn slice_before_after(
 /// `to_a`/`entries` rows and by the sort/uniq/group rows that need the whole
 /// materialized sequence internally (they can't call the mangled row fn).
 fn collect_to_a(src: Src<'_>) -> Result<RubyValue, Signal> {
-    let items = fold_each(
+    Ok(RubyValue::Array(array_new(collect_packed(src)?)))
+}
+
+/// `sort_by`'s sorted elements, shared with `Array#sort_by!`.
+pub(crate) fn sort_by_own(src: Src<'_>, block: &RProc) -> Result<Vec<RubyValue>, Signal> {
+    let blk = UserBlock::new(block.clone());
+    let keyed = blk.clone();
+    // Decorate-sort-undecorate, keys ordered by rb_cmp. `sort_by_i` watches
+    // the keys go by and picks the sort from what it saw, so the bits are
+    // collected here, one key at a time, the same way.
+    let (mut decorated, uniform) = fold_each(
         src,
-        Vec::new(),
-        |yielded| Ok(pack(yielded)),
-        |out: &mut Vec<RubyValue>, v| {
-            out.push(v);
+        (Vec::new(), 0b111u8),
+        move |yielded| Ok((keyed.call_packed(yielded)?, pack(yielded))),
+        |(out, uniform): &mut (Vec<(RubyValue, RubyValue)>, u8), pair| {
+            *uniform &= crate::builtins::sort::uniform_bits(&pair.0);
+            out.push(pair);
             Ok(())
         },
     )?;
-    Ok(RubyValue::Array(array_new(items)))
+    blk.settle()?;
+    if uniform != 0 {
+        crate::builtins::sort::uniform_intro_sort(&mut decorated)?;
+    } else {
+        // The OPERANDS are load-bearing: CRuby's `sort_by_cmp` names the
+        // pair it was handed, and reaching it through the same `ruby_qsort`
+        // call order is what makes `comparison of Float with NaN failed` name
+        // the same two values ruby does.
+        let mut failed: Option<Signal> = None;
+        crate::builtins::sort::ruby_qsort(&mut decorated, |a, b| {
+            if failed.is_some() {
+                return std::cmp::Ordering::Equal;
+            }
+            match crate::value::cmp_or_raise(&a.0, &b.0) {
+                Ok(c) => c.cmp(&0),
+                Err(sig) => {
+                    failed = Some(sig);
+                    std::cmp::Ordering::Equal
+                }
+            }
+        });
+        if let Some(sig) = failed {
+            return Err(sig);
+        }
+    }
+    Ok(decorated.into_iter().map(|(_, e)| e).collect())
 }
 
 /// `Enumerable#sum`'s accumulator -- CRuby's numeric ladder minus the
@@ -1055,6 +1199,16 @@ pub enum SumAcc {
     Int(i64),
     Float { sum: f64, compensation: f64 },
     Generic(RubyValue),
+}
+
+/// A bignum or a Rational as the `f64` ruby's compensated `sum` adds.
+fn exact_to_f64(v: &RubyValue) -> Option<f64> {
+    match v {
+        RubyValue::BigInt(_) | RubyValue::Rational(_) => {
+            Some(crate::builtins::numeric::num_to_f64_unchecked(v))
+        }
+        _ => None,
+    }
 }
 
 impl SumAcc {
@@ -1075,6 +1229,22 @@ impl SumAcc {
         reason = "this add is fallible and consumes self"
     )]
     pub fn add(self, v: RubyValue) -> Result<SumAcc, Signal> {
+        // An exact total becomes a Float the moment one is added, and the
+        // compensated loop takes over with that Float as its first addend.
+        if matches!(v, RubyValue::Float(_)) {
+            let exact = match &self {
+                SumAcc::Int(a) => Some(*a as f64),
+                SumAcc::Generic(a) => exact_to_f64(a),
+                SumAcc::Float { .. } => None,
+            };
+            if let Some(sum) = exact {
+                let from = SumAcc::Float {
+                    sum,
+                    compensation: 0.0,
+                };
+                return from.add(v);
+            }
+        }
         Ok(match (self, v) {
             (SumAcc::Int(a), RubyValue::Int(b)) => match a.checked_add(b) {
                 Some(n) => SumAcc::Int(n),
@@ -1088,19 +1258,30 @@ impl SumAcc {
                     None,
                 )?),
             },
-            (SumAcc::Int(a), RubyValue::Float(b)) => SumAcc::Float {
-                sum: a as f64 + b,
-                compensation: 0.0,
-            },
-            (
-                SumAcc::Float { sum, compensation },
-                v @ (RubyValue::Int(_) | RubyValue::Float(_)),
-            ) => {
-                let x = match v {
-                    RubyValue::Int(i) => i as f64,
-                    RubyValue::Float(f) => f,
-                    _ => unreachable!("the arm pattern binds Int and Float only"),
+            (SumAcc::Float { sum, compensation }, v) => {
+                let x = match &v {
+                    RubyValue::Int(i) => *i as f64,
+                    RubyValue::Float(f) => *f,
+                    other => match exact_to_f64(other) {
+                        Some(x) => x,
+                        None => {
+                            return Ok(SumAcc::Generic(send_value(
+                                &RubyValue::Float(sum),
+                                crate::symbol::wk::plus(),
+                                &[v],
+                                None,
+                            )?));
+                        }
+                    },
                 };
+                // NaN sticks, and so does an infinity until it meets NaN or
+                // its opposite; the compensation is meaningless for either.
+                if sum.is_nan() || x.is_nan() || sum.is_infinite() || x.is_infinite() {
+                    return Ok(SumAcc::Float {
+                        sum: sum + x,
+                        compensation: 0.0,
+                    });
+                }
                 // Kahan-Babuska: t = sum + x, compensating with
                 // whichever operand lost precision.
                 let t = sum + x;
@@ -1116,12 +1297,6 @@ impl SumAcc {
             }
             (SumAcc::Int(a), other) => SumAcc::Generic(send_value(
                 &RubyValue::Int(a),
-                crate::symbol::wk::plus(),
-                &[other],
-                None,
-            )?),
-            (SumAcc::Float { sum, compensation }, other) => SumAcc::Generic(send_value(
-                &RubyValue::Float(sum + compensation),
                 crate::symbol::wk::plus(),
                 &[other],
                 None,
@@ -1147,22 +1322,18 @@ pub(crate) fn map_own(
     method: &'static str,
 ) -> Result<RubyValue, Signal> {
     reject_args(args)?;
-    let blk = block_or_enum!(src.recv, method, args, block);
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-    let brk2 = brk.clone();
+    let blk = UserBlock::new(block_or_enum!(src.recv, method, args, block));
+    let map = blk.clone();
     let items = fold_each(
         src,
         Vec::new(),
-        move |yielded| yield_block(&blk, yielded, &brk2),
+        move |yielded| map.call(yielded),
         |out: &mut Vec<RubyValue>, v| {
             out.push(v);
             Ok(())
         },
     )?;
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
-    }
-    Ok(RubyValue::Array(array_new(items)))
+    blk.finish(|| RubyValue::Array(array_new(items)))
 }
 
 pub(crate) fn count_own(
@@ -1170,7 +1341,6 @@ pub(crate) fn count_own(
     args: &[RubyValue],
     block: Option<RubyValue>,
 ) -> Result<RubyValue, Signal> {
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
     // One `absorb` for all three arms: they differ only in what DECIDES that
     // an element counts, which is `compute`'s job.
     let bump = |n: &mut i64, hit: bool| {
@@ -1179,37 +1349,28 @@ pub(crate) fn count_own(
         }
         Ok(())
     };
-    // The match's fallthrough arm reported "expected 1"; ruby's own bound is
-    // 0..1, since the no-argument form counts everything.
     check_arity(args.len(), 0, Some(1))?;
-    let n = match (args.len(), block) {
-        (0, None) => fold_each(src, 0i64, |_| Ok(true), bump)?,
-        (0, Some(RubyValue::Proc(blk))) => {
-            let brk2 = brk.clone();
-            fold_each(
-                src,
-                0i64,
-                move |yielded| Ok(yield_block(&blk, yielded, &brk2)?.truthy()),
-                bump,
-            )?
-        }
-        (1, _) => {
-            let item = args[0].clone();
-            fold_each(
-                src,
-                0i64,
-                move |yielded| crate::builtins::basic_object::rb_equal(&pack(yielded), &item),
-                bump,
-            )?
-        }
-        // CRuby's message for `count` names `1` rather than `0..1`,
-        // oracle-verified -- so the bound is spelled the way it prints.
-        (n, _) => return Err(arity_err(n, 1, Some(1))),
-    };
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
+    warn_unused_block(args, &block);
+    if let Some(item) = args.first().cloned() {
+        let n = fold_each(
+            src,
+            0i64,
+            move |yielded| crate::builtins::basic_object::rb_equal(&pack(yielded), &item),
+            bump,
+        )?;
+        return Ok(RubyValue::Int(n));
     }
-    Ok(RubyValue::Int(n))
+    let Some(blk) = UserBlock::given(block) else {
+        return Ok(RubyValue::Int(fold_each(src, 0i64, |_| Ok(true), bump)?));
+    };
+    let test = blk.clone();
+    let n = fold_each(
+        src,
+        0i64,
+        move |yielded| Ok(test.call(yielded)?.truthy()),
+        bump,
+    )?;
+    blk.finish(|| RubyValue::Int(n))
 }
 
 pub(crate) fn find_own(
@@ -1218,29 +1379,22 @@ pub(crate) fn find_own(
     block: Option<RubyValue>,
     method: &'static str,
 ) -> Result<RubyValue, Signal> {
-    let ifnone = args.first().cloned();
-    let blk = block_or_enum!(src.recv, method, &[], block);
+    check_arity(args.len(), 0, Some(1))?;
+    let blk = UserBlock::new(block_or_enum!(src.recv, method, args, block));
     let hit: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-    let hit2 = hit.clone();
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-    let brk2 = brk.clone();
+    let (hit2, test) = (hit.clone(), blk.clone());
     for_each(src, move |yielded| {
-        if yield_block(&blk, yielded, &brk2)?.truthy() {
+        if test.call_packed(yielded)?.truthy() {
             *hit2.lock() = Some(pack(yielded));
             return Err(Signal::Break(RubyValue::Nil));
         }
         Ok(RubyValue::Nil)
     })?;
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
-    }
+    blk.settle()?;
     let found = hit.lock().take();
     match found {
         Some(v) => Ok(v),
-        None => match ifnone {
-            Some(p) => p.as_proc_unchecked().call(&[]),
-            None => Ok(RubyValue::Nil),
-        },
+        None => call_ifnone(args.first()),
     }
 }
 
@@ -1254,10 +1408,8 @@ pub(crate) fn sum_own(
         1 => args[0].clone(),
         n => return Err(arity_err(n, 0, Some(1))),
     };
-    let blk = match block {
-        Some(RubyValue::Proc(p)) => Some(p),
-        _ => None,
-    };
+    let user = UserBlock::given(block);
+    let blk = user.clone();
     let acc = fold_each(
         src,
         Some(SumAcc::new(init)),
@@ -1277,6 +1429,9 @@ pub(crate) fn sum_own(
             Ok(())
         },
     )?;
+    if let Some(b) = user {
+        b.settle()?;
+    }
     Ok(acc.expect("accumulator always present").finish())
 }
 
@@ -1286,10 +1441,7 @@ pub(crate) fn minmax_own(
     block: Option<RubyValue>,
 ) -> Result<RubyValue, Signal> {
     reject_args(args)?;
-    let blk = match block {
-        Some(RubyValue::Proc(p)) => Some(p),
-        _ => None,
-    };
+    let blk = UserBlock::given(block);
     let state: Arc<Mutex<MinMax>> = Arc::new(Mutex::new(MinMax::default()));
     let (st, cmp_blk) = (state.clone(), blk.clone());
     for_each(src, move |yielded| {
@@ -1309,10 +1461,14 @@ pub(crate) fn minmax_own(
         mm_absorb(&st, &cmp_blk, lo, hi)?;
         Ok(RubyValue::Nil)
     })?;
+    if let Some(b) = &blk {
+        b.settle()?;
+    }
     // An odd-length source leaves one element unpaired; it is its own pair.
     let leftover = state.lock().last.take();
     if let Some(v) = leftover {
-        mm_absorb(&state, &blk, v.clone(), v)?;
+        mm_absorb(&state, &blk, v.clone(), v)
+            .or_else(|sig| blk.as_ref().map_or(Ok(()), UserBlock::settle).and(Err(sig)))?;
     }
     let s = state.lock();
     Ok(RubyValue::Array(array_new(vec![
@@ -1334,7 +1490,7 @@ struct MinMax {
 /// One comparison, spelled as CRuby spells it: the CANDIDATE is the block's
 /// first argument. A block that records its arguments sees exactly the pairs
 /// `Enumerable#minmax` passes.
-fn mm_cmp(blk: &Option<crate::rproc::RProc>, a: &RubyValue, b: &RubyValue) -> Result<i64, Signal> {
+fn mm_cmp(blk: &Option<UserBlock>, a: &RubyValue, b: &RubyValue) -> Result<i64, Signal> {
     match blk {
         Some(cmp) => {
             let r = cmp.call(&[a.clone(), b.clone()])?;
@@ -1355,7 +1511,7 @@ fn mm_cmp(blk: &Option<crate::rproc::RProc>, a: &RubyValue, b: &RubyValue) -> Re
 /// and may re-enter the driver, exactly as `min_max` allows.
 fn mm_absorb(
     st: &Arc<Mutex<MinMax>>,
-    blk: &Option<crate::rproc::RProc>,
+    blk: &Option<UserBlock>,
     lo: RubyValue,
     hi: RubyValue,
 ) -> Result<(), Signal> {
@@ -1386,13 +1542,25 @@ pub(crate) fn reverse_each_own(
     args: &[RubyValue],
     block: Option<RubyValue>,
 ) -> Result<RubyValue, Signal> {
-    reject_args(args)?;
     let blk = block_or_enum!(src.recv, "reverse_each", args, block);
-    let items = collect_elements(src)?;
+    let items = collect_packed(Src { args, ..src })?;
     for e in items.iter().rev() {
-        blk.call(e.raw())?;
+        blk.call(std::slice::from_ref(e))?;
     }
     Ok(src.recv.clone())
+}
+
+/// `zip`'s view of an argument that is not an Array: an enumerator over its
+/// `each`, read from outside.
+fn external_each(v: &RubyValue) -> Result<RubyValue, Signal> {
+    let each = crate::symbol::wk::each();
+    if !crate::dispatch::responds_to_value(v, each, false) {
+        return Err(type_error!(
+            "wrong argument type {} (must respond to :each)",
+            crate::builtins::class_name_of(v)
+        ));
+    }
+    Ok(crate::builtins::enumerator::enumerator_for(v, "each", &[]))
 }
 
 pub(crate) fn to_set_own(
@@ -1433,8 +1601,7 @@ ruby_module! {
         select(Src::sending(recv), args, block, false, __RUBY_METHOD)
     }
     def "to_a" | "entries"(recv, *args, &_block) {
-        reject_args(args)?;
-        collect_to_a(Src::sending(recv))
+        collect_to_a(Src::forwarding(recv, args))
     }
     // `==`-based membership (`rb_equal`, enum.c:2960) with break-on-hit.
     def "include?" | "member?" (recv, needle, &_block) {
@@ -1527,22 +1694,25 @@ ruby_module! {
     // `(acc, packed_element)`.
     def "reduce" | "inject"(recv, *args, &block) {
         enum Step {
-            Block(RProc),
+            Block(UserBlock),
             Op(Symbol),
         }
         let (init, step) = match (args.len(), &block) {
-            (0, Some(RubyValue::Proc(p))) => (None, Step::Block(p.clone())),
+            (0, Some(RubyValue::Proc(p))) => (None, Step::Block(UserBlock::new(p.clone()))),
             // One arg + block: the arg is the INIT (CRuby's 2-args+block
             // "block not used" warning case only fires with op present).
-            (1, Some(RubyValue::Proc(p))) => (Some(args[0].clone()), Step::Block(p.clone())),
+            (1, Some(RubyValue::Proc(p))) => (Some(args[0].clone()), Step::Block(UserBlock::new(p.clone()))),
             (1, None) => (None, Step::Op(operator_name(&args[0])?)),
             (2, _) => (Some(args[0].clone()), Step::Op(operator_name(&args[1])?)),
-            (n, _) => return Err(arity_err(n, 1, Some(2))),
+            (n, Some(_)) => return Err(arity_err(n, 0, Some(2))),
+            (n, None) => return Err(arity_err(n, 1, Some(2))),
         };
         let acc: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(init));
         let acc2 = acc.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
+        let user = match &step {
+            Step::Block(b) => Some(b.clone()),
+            Step::Op(_) => None,
+        };
         for_each(Src::sending(recv), move |yielded| {
             let elem = pack(yielded);
             let mut a = acc2.lock();
@@ -1555,8 +1725,8 @@ ruby_module! {
                     drop(a);
                     let next = match &step {
                         // A user `break` in the block propagates as the reduce
-                        // value (`yield_block`); an operator Symbol step can't break.
-                        Step::Block(b) => yield_block(b, &[current, elem], &brk2)?,
+                        // value; an operator Symbol step can't break.
+                        Step::Block(b) => b.call(&[current, elem])?,
                         Step::Op(op) => send_value(&current, *op, &[elem], None)?,
                     };
                     *acc2.lock() = Some(next);
@@ -1566,8 +1736,8 @@ ruby_module! {
             *a = Some(next);
             Ok(RubyValue::Nil)
         })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
+        if let Some(b) = user {
+            b.settle()?;
         }
         let result = acc.lock().take().unwrap_or(RubyValue::Nil);
         Ok(result)
@@ -1575,26 +1745,14 @@ ruby_module! {
     // each_with_index: yields `(packed_element, index)` as TWO args
     // (enum.c:2993-3000) and returns the receiver itself, not an array.
     def "each_with_index"(recv, *args, &block) {
-        reject_args(args)?;
-        let blk = block_or_enum!(recv, args, block);
-        let idx = Arc::new(Mutex::new(0i64));
-        let idx2 = idx.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
-        for_each(Src::sending(recv), move |yielded| {
-            let i = {
-                let mut n = idx2.lock();
-                let i = *n;
-                *n += 1;
-                i
-            };
-            yield_block(&blk, &[pack(yielded), RubyValue::Int(i)], &brk2)?;
-            Ok(RubyValue::Nil)
+        let blk = UserBlock::new(block_or_enum!(recv, args, block));
+        let index = std::sync::atomic::AtomicI64::new(0);
+        let each = blk.clone();
+        for_each(Src::forwarding(recv, args), move |yielded| {
+            let i = index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            each.call(&[pack(yielded), RubyValue::Int(i)])
         })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
-        }
-        Ok(recv.clone())
+        blk.finish(|| recv.clone())
     }
     // sum(init = 0) { |elem| ... } -- CRuby's numeric ladder minus the
     // Rational leg: pure-Int accumulation, switching to Kahan-Babuska
@@ -1620,39 +1778,7 @@ ruby_module! {
     def "sort_by" arity 0 (recv, *args, &block) {
         reject_args(args)?;
         let blk = block_or_enum!(recv, args, block);
-        let items = collect_elements(Src::sending(recv))?;
-        // Decorate-sort-undecorate, keys ordered by rb_cmp. `sort_by_i`
-        // watches the keys go by and picks the sort from what it saw, so the
-        // bits are collected here, one key at a time, the same way.
-        let mut decorated: Vec<(RubyValue, RubyValue)> = Vec::with_capacity(items.len());
-        let mut uniform = 0b111u8;
-        for e in items {
-            let key = blk.call(e.raw())?;
-            uniform &= crate::builtins::sort::uniform_bits(&key);
-            decorated.push((key, e.packed));
-        }
-        if uniform != 0 {
-            crate::builtins::sort::uniform_intro_sort(&mut decorated)?;
-        } else {
-            // The OPERANDS are load-bearing: CRuby's `sort_by_cmp` names the
-            // pair it was handed, and reaching it through the same
-            // `ruby_qsort` call order is what makes `comparison of Float with
-            // NaN failed` name the same two values ruby does.
-            let mut failed: Option<(RubyValue, RubyValue)> = None;
-            crate::builtins::sort::ruby_qsort(&mut decorated, |a, b| match a.0.rb_cmp(&b.0) {
-                Some(c) => c.cmp(&0),
-                None => {
-                    failed.get_or_insert_with(|| (a.0.clone(), b.0.clone()));
-                    std::cmp::Ordering::Equal
-                }
-            });
-            if let Some((x, y)) = failed {
-                return Err(crate::value::cmp_error(&x, &y));
-            }
-        }
-        Ok(RubyValue::Array(array_new(
-            decorated.into_iter().map(|(_, e)| e).collect(),
-        )))
+        Ok(RubyValue::Array(array_new(sort_by_own(Src::sending(recv), &blk)?)))
     }
     def "min_by"(recv, *args, &block) {
         min_max_by(recv, args, block, true)
@@ -1665,67 +1791,85 @@ ruby_module! {
     }
     def "group_by" arity 0 (recv, *args, &block) {
         reject_args(args)?;
-        let blk = block_or_enum!(recv, args, block);
-        let items = collect_elements(Src::sending(recv))?;
-        let groups = crate::hash_new(Vec::new());
-        for e in items {
-            let key = blk.call(e.raw())?;
-            let e = e.packed;
-            let bucket = crate::hash_get(&groups, &key);
-            match bucket {
-                RubyValue::Array(a) => {
-                    a.lock().push(e);
+        let blk = UserBlock::new(block_or_enum!(recv, args, block));
+        let key_of = blk.clone();
+        let groups = fold_each(
+            Src::sending(recv),
+            crate::hash_new(Vec::new()),
+            move |yielded| Ok((key_of.call_packed(yielded)?, pack(yielded))),
+            |groups, (key, e)| {
+                match crate::hash_get(groups, &key) {
+                    RubyValue::Array(a) => a.lock().push(e),
+                    _ => {
+                        crate::hash_set(groups, key, RubyValue::Array(array_new(vec![e])));
+                    }
                 }
-                _ => {
-                    crate::hash_set(&groups, key, RubyValue::Array(array_new(vec![e])));
-                }
-            }
-        }
-        Ok(RubyValue::Hash(groups))
+                Ok(())
+            },
+        )?;
+        blk.finish(|| RubyValue::Hash(groups))
     }
     def "partition" arity 0 (recv, *args, &block) {
         reject_args(args)?;
-        let blk = block_or_enum!(recv, args, block);
-        let items = collect_elements(Src::sending(recv))?;
-        let (mut yes, mut no) = (Vec::new(), Vec::new());
-        for e in items {
-            if blk.call(e.raw())?.truthy() {
-                yes.push(e.packed);
-            } else {
-                no.push(e.packed);
-            }
-        }
-        Ok(RubyValue::Array(array_new(vec![
-            RubyValue::Array(array_new(yes)),
-            RubyValue::Array(array_new(no)),
-        ])))
+        let blk = UserBlock::new(block_or_enum!(recv, args, block));
+        let test = blk.clone();
+        let (yes, no) = fold_each(
+            Src::sending(recv),
+            (Vec::new(), Vec::new()),
+            move |yielded| Ok((test.call_packed(yielded)?.truthy(), pack(yielded))),
+            |(yes, no): &mut (Vec<RubyValue>, Vec<RubyValue>), (hit, e)| {
+                if hit { yes.push(e) } else { no.push(e) }
+                Ok(())
+            },
+        )?;
+        blk.finish(|| {
+            RubyValue::Array(array_new(vec![
+                RubyValue::Array(array_new(yes)),
+                RubyValue::Array(array_new(no)),
+            ]))
+        })
     }
     def "flat_map" arity 0 | "collect_concat" arity 0 (recv, *args, &block) {
         reject_args(args)?;
-        let blk = block_or_enum!(recv, args, block);
-        let items = collect_elements(Src::sending(recv))?;
-        let mut out = Vec::new();
-        for e in items {
-            match blk.call(e.raw())? {
-                // ONE level of flattening (real Ruby's rule).
-                RubyValue::Array(a) => out.extend(a.lock().iter().cloned()),
-                other => out.push(other),
-            }
-        }
-        Ok(RubyValue::Array(array_new(out)))
+        let blk = UserBlock::new(block_or_enum!(recv, args, block));
+        let map = blk.clone();
+        let items = fold_each(
+            Src::sending(recv),
+            Vec::new(),
+            // ONE level of flattening, of anything that converts to an Array.
+            move |yielded| {
+                let v = map.call(yielded)?;
+                Ok(match crate::builtins::convert::check_to_ary(&v)? {
+                    Some(RubyValue::Array(a)) => (Some(a), v),
+                    _ => (None, v),
+                })
+            },
+            |out: &mut Vec<RubyValue>, (many, one)| {
+                match many {
+                    Some(a) => out.extend(a.lock().iter().cloned()),
+                    None => out.push(one),
+                }
+                Ok(())
+            },
+        )?;
+        blk.finish(|| RubyValue::Array(array_new(items)))
     }
     def "filter_map" arity 0 (recv, *args, &block) {
         reject_args(args)?;
-        let blk = block_or_enum!(recv, args, block);
-        let items = collect_elements(Src::sending(recv))?;
-        let mut out = Vec::new();
-        for e in items {
-            let mapped = blk.call(e.raw())?;
-            if mapped.truthy() {
-                out.push(mapped);
-            }
-        }
-        Ok(RubyValue::Array(array_new(out)))
+        let blk = UserBlock::new(block_or_enum!(recv, args, block));
+        let map = blk.clone();
+        let items = fold_each(
+            Src::sending(recv),
+            Vec::new(),
+            move |yielded| map.call(yielded),
+            |out: &mut Vec<RubyValue>, v| {
+                if v.truthy() {
+                    out.push(v);
+                }
+                Ok(())
+            },
+        )?;
+        blk.finish(|| RubyValue::Array(array_new(items)))
     }
     // each_slice / each_cons stream a rolling buffer rather than collecting the
     // whole source and then calling `.chunks`/`.windows` on it. The blockless
@@ -1734,13 +1878,10 @@ ruby_module! {
     // collecting body would hang `(1..).each_slice(2).first(2)`.
     def "each_slice" arity 1 (recv, *args, &block) {
         let n = slice_size(args, "each_slice")?;
-        let blk = block_or_enum!(recv, args, block);
-        // Kept for the short final slice, after the driver has consumed its clone.
-        let tail_blk = blk.clone();
+        let blk = UserBlock::new(block_or_enum!(recv, args, block));
+        let each = blk.clone();
         let buf: Arc<Mutex<Vec<RubyValue>>> = Arc::new(Mutex::new(Vec::with_capacity(n)));
         let buf2 = buf.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
         for_each(Src::sending(recv), move |yielded| {
             // Never hold the buffer across the block call: the block may
             // re-enter this receiver.
@@ -1750,31 +1891,25 @@ ruby_module! {
                 (b.len() >= n).then(|| std::mem::take(&mut *b))
             };
             match full {
-                Some(chunk) => yield_block(&blk, &[RubyValue::Array(array_new(chunk))], &brk2),
+                Some(chunk) => each.call(&[RubyValue::Array(array_new(chunk))]),
                 None => Ok(RubyValue::Nil),
             }
         })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
-        }
+        blk.settle()?;
         // A short final slice still yields (CRuby pads nothing and drops nothing).
         let tail = std::mem::take(&mut *buf.lock());
         if !tail.is_empty() {
-            match tail_blk.call(&[RubyValue::Array(array_new(tail))]) {
-                Err(Signal::Break(v)) => return Ok(v),
-                other => other?,
-            };
+            blk.proc_.call(&[RubyValue::Array(array_new(tail))])?;
         }
         // The block form answers the receiver (Ruby 3.1+), not nil.
         Ok(recv.clone())
     }
     def "each_cons" arity 1 (recv, *args, &block) {
         let n = slice_size(args, "each_cons")?;
-        let blk = block_or_enum!(recv, args, block);
+        let blk = UserBlock::new(block_or_enum!(recv, args, block));
+        let each = blk.clone();
         let win: Arc<Mutex<Vec<RubyValue>>> = Arc::new(Mutex::new(Vec::with_capacity(n)));
         let win2 = win.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
         for_each(Src::sending(recv), move |yielded| {
             // A sliding window: keep the last n, emit once it is full. Cloned
             // out under the lock so the block never sees the live buffer.
@@ -1787,36 +1922,27 @@ ruby_module! {
                 (w.len() == n).then(|| w.clone())
             };
             match full {
-                Some(window) => yield_block(&blk, &[RubyValue::Array(array_new(window))], &brk2),
+                Some(window) => each.call(&[RubyValue::Array(array_new(window))]),
                 None => Ok(RubyValue::Nil),
             }
         })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
-        }
         // Fewer than n elements in total: nothing is ever yielded.
         // The block form answers the receiver (Ruby 3.1+), not nil.
-        Ok(recv.clone())
+        blk.finish(|| recv.clone())
     }
     def "each_with_object" (recv, memo, &block) {
-        let blk = block_or_enum!(recv, __args, block);
+        let blk = UserBlock::new(block_or_enum!(recv, __args, block));
         let memo = memo.clone();
         // Drive the receiver's own `each` (rather than collect-then-iterate) so
         // the block runs INSIDE that `each` frame: a block-raised exception then
         // shows both the receiver's `each` C-frame and this
         // 'Enumerable#each_with_object' one, exactly as CRuby's backtrace does.
         let _frame = crate::frames::synthetic_c_frame("Enumerable#each_with_object");
-        let memo2 = memo.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
+        let (memo2, each) = (memo.clone(), blk.clone());
         for_each(Src::sending(recv), move |yielded| {
-            yield_block(&blk, &[pack(yielded), memo2.clone()], &brk2)?;
-            Ok(RubyValue::Nil)
+            each.call(&[pack(yielded), memo2.clone()])
         })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
-        }
-        Ok(memo)
+        blk.finish(|| memo)
     }
     def "take" arity 1 (recv, *args, &_block) {
         take_drop(Src::sending(recv), args, true)
@@ -1835,52 +1961,42 @@ ruby_module! {
     // Streams and stops at the hit, like `find` -- these two answer the same
     // question and only differ in what they report, so `find` terminating on
     // an endless source while `find_index` collected it first was a bug, not
-    // a design. The block form routes through `yield_block` so a `break` in
+    // a design. The block form routes through a [`UserBlock`] so a `break` in
     // the user's predicate is not read as the internal stop.
     def "find_index"(recv, *args, &block) {
-        if args.len() > 1 {
-            return Err(arity_err(args.len(), 1, Some(1)));
-        }
-        // No value AND no block: the Enumerator, as every other
-        // block-taking row answers.
-        if block.is_none() && args.is_empty() {
-            let _ = block_or_enum!(recv, "find_index", args, block.clone());
-        }
+        check_arity(args.len(), 0, Some(1))?;
+        warn_unused_block(args, &block);
         let needle = args.first().cloned();
-        let blk = match &block {
-            Some(RubyValue::Proc(p)) => Some(p.clone()),
-            _ => None,
+        let blk = match (&needle, block) {
+            (None, block) => Some(UserBlock::new(block_or_enum!(recv, args, block))),
+            (Some(_), _) => None,
         };
-        let hit: Arc<Mutex<Option<i64>>> = Arc::new(Mutex::new(None));
-        let hit2 = hit.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
-        let idx = Arc::new(Mutex::new(0i64));
-        let idx2 = idx.clone();
-        for_each(Src::sending(recv), move |yielded| {
-            let found = match &blk {
-                Some(p) => yield_block(p, yielded, &brk2)?.truthy(),
-                // The valueless form is rejected above, so `needle` is Some here.
-                None => crate::builtins::basic_object::rb_equal(
-                    &pack(yielded),
-                    needle.as_ref().expect("a value or a block"),
-                )?,
-            };
-            let mut i = idx2.lock();
-            if found {
-                *hit2.lock() = Some(*i);
-                return Err(Signal::Break(RubyValue::Nil));
-            }
-            *i += 1;
-            Ok(RubyValue::Nil)
-        })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
+        let test = blk.clone();
+        let found = fold_each(
+            Src::sending(recv),
+            (0i64, false),
+            move |yielded| match (&needle, &test) {
+                (Some(needle), _) => {
+                    crate::builtins::basic_object::rb_equal(&pack(yielded), needle)
+                }
+                (None, Some(p)) => Ok(p.call(yielded)?.truthy()),
+                (None, None) => Ok(false),
+            },
+            |(i, found): &mut (i64, bool), hit| {
+                if hit {
+                    *found = true;
+                    return Err(Signal::Break(RubyValue::Nil));
+                }
+                *i += 1;
+                Ok(())
+            },
+        )?;
+        if let Some(b) = blk {
+            b.settle()?;
         }
-        let found = *hit.lock();
         Ok(match found {
-            Some(i) => RubyValue::Int(i),
-            None => RubyValue::Nil,
+            (i, true) => RubyValue::Int(i),
+            _ => RubyValue::Nil,
         })
     }
     def "tally"(recv, *args, &_block) {
@@ -1892,36 +2008,80 @@ ruby_module! {
         // hash.
         let counts = match args.first() {
             None => crate::hash_new(Vec::new()),
-            Some(v) => crate::builtins::convert::to_rhash(v)?,
+            Some(v) => {
+                let h = crate::builtins::convert::to_rhash(v)?;
+                crate::builtins::hash::guard_hash_frozen(&RubyValue::Hash(h.clone()))?;
+                h
+            }
         };
-        let items = collect_packed(Src::sending(recv))?;
-        for e in items {
-            let n = match crate::hash_get(&counts, &e) {
-                RubyValue::Int(n) => n + 1,
-                _ => 1,
+        let answer = counts.clone();
+        for_each(Src::sending(recv), move |yielded| {
+            let e = pack(yielded);
+            let n = match crate::hash_lookup(&counts, &e) {
+                None => RubyValue::Int(1),
+                Some(RubyValue::Int(n)) if n < i64::MAX => RubyValue::Int(n + 1),
+                Some(n @ (RubyValue::Int(_) | RubyValue::BigInt(_))) => {
+                    send_value(&n, crate::symbol::wk::plus(), &[RubyValue::Int(1)], None)?
+                }
+                Some(other) => {
+                    return Err(type_error!(
+                        "wrong argument type {} (expected Integer)",
+                        crate::builtins::convert_name_of(&other)
+                    ));
+                }
             };
-            crate::hash_set(&counts, e, RubyValue::Int(n));
-        }
-        Ok(RubyValue::Hash(counts))
+            crate::hash_set(&counts, e, n);
+            Ok(RubyValue::Nil)
+        })?;
+        Ok(RubyValue::Hash(answer))
     }
-    def "uniq" arity 0 (recv, *args, &_block) {
+    def "uniq" arity 0 (recv, *args, &block) {
         reject_args(args)?;
-        let items = collect_packed(Src::sending(recv))?;
+        let blk = UserBlock::given(block);
+        let key_of = blk.clone();
         // `eql?`/`hash`, like `Array#uniq` -- not `==`, so `[1.0, 1]` keeps
         // both.
-        let mut seen = crate::FSet::default();
-        let mut out: Vec<RubyValue> = Vec::new();
-        for e in items {
-            if seen.insert(crate::collections::hash_key(&e)) {
-                out.push(e);
-            }
+        let (_, items) = fold_each(
+            Src::sending(recv),
+            (crate::FSet::default(), Vec::new()),
+            move |yielded| {
+                let e = pack(yielded);
+                let key = match &key_of {
+                    Some(b) => crate::collections::hash_key(&b.call(yielded)?),
+                    None => crate::collections::hash_key(&e),
+                };
+                Ok((key, e))
+            },
+            |(seen, out): &mut (crate::FSet<_>, Vec<RubyValue>), (key, e)| {
+                if seen.insert(key) {
+                    out.push(e);
+                }
+                Ok(())
+            },
+        )?;
+        if let Some(b) = blk {
+            b.settle()?;
         }
-        Ok(RubyValue::Array(array_new(out)))
+        Ok(RubyValue::Array(array_new(items)))
     }
     def "to_h"(recv, *args, &block) {
-        reject_args(args)?;
-        let items = collect_elements(Src::sending(recv))?;
-        let pairs = to_h_pairs(items.iter().map(|e| (e.raw(), &e.packed)), &block)?;
+        let blk = UserBlock::given(block);
+        let map = blk.clone();
+        let pairs = fold_each(
+            Src::forwarding(recv, args),
+            Vec::new(),
+            move |yielded| match &map {
+                Some(b) => to_h_pair(&b.call(yielded)?, None),
+                None => to_h_pair(&pack(yielded), None),
+            },
+            |out: &mut Vec<(RubyValue, RubyValue)>, pair| {
+                out.push(pair);
+                Ok(())
+            },
+        )?;
+        if let Some(b) = blk {
+            b.settle()?;
+        }
         Ok(RubyValue::Hash(crate::hash_new(pairs)))
     }
     def "reverse_each"(recv, *args, &block) {
@@ -1950,26 +2110,52 @@ ruby_module! {
     // empty receiver (not `[]`).
     def "minmax_by" arity 0 (recv, *args, &block) {
         reject_args(args)?;
-        let blk = block_or_enum!(recv, args, block);
-        let mut lo: Option<(RubyValue, RubyValue)> = None;
-        let mut hi: Option<(RubyValue, RubyValue)> = None;
-        for e in collect_packed(Src::sending(recv))? {
-            let k = blk.call(std::slice::from_ref(&e))?;
-            if lo
-                .as_ref()
-                .is_none_or(|(bk, _)| k.rb_cmp(bk).is_some_and(|o| o < 0))
-            {
-                lo = Some((k.clone(), e.clone()));
+        let blk = UserBlock::new(block_or_enum!(recv, args, block));
+        let key_of = blk.clone();
+        type Best = Option<(RubyValue, RubyValue)>;
+        // Taken in PAIRS, as `minmax_by_i` does: one comparison orders the
+        // two, and each then only has to beat one bound.
+        fn absorb(
+            (lo, hi): (&mut Best, &mut Best),
+            low: (RubyValue, RubyValue),
+            high: (RubyValue, RubyValue),
+        ) -> Result<(), Signal> {
+            let (Some(min), Some(max)) = (&lo, &hi) else {
+                (*lo, *hi) = (Some(low), Some(high));
+                return Ok(());
+            };
+            let lowers = crate::value::cmp_or_raise(&low.0, &min.0)? < 0;
+            let raises = crate::value::cmp_or_raise(&high.0, &max.0)? > 0;
+            if lowers {
+                *lo = Some(low);
             }
-            if hi
-                .as_ref()
-                .is_none_or(|(bk, _)| k.rb_cmp(bk).is_some_and(|o| o > 0))
-            {
-                hi = Some((k, e));
+            if raises {
+                *hi = Some(high);
             }
+            Ok(())
         }
-        let pick = |o: Option<(RubyValue, RubyValue)>| o.map_or(RubyValue::Nil, |(_, v)| v);
-        Ok(RubyValue::Array(array_new(vec![pick(lo), pick(hi)])))
+        let (last, mut lo, mut hi) = fold_each(
+            Src::sending(recv),
+            (None, None, None),
+            move |yielded| Ok((key_of.call_packed(yielded)?, pack(yielded))),
+            |(last, lo, hi): &mut (Best, Best, Best), e| {
+                let Some(prev) = last.take() else {
+                    *last = Some(e);
+                    return Ok(());
+                };
+                match crate::value::cmp_or_raise(&prev.0, &e.0)? {
+                    0 => absorb((lo, hi), prev.clone(), prev),
+                    c if c < 0 => absorb((lo, hi), prev, e),
+                    _ => absorb((lo, hi), e, prev),
+                }
+            },
+        )?;
+        blk.settle()?;
+        if let Some(e) = last {
+            absorb((&mut lo, &mut hi), e.clone(), e)?;
+        }
+        let pick = |o: Best| o.map_or(RubyValue::Nil, |(_, v)| v);
+        blk.finish(|| RubyValue::Array(array_new(vec![pick(lo), pick(hi)])))
     }
     // `each_entry` -- like `each`, but yields the PACKED element where `each`
     // passes the raw values through. That is the entire difference, and it is
@@ -1982,100 +2168,75 @@ ruby_module! {
     //
     // Answers the receiver.
     def "each_entry"(recv, *args, &block) {
-        reject_args(args)?;
-        let blk = block_or_enum!(recv, args, block);
-        for e in collect_packed(Src::sending(recv))? {
-            blk.call(&[e])?;
-        }
-        Ok(recv.clone())
+        let blk = UserBlock::new(block_or_enum!(recv, args, block));
+        let each = blk.clone();
+        for_each(Src::forwarding(recv, args), move |yielded| each.call_packed(yielded))?;
+        blk.finish(|| recv.clone())
     }
     // `chunk { |x| key }` -- groups CONSECUTIVE elements sharing a `==`-equal
-    // block key into `[key, [elements...]]` pairs. Like the other slicing
-    // methods here, the result materializes as an Array (responding to the
-    // Array/Enumerable surface a real Enumerator would).
+    // block key into `[key, [elements...]]` pairs, lazily (see [`chunked`]).
     def "chunk" arity 0 (recv, *args, &block) {
         reject_args(args)?;
         let blk = block_or_enum!(recv, args, block);
-        let items = collect_packed(Src::sending(recv))?;
-        let mut out: Vec<RubyValue> = Vec::new();
-        let mut cur_key: Option<RubyValue> = None;
-        let mut cur: Vec<RubyValue> = Vec::new();
-        let flush = |key: Option<RubyValue>, cur: &mut Vec<RubyValue>, out: &mut Vec<RubyValue>| {
-            if let Some(k) = key {
-                out.push(RubyValue::Array(array_new(vec![
-                    k,
-                    RubyValue::Array(array_new(std::mem::take(cur))),
-                ])));
-            }
-        };
-        for e in items {
-            let key = blk.call(std::slice::from_ref(&e))?;
-            let sym = matches!(&key, RubyValue::Symbol(s) if matches!(s.name().as_str(), "_separator" | "_alone"));
-            // `nil`/`:_separator` DROP the element and end the current run; the
-            // next element starts a fresh chunk (CRuby's chunk semantics).
-            if matches!(&key, RubyValue::Nil)
-                || matches!(&key, RubyValue::Symbol(s) if s.name() == "_separator")
-            {
-                flush(cur_key.take(), &mut cur, &mut out);
-                continue;
-            }
-            // `:_alone` never merges, even with an adjacent `:_alone`.
-            let alone = sym && matches!(&key, RubyValue::Symbol(s) if s.name() == "_alone");
-            let same = !alone
-                && match cur_key.as_ref() {
-                    Some(k) => crate::builtins::basic_object::rb_equal(k, &key)?,
-                    None => false,
-                };
-            if !same {
-                flush(cur_key.take(), &mut cur, &mut out);
-                cur_key = Some(key);
-            }
-            cur.push(e);
-        }
-        flush(cur_key.take(), &mut cur, &mut out);
-        Ok(RubyValue::Array(array_new(out)))
+        Ok(chunked(recv, blk))
     }
     // `zip(*others)` -- pairs each element of the receiver with the same-index
     // element of every `other` (nil past an `other`'s end), returning the Array
     // of tuples, or yielding each tuple to a block and answering nil.
     def "zip"(recv, *args, &block) {
-        let RubyValue::Array(base) = collect_to_a(Src::sending(recv))? else {
-            unreachable!("to_a always answers an Array")
-        };
-        let base = base.lock().clone();
-        let mut others: Vec<Vec<RubyValue>> = Vec::with_capacity(args.len());
-        for other in args {
-            let arr = match other {
-                RubyValue::Array(a) => a.lock().to_vec(),
-                _ => {
-                    let v = send_value(other, crate::Symbol::intern("to_a"), &[], None)?;
-                    match v {
-                        RubyValue::Array(a) => a.lock().to_vec(),
-                        _ => Vec::new(),
-                    }
-                }
-            };
-            others.push(arr);
-        }
-        let tuples: Vec<RubyValue> = base
+        let columns = args
             .iter()
-            .enumerate()
-            .map(|(i, e)| {
-                let mut tuple = Vec::with_capacity(1 + others.len());
-                tuple.push(e.clone());
-                for o in &others {
-                    tuple.push(o.get(i).cloned().unwrap_or(RubyValue::Nil));
+            .map(crate::builtins::convert::check_to_ary)
+            .collect::<Result<Option<Vec<_>>, _>>()?;
+        // One that is not an Array makes ruby read them ALL through external
+        // enumerators, one element per row, so an endless one is fine.
+        let columns = match columns {
+            Some(columns) => columns,
+            None => args.iter().map(external_each).collect::<Result<_, _>>()?,
+        };
+        let blk = UserBlock::given(block);
+        let each = blk.clone();
+        let at = std::sync::atomic::AtomicUsize::new(0);
+        let done: Vec<std::sync::atomic::AtomicBool> =
+            columns.iter().map(|_| false.into()).collect();
+        let rows = fold_each(
+            Src::sending(recv),
+            Vec::new(),
+            move |yielded| {
+                use std::sync::atomic::Ordering::Relaxed;
+                let i = at.fetch_add(1, Relaxed);
+                let mut row = Vec::with_capacity(1 + columns.len());
+                row.push(pack(yielded));
+                for (column, done) in columns.iter().zip(&done) {
+                    row.push(match column {
+                        RubyValue::Array(a) => a.lock().get(i).cloned().unwrap_or(RubyValue::Nil),
+                        RubyValue::Enumerator(e) if !done.load(Relaxed) => {
+                            match crate::builtins::enumerator::pull_next(e)? {
+                                Some(vals) => pack(&vals),
+                                None => {
+                                    done.store(true, Relaxed);
+                                    RubyValue::Nil
+                                }
+                            }
+                        }
+                        _ => RubyValue::Nil,
+                    });
                 }
-                RubyValue::Array(array_new(tuple))
-            })
-            .collect();
-        if let Some(RubyValue::Proc(p)) = &block {
-            for t in tuples {
-                p.call(&[t])?;
-            }
-            return Ok(RubyValue::Nil);
+                let row = RubyValue::Array(array_new(row));
+                match &each {
+                    Some(b) => b.call(&[row]).map(|_| None),
+                    None => Ok(Some(row)),
+                }
+            },
+            |out: &mut Vec<RubyValue>, row| {
+                out.extend(row);
+                Ok(())
+            },
+        )?;
+        match blk {
+            Some(b) => b.finish(|| RubyValue::Nil),
+            None => Ok(RubyValue::Array(array_new(rows))),
         }
-        Ok(RubyValue::Array(array_new(tuples)))
     }
     // `compact` -- the receiver's elements as an Array with every `nil` dropped.
     def "compact" arity 0 (recv, *args, &_block) {
@@ -2090,31 +2251,41 @@ ruby_module! {
     // is omitted); a blockless call answers an Enumerator. An empty receiver
     // (or `n <= 0`) yields nothing and returns nil.
     def "cycle"(recv, *args, &block) {
+        check_arity(args.len(), 0, Some(1))?;
+        let blk = UserBlock::new(block_or_enum!(recv, args, block));
         let times = match args.first() {
             None | Some(RubyValue::Nil) => None,
             Some(v) => Some(crate::builtins::convert::to_index(v)?),
         };
-        let p = block_or_enum!(recv, args, block);
-        let RubyValue::Array(all) = collect_to_a(Src::sending(recv))? else {
-            unreachable!("to_a always answers an Array")
-        };
-        let items = all.lock().clone();
+        if times.is_some_and(|n| n <= 0) {
+            return Ok(RubyValue::Nil);
+        }
+        // The first round yields as it reads, so a receiver whose `each`
+        // never ends still yields.
+        let each = blk.clone();
+        let items = fold_each(
+            Src::sending(recv),
+            Vec::new(),
+            move |yielded| {
+                each.call_packed(yielded)?;
+                Ok(yielded.to_vec())
+            },
+            |out: &mut Vec<Vec<RubyValue>>, e| {
+                out.push(e);
+                Ok(())
+            },
+        )?;
+        blk.settle()?;
         if items.is_empty() {
             return Ok(RubyValue::Nil);
         }
-        match times {
-            Some(n) => {
-                for _ in 0..n.max(0) {
-                    for e in &items {
-                        p.call(std::slice::from_ref(e))?;
-                    }
-                }
+        let mut round = 1i64;
+        while times.is_none_or(|n| round < n) {
+            for e in &items {
+                blk.call_packed(e)
+                    .or_else(|sig| blk.settle().and(Err(sig)))?;
             }
-            None => loop {
-                for e in &items {
-                    p.call(std::slice::from_ref(e))?;
-                }
-            },
+            round = round.saturating_add(1);
         }
         Ok(RubyValue::Nil)
     }
@@ -2334,6 +2505,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        let out = enumerable_send(&out, "to_a", &[], None).unwrap().unwrap();
         assert_eq!(out.inspect_string(), "[[1, 2, 3]]");
     }
 

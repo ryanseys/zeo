@@ -65,7 +65,7 @@ pub(crate) use frames::{
 };
 pub(crate) use lock::OverlayLock;
 use resolver::{clear_extended_name, immediate_kind, record_extended_names, walk_runtime_class};
-pub(crate) use resolver::{coerce_method_body, coerce_method_name, runtime_class_method};
+pub(crate) use resolver::{coerce_method_body, coerce_method_name, resolve_singleton, runtime_class_method};
 pub use resolver::{
     extended_name_source, has_singleton_class, has_singleton_prepend,
     inherited_overlay_class_method, inherited_singleton_prepend, object_has_singleton_method,

@@ -295,11 +295,6 @@ fn float_step_count(beg: f64, end: f64, unit: f64, excl: bool) -> f64 {
     n + 1.0
 }
 
-/// Every `step_*` helper below is reached only from a sequence whose three
-/// slots the constructor already checked, so a non-numeric one is a bug here
-/// rather than a Ruby-level error.
-const NUMERIC_OPERANDS: &str = "an arithmetic sequence's operands are numeric";
-
 /// A beginless sequence has nothing to walk from; CRuby reports it as the
 /// coercion failure the first arithmetic would have raised.
 fn need_begin(begin: &RubyValue) -> Result<(), Signal> {
@@ -325,6 +320,9 @@ pub(crate) fn step_walk(
     mut f: impl FnMut(&RubyValue) -> Result<(), Signal>,
 ) -> Result<(), Signal> {
     need_begin(begin)?;
+    if lane(begin).is_none() || lane(step).is_none() || end.is_some_and(|e| lane(e).is_none()) {
+        return generic_step_walk(begin, end, step, exclude_end, f);
+    }
     // The limit has to be COMPARABLE with the start, and ruby says so when the
     // walk RUNS rather than when it is built -- `1.step("z", 1)` answers an
     // Enumerator, and driving it raises. Without this the walk simply yielded
@@ -347,6 +345,15 @@ pub(crate) fn step_walk(
             None => f64::INFINITY,
         };
         let n = float_step_count(beg, fin, unit, exclude_end);
+        // An infinite stride takes one step at most, and `0 * Infinity` is no
+        // way to say where it starts; a zero stride never leaves.
+        if unit.is_infinite() {
+            return if n > 0.0 {
+                f(&RubyValue::Float(beg))
+            } else {
+                Ok(())
+            };
+        }
         let mut i = 0.0f64;
         while i < n {
             let d = i * unit + beg;
@@ -374,9 +381,48 @@ pub(crate) fn step_walk(
             }
         }
         f(&cur)?;
-        cur = num_add(&cur, step).expect("an arithmetic sequence's operands are numeric")?;
+        cur = num_coerce_bin(&cur, step, num_add(&cur, step), "+")?;
     }
     Ok(())
+}
+
+/// [`step_walk`] when a slot is a user's own numeric type: nothing but `<`,
+/// `>` and `+`, sent -- CRuby's `num_step` tail. A Float in any slot still
+/// moves the whole walk into Floats, converting the others.
+fn generic_step_walk(
+    begin: &RubyValue,
+    end: Option<&RubyValue>,
+    step: &RubyValue,
+    exclude_end: bool,
+    mut f: impl FnMut(&RubyValue) -> Result<(), Signal>,
+) -> Result<(), Signal> {
+    let descending = is_negative(step)?;
+    if float_step_lane(begin, end, step) {
+        let as_float = |v: &RubyValue| Ok::<_, Signal>(num_to_f64_unchecked(&to_float(v)?));
+        let (beg, unit) = (as_float(begin)?, as_float(step)?);
+        let fin = match end {
+            Some(e) => as_float(e)?,
+            None if unit < 0.0 => f64::NEG_INFINITY,
+            None => f64::INFINITY,
+        };
+        let floats = [beg, fin, unit].map(RubyValue::Float);
+        let each: &mut dyn FnMut(&RubyValue) -> Result<(), Signal> = &mut f;
+        return step_walk(&floats[0], Some(&floats[1]), &floats[2], exclude_end, each);
+    }
+    let past = if descending { "<" } else { ">" };
+    let mut cur = begin.clone();
+    loop {
+        if let Some(end) = end {
+            if send(&cur, past, std::slice::from_ref(end))?.truthy() {
+                return Ok(());
+            }
+            if exclude_end && crate::builtins::basic_object::rb_equal(&cur, end)? {
+                return Ok(());
+            }
+        }
+        f(&cur)?;
+        cur = send(&cur, "+", std::slice::from_ref(step))?;
+    }
 }
 
 /// `(end - begin).div(step)` across the tower -- how many hops separate the
@@ -388,14 +434,21 @@ pub(crate) fn step_hops(
     end: &RubyValue,
     step: &RubyValue,
 ) -> Result<RubyValue, Signal> {
-    let span = num_sub(end, begin).expect(NUMERIC_OPERANDS)?;
+    if [begin, end, step].iter().any(|v| lane(v).is_none()) {
+        let span = send(end, "-", std::slice::from_ref(begin))?;
+        return send(&span, "div", std::slice::from_ref(step));
+    }
+    let span = num_coerce_bin(end, begin, num_sub(end, begin), "-")?;
     if float_step_lane(begin, Some(end), step) {
         let q = num_to_f64_unchecked(&span) / num_to_f64_unchecked(step);
         return crate::builtins::float::float_to_integer(q.floor());
     }
-    Ok(num_floor_exact(
-        &num_quo(&span, step).expect(NUMERIC_OPERANDS)?,
-    ))
+    Ok(num_floor_exact(&num_coerce_bin(
+        &span,
+        step,
+        num_quo(&span, step),
+        "quo",
+    )?))
 }
 
 /// The i-th element of the same walk: `begin + i * step`. What
@@ -405,8 +458,34 @@ pub(crate) fn step_nth(
     step: &RubyValue,
     i: &RubyValue,
 ) -> Result<RubyValue, Signal> {
-    let offset = num_mul(i, step).expect(NUMERIC_OPERANDS)?;
-    num_add(begin, &offset).expect(NUMERIC_OPERANDS)
+    let offset = num_coerce_bin(i, step, num_mul(i, step), "*")?;
+    match num_add(begin, &offset) {
+        Some(r) => r,
+        None => send(begin, "+", &[offset]),
+    }
+}
+
+/// [`step_size`] when a slot is a user's own numeric type, by the same sends
+/// CRuby's `ruby_num_interval_step_size` makes.
+fn generic_step_size(
+    begin: &RubyValue,
+    end: &RubyValue,
+    step: &RubyValue,
+    exclude_end: bool,
+) -> Result<RubyValue, Signal> {
+    let past = if is_negative(step)? { "<" } else { ">" };
+    if send(begin, past, std::slice::from_ref(end))?.truthy() {
+        return Ok(RubyValue::Int(0));
+    }
+    let span = send(end, "-", std::slice::from_ref(begin))?;
+    let hops = send(&span, "div", std::slice::from_ref(step))?;
+    if exclude_end {
+        let last = send(begin, "+", &[send(&hops, "*", std::slice::from_ref(step))?])?;
+        if !send(end, past, &[last])?.truthy() {
+            return Ok(hops);
+        }
+    }
+    send(&hops, "+", &[RubyValue::Int(1)])
 }
 
 /// How many elements the same walk yields, WITHOUT walking -- CRuby computes
@@ -422,6 +501,9 @@ pub(crate) fn step_size(
     let Some(end) = end else {
         return Ok(RubyValue::Float(f64::INFINITY));
     };
+    if [begin, end, step].iter().any(|v| lane(v).is_none()) {
+        return generic_step_size(begin, end, step, exclude_end);
+    }
     if float_step_lane(begin, Some(end), step) {
         let n = float_step_count(
             num_to_f64_unchecked(begin),
@@ -451,7 +533,7 @@ pub(crate) fn step_size(
             return Ok(hops);
         }
     }
-    num_add(&hops, &RubyValue::Int(1)).expect(NUMERIC_OPERANDS)
+    send(&hops, "+", &[RubyValue::Int(1)])
 }
 
 /// `a <=> b` across the tower. Outer `None` = not a numeric pair; inner
@@ -572,16 +654,27 @@ ruby_class! {
     include zeo_abi::COMPARABLE_CLASS;
 
     def "zero?" (recv) {
-        Ok(RubyValue::Bool(num_eq(recv, &RubyValue::Int(0)).unwrap_or(false)))
+        let zero = RubyValue::Int(0);
+        Ok(RubyValue::Bool(match num_eq(recv, &zero) {
+            Some(b) => b,
+            None => crate::builtins::basic_object::rb_equal(recv, &zero)?,
+        }))
     }
     def "positive?" (recv) {
-        Ok(RubyValue::Bool(matches!(num_cmp(recv, &RubyValue::Int(0)), Some(Some(1)))))
+        Ok(RubyValue::Bool(match num_cmp(recv, &RubyValue::Int(0)) {
+            Some(o) => o == Some(1),
+            None => compare_with_zero(recv, ">")?,
+        }))
     }
     def "negative?" (recv) {
-        Ok(RubyValue::Bool(matches!(num_cmp(recv, &RubyValue::Int(0)), Some(Some(-1)))))
+        Ok(RubyValue::Bool(is_negative(recv)?))
     }
     def "nonzero?" (recv) {
-        Ok(if num_eq(recv, &RubyValue::Int(0)).unwrap_or(false) {
+        let zero = match num_eq(recv, &RubyValue::Int(0)) {
+            Some(b) => b,
+            None => send(recv, "zero?", &[])?.truthy(),
+        };
+        Ok(if zero {
             RubyValue::Nil
         } else {
             recv.clone()
@@ -610,7 +703,7 @@ ruby_class! {
     def "polar" (recv) {
         let magnitude =
             crate::dispatch::send_value(recv, crate::Symbol::intern("abs"), &[], None)?;
-        let angle = if points_negative(recv) {
+        let angle = if points_negative(recv)? {
             RubyValue::Float(std::f64::consts::PI)
         } else {
             RubyValue::Int(0)
@@ -618,7 +711,10 @@ ruby_class! {
         Ok(RubyValue::Array(crate::array_new(vec![magnitude, angle])))
     }
     def "abs2" (recv) {
-        num_mul(recv, recv).expect("numeric receiver")
+        match num_mul(recv, recv) {
+            Some(r) => r,
+            None => send(recv, "*", std::slice::from_ref(recv)),
+        }
     }
     def "conj" | "conjugate" (recv) {
         Ok(recv.clone())
@@ -630,21 +726,26 @@ ruby_class! {
         if matches!(recv, RubyValue::Float(f) if f.is_nan()) {
             return Ok(recv.clone());
         }
-        Ok(if points_negative(recv) {
+        Ok(if points_negative(recv)? {
             RubyValue::Float(std::f64::consts::PI)
         } else {
             RubyValue::Int(0)
         })
     }
     def "divmod" (recv, arg) {
+        if lane(recv).is_none() {
+            let q = send(recv, "div", std::slice::from_ref(arg))?;
+            let r = send(recv, "%", std::slice::from_ref(arg))?;
+            return Ok(RubyValue::Array(crate::array_new(vec![q, r])));
+        }
+        if lane(arg).is_none() {
+            return num_coerce_bin(recv, arg, None, "divmod");
+        }
         // Float lane: CRuby's coupled `flo_divmod` adjusts the quotient and the
         // remainder together at a sign boundary, so `7.0.divmod(-Infinity)` is
         // `[-1, -Infinity]`, not `[0, -Infinity]` -- an independent floor of
         // `7.0 / -Infinity` (== -0.0) would answer 0.
         if matches!(lane(recv), Some(NumLane::Flo)) || matches!(lane(arg), Some(NumLane::Flo)) {
-            if lane(recv).is_none() || lane(arg).is_none() {
-                return Err(coercion_error(recv, arg));
-            }
             let x = num_to_f64_unchecked(recv);
             let y = num_to_f64_unchecked(arg);
             if y == 0.0 {
@@ -697,15 +798,29 @@ ruby_class! {
         Ok(RubyValue::Array(crate::array_new(vec![q, r])))
     }
     def "fdiv" (recv, arg) {
-        if lane(arg).is_none() || matches!( *arg, RubyValue::Complex(_)) {
-            return Err(coercion_error(recv, arg));
+        if lane(recv).is_none() || matches!(recv, RubyValue::Complex(_)) {
+            return send(&to_float(recv)?, "/", std::slice::from_ref(arg));
+        }
+        if lane(arg).is_none() || matches!(arg, RubyValue::Complex(_)) {
+            let x = RubyValue::Float(num_to_f64_unchecked(recv));
+            return send(&x, "/", std::slice::from_ref(arg));
         }
         Ok(RubyValue::Float(
             num_to_f64_unchecked(recv) / num_to_f64_unchecked(arg),
         ))
     }
     def "quo" (recv, arg) {
-        num_quo(recv, arg).ok_or_else(|| coercion_error(recv, arg))?
+        if let Some(r) = num_quo(recv, arg) {
+            return r;
+        }
+        if lane(recv).is_some() {
+            return num_coerce_bin(recv, arg, None, "quo");
+        }
+        if matches!(arg, RubyValue::Float(_)) {
+            return send(recv, "fdiv", std::slice::from_ref(arg));
+        }
+        let exact = crate::builtins::convert::convert(recv, "Rational", "to_r")?;
+        send(&exact, "/", std::slice::from_ref(arg))
     }
     def "remainder" (recv, arg) {
         // a - b*(a/b).truncate -- the truncated-division counterpart of %
@@ -723,8 +838,8 @@ ruby_class! {
                 Ok(crate::builtins::integer::int_value(&a - &b * (&a / &b)))
             }
             _ => {
-                if lane(arg).is_none() {
-                    return Err(coercion_error(recv, arg));
+                if lane(recv).is_none() || lane(arg).is_none() {
+                    return generic_remainder(recv, arg);
                 }
                 // Exact on the Rational lane (no Float operand): a - b*(a/b).truncate,
                 // so `(7/2).remainder(1/3)` is `(1/6)`, not a Float.
@@ -736,14 +851,7 @@ ruby_class! {
                     let bt = num_mul(arg, &t).ok_or_else(coerce)??;
                     return num_sub(recv, &bt).ok_or_else(coerce)?;
                 }
-                let (a, b) = (num_to_f64_unchecked(recv), num_to_f64_unchecked(arg));
-                // A zero divisor is ZeroDivisionError on this lane as well:
-                // `flo_remainder` reaches `rb_num_zerodiv` rather than letting
-                // the IEEE division answer NaN.
-                if b == 0.0 {
-                    return Err(crate::builtins::zero_division_error!("divided by 0"));
-                }
-                Ok(RubyValue::Float(a - b * (a / b).trunc()))
+                generic_remainder(recv, arg)
             }
         }
     }
@@ -772,9 +880,7 @@ ruby_class! {
     // `zero, x = self.coerce(0); zero - x` -- NOT `0 - self`, which would ask
     // the subclass to accept an Integer on the left.
     def "-@" (recv) {
-        let pair = send(recv, "coerce", &[RubyValue::Int(0)])?;
-        let (zero, x) = coerced_pair(&pair)?;
-        send(&zero, "-", &[x])
+        num_coerce_bin(&RubyValue::Int(0), recv, None, "-")
     }
     def "abs" | "magnitude" (recv) {
         if is_negative(recv)? {
@@ -788,7 +894,7 @@ ruby_class! {
         // The zero check comes FIRST, as `num_div`'s `rb_num_zerodiv` does.
         // Without it a Float receiver divided to Infinity and then died in
         // `floor` with FloatDomainError, where ruby says ZeroDivisionError.
-        if crate::dispatch::send_value(other, crate::Symbol::intern("=="), &[RubyValue::Int(0)], None)?.truthy() {
+        if crate::builtins::basic_object::rb_equal(&RubyValue::Int(0), other)? {
             return Err(crate::builtins::zero_division_error!("divided by 0"));
         }
         let q = send(recv, "/", std::slice::from_ref(other))?;
@@ -863,43 +969,26 @@ ruby_class! {
     // `1.step(2.0, 0.5)` works too.
     def "step" (recv, to?, by?, **opts, &block) {
         // `step` accepts positional (`1.step(10, 2)`) and/or keyword
-        // (`1.step(by: 2, to: 10)`) forms.
-        let mut limit: Option<RubyValue> = None;
-        let mut step = RubyValue::Int(1);
-        if let Some(RubyValue::Hash(h)) = opts {
-            let by = crate::hash_get(h, &RubyValue::Symbol(crate::Symbol::intern("by")));
-            let to = crate::hash_get(h, &RubyValue::Symbol(crate::Symbol::intern("to")));
-            if !matches!(by, RubyValue::Nil) {
-                step = by;
-            }
-            if !matches!(to, RubyValue::Nil) {
-                limit = Some(to);
-            }
+        // (`1.step(by: 2, to: 10)`) forms, but not one slot both ways. An
+        // explicit `nil` limit is UNBOUNDED, exactly as an absent one is.
+        let (limit, step, by_keyword) = step_args(to, by, opts)?;
+        // Only the block form refuses a positional nil step.
+        if block.is_some() && !by_keyword && matches!(step, Some(RubyValue::Nil)) {
+            return Err(type_error!("step must be numeric"));
         }
-        // An explicit `nil` limit is UNBOUNDED, exactly as an absent one is
-        // -- `1.step(nil) { break :x }` is ruby's endless form. Reading it
-        // as a bound made the first comparison fail on a NilClass the
-        // caller never wrote.
-        if let Some(l) = to
-            && !matches!(l, RubyValue::Nil)
-        {
-            limit = Some(l.clone());
-        }
-        if let Some(s) = by {
-            step = s.clone();
-        }
-        // A zero step never advances `cur`, so the loop below would spin
-        // forever calling the block. CRuby rejects it up front in both the
-        // block and blockless paths (`num_step_check_fix_args`, numeric.c:2888
-        // and `num_step`, numeric.c:3036). The comparison is a Ruby-level
-        // `==` there (`rb_equal`), so `0.0` and `Rational(0, 1)` are rejected
-        // too -- hence `num_cmp` rather than a native `== 0` test.
-        if matches!(num_cmp(&step, &RubyValue::Int(0)), Some(Some(0))) {
+        let step = step.filter(|s| !s.is_nil()).unwrap_or(RubyValue::Int(1));
+        // A zero step never advances. CRuby asks a Ruby-level `==`, so `0.0`
+        // and `Rational(0, 1)` are rejected too.
+        if crate::builtins::basic_object::rb_equal(&step, &RubyValue::Int(0))? {
             return Err(arg_error!("step can't be 0"));
         }
         // An absent limit (`1.step(by: 2)`) is an unbounded sequence, and a
         // Numeric one is never exclusive.
         let Some(RubyValue::Proc(p)) = block else {
+            let numeric = |v: &RubyValue| crate::dispatch::is_a_value(v, zeo_abi::NUMERIC_CLASS);
+            if !numeric(&step) || limit.as_ref().is_some_and(|l| !numeric(l)) {
+                return Ok(crate::builtins::enumerator::enumerator_for(recv, "step", __args));
+            }
             return Ok(crate::builtins::enumerator::arith_seq_of(
                 recv,
                 "step",
@@ -921,9 +1010,91 @@ ruby_class! {
     // Each calls the very row it would otherwise have inherited, so `.owner`
     // and `instance_methods(false)` agree and there is still only one body.
     def "<=>"(recv, _other) { inherited_row!(kernel, "<=>", recv, __args, None) }
-    def "clone" cfunc (recv, *_args) { inherited_row!(kernel, "clone", recv, __args, None) }
-    def "dup"(recv) { inherited_row!(kernel, "dup", recv, __args, None) }
-    def "eql?"(recv, _other) { inherited_row!(kernel, "eql?", recv, __args, None) }
+    // A Numeric is a value, so both answer the receiver -- the Kernel row is
+    // still what reads and refuses `freeze:`.
+    def "clone" cfunc (recv, *_args) {
+        if lane(recv).is_none() {
+            let zero = RubyValue::Int(0);
+            inherited_row!(kernel, "clone", &zero, __args, None)?;
+            return Ok(recv.clone());
+        }
+        inherited_row!(kernel, "clone", recv, __args, None)
+    }
+    def "dup"(recv) { Ok(recv.clone()) }
+    def "eql?"(recv, other) {
+        if lane(recv).is_none() {
+            let same = matches!(other, RubyValue::Object(_));
+            return Ok(RubyValue::Bool(
+                same && crate::builtins::basic_object::rb_equal(recv, other)?,
+            ));
+        }
+        inherited_row!(kernel, "eql?", recv, __args, None)
+    }
+}
+
+/// CRuby's `num_step_extract_args`: the limit, the step, and whether the step
+/// was written as `by:`.
+fn step_args(
+    to: Option<&RubyValue>,
+    by: Option<&RubyValue>,
+    opts: Option<&RubyValue>,
+) -> Result<(Option<RubyValue>, Option<RubyValue>, bool), Signal> {
+    let (mut limit, mut step) = (to.cloned(), by.cloned());
+    let mut by_keyword = false;
+    if let Some(RubyValue::Hash(h)) = opts {
+        for (k, v) in crate::hash_pairs(h) {
+            match &k {
+                RubyValue::Symbol(s) if s.name_str() == "to" => {
+                    if limit.is_some() {
+                        return Err(arg_error!("to is given twice"));
+                    }
+                    limit = Some(v);
+                }
+                RubyValue::Symbol(s) if s.name_str() == "by" => {
+                    if step.is_some() {
+                        return Err(arg_error!("step is given twice"));
+                    }
+                    by_keyword = true;
+                    step = Some(v);
+                }
+                other => return Err(arg_error!("unknown keyword: {}", other.inspect_string())),
+            }
+        }
+    }
+    Ok((limit.filter(|l| !l.is_nil()), step, by_keyword))
+}
+
+/// The size of the plain Enumerator `Numeric#step` answers when a limit or a
+/// step is no number: CRuby's `num_step_size`, whose first question
+/// (`step > 0`) is what a String step fails.
+pub(crate) fn numeric_step_size(recv: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, Signal> {
+    let (positional, opts) = match args.split_last() {
+        Some((h @ RubyValue::Hash(raw), rest)) if crate::collections::hash_is_kwargs(raw) => {
+            (rest, Some(h))
+        }
+        _ => (args, None),
+    };
+    let (limit, step, _) = step_args(positional.first(), positional.get(1), opts)?;
+    let step = step.filter(|s| !s.is_nil()).unwrap_or(RubyValue::Int(1));
+    is_negative(&step)?;
+    step_size(recv, limit.as_ref(), &step, false)
+}
+
+/// CRuby's `do_coerce`: ask `arg` to `coerce(recv)`. `None` is an operand
+/// that does not answer it (or, when `strict` is off, one that answers nil).
+/// An exception raised inside `coerce` always propagates.
+fn do_coerce(
+    recv: &RubyValue,
+    arg: &RubyValue,
+    strict: bool,
+) -> Result<Option<(RubyValue, RubyValue)>, Signal> {
+    let coerce = crate::Symbol::intern("coerce");
+    match crate::dispatch::check_send(arg, coerce, std::slice::from_ref(recv))? {
+        None if strict => Err(coercion_error(recv, arg)),
+        None => Ok(None),
+        Some(RubyValue::Nil) if !strict => Ok(None),
+        Some(pair) => coerced_pair(&pair).map(Some),
+    }
 }
 
 /// CRuby's `rb_num_coerce_bin` for a binary numeric operator: given the
@@ -943,50 +1114,51 @@ pub(crate) fn num_coerce_bin(
     if let Some(r) = computed {
         return r;
     }
-    let coerce = crate::Symbol::intern("coerce");
-    if crate::dispatch::responds_to(arg.class_id(), coerce, false) {
-        let pair = crate::dispatch::send_value(arg, coerce, std::slice::from_ref(recv), None)?;
-        if let RubyValue::Array(a) = &pair {
-            let items: Vec<RubyValue> = a.lock().iter().cloned().collect();
-            if items.len() == 2 {
-                return crate::dispatch::send_value(
-                    &items[0],
-                    crate::Symbol::intern(op),
-                    std::slice::from_ref(&items[1]),
-                    None,
-                );
-            }
-        }
-        // `coerce` must answer a 2-element Array (CRuby's exact TypeError).
-        return Err(type_error!("coerce must return [x, y]"));
-    }
-    Err(coercion_error(recv, arg))
+    let Some((x, y)) = do_coerce(recv, arg, true)? else {
+        return Err(coercion_error(recv, arg));
+    };
+    send(&x, op, &[y])
 }
 
-/// CRuby's `rb_num_coerce_cmp` tail: a `<=>` whose operand is outside the
-/// native tower asks it to `coerce` and compares the returned pair; an
-/// operand with no `coerce` is simply incomparable (nil). What lets
-/// `1.5 <=> BigDecimal("2")` (and through Comparable, `1.5 < bd`) work.
+/// CRuby's `rb_num_coerce_bit`, for `&`, `|` and `^`: the coerced pair has to
+/// define the operator too, and a pair that does not is reported as the
+/// ORIGINAL operand's failure.
+pub(crate) fn num_coerce_bit(
+    recv: &RubyValue,
+    arg: &RubyValue,
+    op: &str,
+) -> Result<RubyValue, Signal> {
+    let failed = || coercion_error(recv, arg);
+    let (x, y) = do_coerce(recv, arg, true)?.ok_or_else(failed)?;
+    crate::dispatch::check_send(&x, crate::Symbol::intern(op), &[y])?.ok_or_else(failed)
+}
+
+/// CRuby's `rb_num_coerce_cmp`: a `<=>` whose operand is outside the native
+/// tower asks it to `coerce` and compares the returned pair; an operand with
+/// no `coerce` is simply incomparable (nil). What lets
+/// `1.5 <=> BigDecimal("2")` work.
 pub(crate) fn coerce_cmp(recv: &RubyValue, arg: &RubyValue) -> Result<RubyValue, Signal> {
-    let coerce = crate::Symbol::intern("coerce");
-    if !matches!(arg, RubyValue::Object(_))
-        || !crate::dispatch::responds_to(arg.class_id(), coerce, false)
-    {
-        return Ok(RubyValue::Nil);
+    match do_coerce(recv, arg, false)? {
+        Some((x, y)) => send(&x, "<=>", &[y]),
+        None => Ok(RubyValue::Nil),
     }
-    let pair = crate::dispatch::send_value(arg, coerce, std::slice::from_ref(recv), None)?;
-    if let RubyValue::Array(a) = &pair {
-        let items: Vec<RubyValue> = a.lock().iter().cloned().collect();
-        if items.len() == 2 {
-            return crate::dispatch::send_value(
-                &items[0],
-                crate::Symbol::intern("<=>"),
-                std::slice::from_ref(&items[1]),
-                None,
-            );
-        }
+}
+
+/// CRuby's `rb_num_coerce_relop`: `<`, `<=`, `>` and `>=` against an operand
+/// outside the native tower.
+pub(crate) fn coerce_relop(
+    recv: &RubyValue,
+    arg: &RubyValue,
+    op: &str,
+) -> Result<RubyValue, Signal> {
+    let answer = match do_coerce(recv, arg, false)? {
+        Some((x, y)) => send(&x, op, &[y])?,
+        None => RubyValue::Nil,
+    };
+    if answer.is_nil() {
+        return Err(crate::value::cmp_error(recv, arg));
     }
-    Ok(RubyValue::Nil)
+    Ok(answer)
 }
 
 /// CRuby's `num_equal` tail for `Integer#==`/`Float#==`: equality with an
@@ -1028,23 +1200,59 @@ fn float_row(recv: &RubyValue, name: &str, args: &[RubyValue]) -> Result<RubyVal
     send(&to_float(recv)?, name, args)
 }
 
-/// `self < 0`, asked through `<=>` so a subclass needs nothing else.
 /// Which half of the plane `recv` points into, for `angle`/`arg`/`phase` and
 /// `polar`. A Float is judged by its SIGN BIT, not by `<=> 0`: `-0.0` compares
 /// equal to zero and yet its argument is pi, which is what CRuby's `float_arg`
 /// answers (it reaches `f_signbit`, not a comparison).
-fn points_negative(recv: &RubyValue) -> bool {
+fn points_negative(recv: &RubyValue) -> Result<bool, Signal> {
     match recv {
-        RubyValue::Float(f) => f.is_sign_negative(),
-        other => matches!(num_cmp(other, &RubyValue::Int(0)), Some(Some(-1))),
+        RubyValue::Float(f) => Ok(f.is_sign_negative()),
+        other => is_negative(other),
+    }
+}
+
+/// CRuby's `rb_num_compare_with_zero`: `self < 0` or `self > 0` asked of a
+/// receiver outside the tower, which has to define the operator.
+fn compare_with_zero(recv: &RubyValue, op: &str) -> Result<bool, Signal> {
+    let zero = RubyValue::Int(0);
+    let name = crate::Symbol::intern(op);
+    match crate::dispatch::check_send(recv, name, std::slice::from_ref(&zero))? {
+        Some(v) => Ok(v.truthy()),
+        None => Err(crate::value::cmp_error(recv, &zero)),
     }
 }
 
 fn is_negative(recv: &RubyValue) -> Result<bool, Signal> {
-    Ok(matches!(
-        send(recv, "<=>", &[RubyValue::Int(0)])?,
-        RubyValue::Int(n) if n < 0
-    ))
+    match num_cmp(recv, &RubyValue::Int(0)) {
+        Some(o) => Ok(o == Some(-1)),
+        None => compare_with_zero(recv, "<"),
+    }
+}
+
+/// CRuby's `num_remainder`: `%`, moved back by one divisor when the two signs
+/// differ, so the answer takes the DIVIDEND's sign.
+fn generic_remainder(recv: &RubyValue, arg: &RubyValue) -> Result<RubyValue, Signal> {
+    let (mut x, mut y) = (recv.clone(), arg.clone());
+    if !crate::dispatch::is_a_value(arg, zeo_abi::NUMERIC_CLASS)
+        && let Some(pair) = do_coerce(recv, arg, true)?
+    {
+        (x, y) = pair;
+    }
+    let z = send(&x, "%", std::slice::from_ref(&y))?;
+    if crate::builtins::basic_object::rb_equal(&z, &RubyValue::Int(0))? {
+        return Ok(z);
+    }
+    let positive = |v: &RubyValue| match num_cmp(v, &RubyValue::Int(0)) {
+        Some(o) => Ok(o == Some(1)),
+        None => compare_with_zero(v, ">"),
+    };
+    if (is_negative(&x)? && positive(&y)?) || (positive(&x)? && is_negative(&y)?) {
+        if matches!(&y, RubyValue::Float(f) if f.is_infinite()) {
+            return Ok(x);
+        }
+        return send(&z, "-", &[y]);
+    }
+    Ok(z)
 }
 
 /// Split what `coerce` answered into its two halves, rejecting anything that

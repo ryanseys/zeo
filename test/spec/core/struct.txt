@@ -1,47 +1,11 @@
 # The examples of ruby/spec's core/struct that zeo does not pass.
 # `cargo xtask spec --write core/struct` writes this file.
-deconstruct_keys_spec.rb
-  Struct#deconstruct_keys accepts argument position number as well but returns them as keys
-  Struct#deconstruct_keys accepts string attribute names
-  Struct#deconstruct_keys ignores incorrect position numbers
-  Struct#deconstruct_keys raise TypeError if passed anything except nil or array
-  Struct#deconstruct_keys raises TypeError if index is not a String, a Symbol and not convertible to Integer
-  Struct#deconstruct_keys raises a TypeError if the conversion with #to_int does not return an Integer
-  Struct#deconstruct_keys returns at first not existing argument position number
-  Struct#deconstruct_keys support mixing attribute names and argument position numbers
-  Struct#deconstruct_keys tries to convert a key with #to_int if index is not a String nor a Symbol, but responds to #to_int
-dig_spec.rb
-  Struct#dig raises a TypeError if any intermediate step does not respond to #dig
-each_pair_spec.rb
-  Struct#each_pair when no block is given returned Enumerator size returns the enumerable size
-each_spec.rb
-  Struct#each when no block is given returned Enumerator size returns the enumerable size
-eql_spec.rb
-  Struct#eql? handles recursive structures by returning false if a difference can be found
-equal_value_spec.rb
-  ! does not finish
 hash_spec.rb
   Struct#hash allows for overriding methods in an included module
-  Struct#hash returns different hashes for different struct classes
   Struct#hash returns the same hash for recursive structs
 initialize_spec.rb
   Struct#initialize can be overridden
   Struct#initialize explicitly sets instance variables to nil when args not provided to initialize
-keyword_init_spec.rb
-  StructClass#keyword_init? returns nil for a struct that does specify keyword_init to be nil
 new_spec.rb
-  Struct.new calls to_str on its first argument (constant name)
-  Struct.new creates a new anonymous class with nil first argument
   Struct.new on subclasses creates a constant in subclass' namespace
   Struct.new overwrites previously defined constants with string as first argument
-  Struct.new raises a TypeError if passed a Hash with an unknown key
-  Struct.new with a block passes same struct class to the block
-select_spec.rb
-  Struct#select when no block is given returned Enumerator size returns the enumerable size
-to_h_spec.rb
-  Struct#to_h with block coerces returned pair to Array with #to_ary
-to_s_spec.rb
-  Struct#to_s returns a string representation without the class name for structs nested in anonymous modules
-values_at_spec.rb
-  Struct#values_at when passed a list of Integers raises IndexError if any of integers is out of range
-  Struct#values_at when passed an integer Range raises RangeError if any element of the range is negative and out of range

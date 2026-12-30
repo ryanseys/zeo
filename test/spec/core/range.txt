@@ -50,7 +50,6 @@ dup_spec.rb
   Range#dup duplicates the range
 each_spec.rb
   Range#each passes each element to the given block by using #succ
-  Range#each raises a TypeError if the first element does not respond to #succ
   Range#each supports Time objects that respond to #succ
 eql_spec.rb
   Range#eql? returns true for subclasses of Range
@@ -58,7 +57,6 @@ frozen_spec.rb
   Range#frozen? is false for Range.allocate
 include_spec.rb
   Range#include? compares values using <=>
-  Range#include? does not include U+9995 in the range U+0999..U+9999
   Range#include? on string elements argument conversion to String converts the passed argument to a String using #to_str
   Range#include? on string elements argument conversion to String raises a TypeError if the passed argument responds to #to_str but it returns non-String value
   Range#include? with beginless and endless range raises TypeError for non-Numeric/Time values
@@ -71,20 +69,15 @@ initialize_spec.rb
   Range#initialize raises an ArgumentError if passed without or with only one argument
 max_spec.rb
   ! does not finish
-min_spec.rb
-  Range#min given a block calls #> and #< on the return value of the block
 minmax_spec.rb
   Range#minmax on an exclusive range should return nil pair if beginning and end are equal without iterating the range
   Range#minmax on an exclusive range should return nil pair if beginning is greater than end without iterating the range
   Range#minmax on an exclusive range should return the minimum and maximum values according to the provided block by iterating the range
   Range#minmax on an exclusive range should return the minimum and maximum values for a non-numeric range by iterating the range
   Range#minmax on an exclusive range should return the minimum and maximum values for a numeric range without iterating the range
-  Range#minmax on an inclusive range should return nil pair if beginning is greater than end without iterating the range
   Range#minmax on an inclusive range should return the minimum and maximum values according to the provided block by iterating the range
-  Range#minmax on an inclusive range should return the minimum and maximum values for a non-numeric range without iterating the range
 new_spec.rb
   Range.new does not rescue exception raised in #<=> when compares the given start and end
-  Range.new raises an ArgumentError when the given start and end can't be compared by using #<=>
 overlap_spec.rb
   Range#overlap? return false when other Range is empty
   Range#overlap? return false when self is empty
@@ -92,15 +85,7 @@ overlap_spec.rb
 reverse_each_spec.rb
   Range#reverse_each non-Integer boundaries uses #succ to iterate a Range of non-Integer elements
   Range#reverse_each when no block is given returned Enumerator size raises TypeError when the range is not iterable
-  Range#reverse_each when no block is given returned Enumerator size returns Infinity when Range size is infinite
-  Range#reverse_each when no block is given returned Enumerator size returns the Range size when Range size is finite
 size_spec.rb
   Range#size raises TypeError if a range is not iterable
-step_spec.rb
-  Range#step calls #coerce to coerce step to an Integer
-  Range#step when no block is given returned Enumerator size return nil and not raises a TypeError if the first element is not of compatible type
-  Range#step with inclusive end and String values calls #+ on begin and each element returned by #+
-  Range#step with inclusive end and String values does no iteration of the direction of the range and of the step don't match
-  Range#step with inclusive end and String values iterates backward if the step is decreasing values, and the range is backward
 to_set_spec.rb
   ! does not finish

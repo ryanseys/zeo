@@ -35,6 +35,25 @@ use super::{RubyValue, container_identity};
 pub(crate) struct Visited(Vec<usize>);
 
 impl Visited {
+    pub(crate) const fn new() -> Visited {
+        Visited(Vec::new())
+    }
+
+    /// Puts `id` on the stack, or answers false when it is there already. For
+    /// a caller that cannot hold `&mut self` while its body runs; every `true`
+    /// is owed one [`Visited::leave`].
+    pub(crate) fn enter(&mut self, id: usize) -> bool {
+        let new = !self.0.contains(&id);
+        if new {
+            self.0.push(id);
+        }
+        new
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.0.pop();
+    }
+
     /// Runs `f` with `v` on the stack, popping however `f` returns.
     ///
     /// `None` means `v` was ALREADY on the stack: it is its own ancestor,

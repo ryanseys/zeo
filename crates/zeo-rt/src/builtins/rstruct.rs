@@ -332,9 +332,19 @@ pub(crate) fn slot_set(recv: &RubyValue, i: usize, v: RubyValue) {
     o.hidden_ivar_set(i, v);
 }
 
+/// The receiver's member list. A class derived from `Struct` itself declares
+/// none, and ruby refuses its instances by name.
+fn own_meta(recv: &RubyValue) -> Result<Arc<StructMeta>, Signal> {
+    meta_of(recv_class_id(recv)).ok_or_else(uninitialized_struct)
+}
+
+fn uninitialized_struct() -> Signal {
+    type_error!("uninitialized struct")
+}
+
 /// The member-symbol array shared by `Struct#members`/`Data#members`.
 pub(crate) fn build_members(recv: &RubyValue) -> Result<RubyValue, Signal> {
-    let meta = meta_of(recv_class_id(recv)).expect("struct instance has meta");
+    let meta = own_meta(recv)?;
     Ok(RubyValue::Array(array_new(
         meta.members.iter().map(|m| RubyValue::Symbol(*m)).collect(),
     )))
@@ -348,7 +358,7 @@ pub(crate) fn build_members(recv: &RubyValue) -> Result<RubyValue, Signal> {
 /// the shared core of `[]`/`[]=`/`dig`. `IndexError`/`NameError` on a miss,
 /// matching CRuby.
 fn member_index(recv: &RubyValue, key: &RubyValue) -> Result<usize, Signal> {
-    let meta = meta_of(recv_class_id(recv)).expect("struct instance has meta");
+    let meta = own_meta(recv)?;
     let n = meta.members.len();
     member_index_opt(recv, key)?.ok_or_else(|| match key {
         RubyValue::Symbol(s) => name_error!("no member '{}' in struct", s.name()),
@@ -367,12 +377,20 @@ fn member_index(recv: &RubyValue, key: &RubyValue) -> Result<usize, Signal> {
     })
 }
 
+/// [`member_index`] for a caller that takes an offset only, never a name.
+fn member_offset(recv: &RubyValue, key: &RubyValue) -> Result<usize, Signal> {
+    member_index(
+        recv,
+        &RubyValue::Int(crate::builtins::convert::to_index(key)?),
+    )
+}
+
 /// [`member_index`] without the miss error: `Ok(None)` for a member this struct
 /// does not have or an offset outside it, which is what `dig` answers `nil`
 /// for. A key that is not an index at all still raises -- `s.dig(Object.new)`
 /// is a TypeError in ruby, not a quiet nil.
 fn member_index_opt(recv: &RubyValue, key: &RubyValue) -> Result<Option<usize>, Signal> {
-    let meta = meta_of(recv_class_id(recv)).expect("struct instance has meta");
+    let meta = own_meta(recv)?;
     let n = meta.members.len();
     Ok(match key {
         RubyValue::Symbol(s) => meta.index_of(*s),
@@ -388,6 +406,21 @@ fn member_index_opt(recv: &RubyValue, key: &RubyValue) -> Result<Option<usize>, 
     })
 }
 
+/// A key that can only NAME a member, as every key of a Data is: a Symbol, a
+/// String, or what `to_str` makes of it -- never a position.
+fn member_name(key: RubyValue) -> Result<RubyValue, Signal> {
+    if matches!(key, RubyValue::Symbol(_)) {
+        return Ok(key);
+    }
+    match crate::builtins::convert::check_to_str(&key)? {
+        Some(name) => Ok(name),
+        None => Err(type_error!(
+            "{} is not a symbol nor a string",
+            key.inspect_string()
+        )),
+    }
+}
+
 /// A member value rendered with its own `inspect` (dispatched, so a member that
 /// is itself a struct/object with a custom `inspect` renders correctly).
 fn inspect_slot(v: &RubyValue) -> Result<String, Signal> {
@@ -398,8 +431,8 @@ fn inspect_slot(v: &RubyValue) -> Result<String, Signal> {
     })
 }
 
-fn build_to_h(recv: &RubyValue) -> RubyValue {
-    let meta = meta_of(recv_class_id(recv)).expect("struct instance has meta");
+fn build_to_h(recv: &RubyValue) -> Result<RubyValue, Signal> {
+    let meta = own_meta(recv)?;
     let slots = slots_of(recv);
     let pairs: Vec<(RubyValue, RubyValue)> = meta
         .members
@@ -407,7 +440,7 @@ fn build_to_h(recv: &RubyValue) -> RubyValue {
         .zip(slots.iter())
         .map(|(m, v)| (RubyValue::Symbol(*m), v.clone()))
         .collect();
-    RubyValue::Hash(hash_new(pairs))
+    Ok(RubyValue::Hash(hash_new(pairs)))
 }
 
 /// `Struct#to_h`/`Data#to_h`: the plain member-keyed Hash, or -- with a block --
@@ -415,14 +448,14 @@ fn build_to_h(recv: &RubyValue) -> RubyValue {
 /// `(member_sym, value)` pair (CRuby's `rb_struct_to_h` block form).
 pub(crate) fn struct_to_h(recv: &RubyValue, block: Option<RubyValue>) -> Result<RubyValue, Signal> {
     let Some(RubyValue::Proc(p)) = block else {
-        return Ok(build_to_h(recv));
+        return build_to_h(recv);
     };
-    let meta = meta_of(recv_class_id(recv)).expect("struct instance has meta");
+    let meta = own_meta(recv)?;
     let slots = slots_of(recv);
     let mut pairs = Vec::with_capacity(meta.members.len());
     for (m, v) in meta.members.iter().zip(slots.iter()) {
         let ret = p.call(&[RubyValue::Symbol(*m), v.clone()])?;
-        let RubyValue::Array(a) = &ret else {
+        let Some(RubyValue::Array(a)) = &crate::builtins::convert::check_to_ary(&ret)? else {
             return Err(type_error!(
                 "wrong element type {} (expected array)",
                 crate::builtins::class_name_of(&ret)
@@ -441,7 +474,7 @@ pub(crate) fn struct_to_h(recv: &RubyValue, block: Option<RubyValue>) -> Result<
 }
 
 pub(crate) fn build_inspect(recv: &RubyValue) -> Result<RubyValue, Signal> {
-    let meta = meta_of(recv_class_id(recv)).expect("struct instance has meta");
+    let meta = own_meta(recv)?;
     let kind = if meta.is_data { "data" } else { "struct" };
     // The traversal STACK, not a printed-already set: a struct that appears
     // twice side by side prints twice, and only a genuine cycle is marked --
@@ -457,16 +490,18 @@ pub(crate) fn build_inspect(recv: &RubyValue) -> Result<RubyValue, Signal> {
     // shows it (`#<struct Point x=1>`), matching CRuby. An unnamed runtime
     // class reports a `#<Class:0x..>` placeholder from `class_name` -- treat
     // that as anonymous.
-    let named = match class_name(recv_class_id(recv)) {
-        Some(n) if !n.is_empty() && !n.starts_with("#<Class:") => format!(" {n}"),
-        _ => String::new(),
+    let path = class_name(recv_class_id(recv)).unwrap_or_default();
+    let named = match path.is_empty() || path.starts_with('#') {
+        true => String::new(),
+        false => format!(" {path}"),
     };
     let ident = crate::value::container_identity(recv);
     if let Some(id) = ident
         && INSPECTING.with(|s| s.borrow().contains(&id))
     {
-        // Ruby names the class and stops: `#<struct S x=#<struct S:...>>`.
-        return Ok(RubyValue::Str(string_new(format!("#<{kind}{named}:...>"))));
+        // Ruby names the class and stops: `#<struct S x=#<struct S:...>>` --
+        // an anonymous one too, by its `#<Class:0x...>`.
+        return Ok(RubyValue::Str(string_new(format!("#<{kind} {path}:...>"))));
     }
     if let Some(id) = ident {
         INSPECTING.with(|s| s.borrow_mut().push(id));
@@ -506,71 +541,142 @@ pub(crate) fn build_inspect(recv: &RubyValue) -> Result<RubyValue, Signal> {
     ))))
 }
 
-pub(crate) fn struct_equal(recv: &RubyValue, other: &RubyValue) -> bool {
+/// Runs `body` with the pair `(a, b)` marked as being compared, or answers
+/// `true` when that pair is already on the way down -- CRuby's
+/// `rb_exec_recursive_paired`, whose recursive answer is "no difference found
+/// yet", so a cyclic pair is equal unless some other member says otherwise.
+pub(crate) fn comparing(
+    a: &RubyValue,
+    b: &RubyValue,
+    body: impl FnOnce() -> Result<bool, Signal>,
+) -> Result<bool, Signal> {
+    thread_local! {
+        static COMPARING: std::cell::RefCell<Vec<(usize, usize)>> = const {
+            std::cell::RefCell::new(Vec::new())
+        };
+    }
+    let ident = crate::value::container_identity;
+    let (Some(x), Some(y)) = (ident(a), ident(b)) else {
+        return body();
+    };
+    if COMPARING.with(|s| s.borrow().contains(&(x, y))) {
+        return Ok(true);
+    }
+    COMPARING.with(|s| s.borrow_mut().push((x, y)));
+    let answer = body();
+    COMPARING.with(|s| s.borrow_mut().pop());
+    answer
+}
+
+/// The members of `recv` and `other` compared pairwise by `same`, once both
+/// are known to be instances of one struct class. `None` = they are not.
+fn members_agree(
+    recv: &RubyValue,
+    other: &RubyValue,
+    same: impl Fn(&RubyValue, &RubyValue) -> Result<bool, Signal>,
+) -> Result<bool, Signal> {
     let RubyValue::Object(o) = other else {
-        return false;
+        return Ok(false);
     };
     if meta_of(o.class_id()).is_none() || recv_class_id(recv) != o.class_id() {
-        return false;
+        return Ok(false);
     }
     // `rb_struct_equal` answers true for the SAME instance before it reads a
     // single member, so a NaN member does not make `s == s` false.
     if crate::builtins::basic_object::value_identity(recv, other) {
-        return true;
+        return Ok(true);
     }
-    // Each side snapshot separately rather than both guards held at once:
-    // an aliased pair would lock the second while the first is still held
-    // and deadlock a non-reentrant `Mutex`.
-    let a = slots_of(recv);
-    let b = slots_of(other);
-    // `rb_equal` per member, identity first -- what makes two structs built
-    // from the SAME NaN compare equal, as CRuby.
-    a.len() == b.len()
-        && a.iter()
-            .zip(b.iter())
-            .all(|(x, y)| crate::builtins::basic_object::value_identity(x, y) || x.rb_eq(y))
+    comparing(recv, other, || {
+        // Each side snapshot separately rather than both guards held at once:
+        // an aliased pair would lock the second while the first is still held
+        // and deadlock a non-reentrant `Mutex`.
+        for (x, y) in slots_of(recv).iter().zip(&slots_of(other)) {
+            if !same(x, y)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })
+}
+
+/// `Struct#==`: `rb_equal` per member, identity first -- what makes two
+/// structs built from the SAME NaN compare equal, as CRuby.
+pub(crate) fn struct_equal(recv: &RubyValue, other: &RubyValue) -> Result<bool, Signal> {
+    members_agree(recv, other, crate::builtins::basic_object::rb_equal)
 }
 
 /// `Struct#eql?` -- the same class and the same members BY `eql?`.
-fn struct_eql(recv: &RubyValue, other: &RubyValue) -> bool {
-    let RubyValue::Object(o) = other else {
-        return false;
-    };
-    if meta_of(o.class_id()).is_none() || recv_class_id(recv) != o.class_id() {
-        return false;
-    }
-    if crate::builtins::basic_object::value_identity(recv, other) {
-        return true;
-    }
-    let a = slots_of(recv);
-    let b = slots_of(other);
-    a.len() == b.len()
-        && a.iter()
-            .zip(b.iter())
-            .all(|(x, y)| crate::collections::hash_key(x) == crate::collections::hash_key(y))
+pub(crate) fn struct_eql(recv: &RubyValue, other: &RubyValue) -> Result<bool, Signal> {
+    members_agree(recv, other, |x, y| {
+        if crate::builtins::basic_object::value_identity(x, y) {
+            return Ok(true);
+        }
+        if let RubyValue::Object(o) = x
+            && let Some(answer) = crate::dispatch::call_user_method(
+                o,
+                crate::symbol::wk::eql_p(),
+                std::slice::from_ref(y),
+            )
+        {
+            return Ok(answer?.truthy());
+        }
+        Ok(crate::collections::hash_key(x) == crate::collections::hash_key(y))
+    })
 }
 
+/// `Struct#hash`: the class and then every member's own `hash`. A struct
+/// reached again from inside itself contributes its class alone.
+pub(crate) fn struct_hash(recv: &RubyValue) -> Result<RubyValue, Signal> {
+    thread_local! {
+        static HASHING: std::cell::RefCell<Vec<usize>> = const {
+            std::cell::RefCell::new(Vec::new())
+        };
+    }
+    let ident = crate::value::container_identity(recv);
+    let again = ident.is_some_and(|id| HASHING.with(|s| s.borrow().contains(&id)));
+    let mut parts = vec![RubyValue::Class(recv_class_id(recv))];
+    if !again {
+        parts.extend(slots_of(recv));
+    }
+    if let Some(id) = ident {
+        HASHING.with(|s| s.borrow_mut().push(id));
+    }
+    let answer = send_value(
+        &RubyValue::Array(array_new(parts)),
+        crate::symbol::wk::hash(),
+        &[],
+        None,
+    );
+    if ident.is_some() {
+        HASHING.with(|s| s.borrow_mut().pop());
+    }
+    answer
+}
+
+/// `deconstruct_keys`, CRuby's rules: a list longer than the member list
+/// answers an empty Hash, and the first key that names no member ends the
+/// walk with what was found so far.
 pub(crate) fn deconstruct_keys(recv: &RubyValue, keys: &RubyValue) -> Result<RubyValue, Signal> {
     if matches!(keys, RubyValue::Nil) {
-        return Ok(build_to_h(recv));
+        return build_to_h(recv);
     }
-    let meta = meta_of(recv_class_id(recv)).expect("struct instance has meta");
+    let meta = own_meta(recv)?;
     let RubyValue::Array(arr) = keys else {
-        return Ok(RubyValue::Hash(hash_new(Vec::new())));
+        return Err(type_error!(
+            "wrong argument type {} (expected Array or nil)",
+            crate::builtins::class_name_of(keys)
+        ));
     };
-    let keys = arr.lock().clone();
-    if keys.len() > meta.members.len() {
-        return Ok(RubyValue::Hash(hash_new(Vec::new())));
-    }
-    let slots = slots_of(recv);
+    let keys = arr.lock().to_vec();
     let mut out: Vec<(RubyValue, RubyValue)> = Vec::new();
-    for k in keys {
-        match &k {
-            RubyValue::Symbol(s) => match meta.index_of(*s) {
-                Some(i) => out.push((k.clone(), slots[i].clone())),
-                None => break, // CRuby returns what it has so far on a miss
-            },
-            _ => break,
+    if keys.len() <= meta.members.len() {
+        let slots = slots_of(recv);
+        for k in keys {
+            let k = if meta.is_data { member_name(k)? } else { k };
+            let Some(i) = member_index_opt(recv, &k)? else {
+                break;
+            };
+            out.push((k, slots[i].clone()));
         }
     }
     Ok(RubyValue::Hash(hash_new(out)))
@@ -670,7 +776,7 @@ ruby_class! {
     // blockless call enumerates pairs.
     def "each_pair"(recv, &block) {
         let p = block_or_enum!(recv, &[], block);
-        let meta = meta_of(recv_class_id(recv)).expect("struct instance has meta");
+        let meta = own_meta(recv)?;
         let slots = slots_of(recv);
         for (m, v) in meta.members.iter().zip(slots.iter()) {
             let pair = RubyValue::Array(crate::array_new(vec![RubyValue::Symbol(*m), v.clone()]));
@@ -691,8 +797,35 @@ ruby_class! {
         Ok((*arg2).clone())
     }
     def "values_at"(recv, *args, &block) {
-        let arr = RubyValue::Array(array_new(slots_of(recv)));
-        send_value(&arr, Symbol::intern("values_at"), args, block)
+        let _ = block;
+        let n = slots_of(recv).len() as i64;
+        let mut out = Vec::new();
+        for arg in args {
+            let RubyValue::Range(r) = arg else {
+                out.push(slot_get(recv, member_offset(recv, arg)?));
+                continue;
+            };
+            // A range runs from a start that must be inside the struct, and
+            // reads nil past its end.
+            let bound = |v: &Option<RubyValue>, absent: i64| match v {
+                None | Some(RubyValue::Nil) => Ok(absent),
+                Some(v) => crate::builtins::convert::to_index(v),
+            };
+            let (first, last) = (bound(&r.start, 0)?, bound(&r.end, -1)?);
+            let begin = if first < 0 { first + n } else { first };
+            if begin < 0 || begin > n {
+                return Err(crate::builtins::range_error!("{} out of range", arg.inspect_string()));
+            }
+            let end = if last < 0 { last + n } else { last };
+            let past = match &r.end {
+                Some(v) if !v.is_nil() && r.exclusive => end,
+                _ => end + 1,
+            };
+            for i in begin..past {
+                out.push(if i < n { slot_get(recv, i as usize) } else { RubyValue::Nil });
+            }
+        }
+        Ok(RubyValue::Array(array_new(out)))
     }
     def "dig" cfunc (recv, _key, *_rest, &_block) {
         let args = __args;
@@ -703,28 +836,27 @@ ruby_class! {
             Some(i) => slot_get(recv, i),
             None => return Ok(RubyValue::Nil),
         };
-        if args.len() == 1 || matches!(value, RubyValue::Nil) {
+        if args.len() == 1 {
             return Ok(value);
         }
-        send_value(&value, Symbol::intern("dig"), &args[1..], None)
+        crate::dispatch::obj_dig(value, &args[1..])
     }
     def "size" | "length" (recv) {
-        let meta = meta_of(recv_class_id(recv)).expect("struct instance has meta");
+        let meta = own_meta(recv)?;
         Ok(RubyValue::Int(meta.members.len() as i64))
     }
     def "=="(recv, other) {
-        Ok(RubyValue::Bool(struct_equal(recv, other)))
+        Ok(RubyValue::Bool(struct_equal(recv, other)?))
     }
     // `rb_struct_eql`: `eql?` per member, NOT `==`, so a Float member never
     // equals an Integer one (`S.new(1.0).eql?(S.new(1))` is false while
     // `==` is true). It projects through the key `Hash` uses, exactly as
     // `Array#eql?` does.
     def "eql?"(recv, arg) {
-        Ok(RubyValue::Bool(struct_eql(recv, arg)))
+        Ok(RubyValue::Bool(struct_eql(recv, arg)?))
     }
     def "hash"(recv) {
-        let arr = RubyValue::Array(array_new(slots_of(recv)));
-        send_value(&arr, Symbol::intern("hash"), &[], None)
+        struct_hash(recv)
     }
     def "deconstruct_keys"(recv, arg) {
         deconstruct_keys(recv, arg)
@@ -741,12 +873,7 @@ ruby_class! {
 }
 
 pub(crate) fn frozen_error(recv: &RubyValue) -> Signal {
-    let name = class_name(recv.class_id()).unwrap_or_else(|| "Struct".to_string());
-    crate::dispatch::raise_error_details(
-        "FrozenError",
-        format!("can't modify frozen {name}: {}", recv.inspect_string()),
-        &[("receiver", recv.clone())],
-    )
+    crate::builtins::frozen_refusal(recv)
 }
 
 /// Leading positional arguments with a trailing all-symbol-keyed Hash --
@@ -771,7 +898,7 @@ pub(crate) fn bind_members(
     args: &[RubyValue],
     is_data: bool,
 ) -> Result<(), Signal> {
-    let meta = meta_of(recv_class_id(recv)).expect("struct instance has meta");
+    let meta = own_meta(recv)?;
     let n = meta.members.len();
 
     // Keyword construction: a plain Struct when declared `keyword_init:`, OR
@@ -796,22 +923,20 @@ pub(crate) fn bind_members(
         // rest of this module already avoids the same way.
         let pairs: Vec<(RubyValue, RubyValue)> = h.lock().values().cloned().collect();
         for (k, v) in pairs {
-            let RubyValue::Symbol(s) = k else {
-                return Err(arg_error!("keyword must be a symbol"));
-            };
-            match meta.index_of(s) {
+            let k = if is_data { member_name(k)? } else { k };
+            match member_index_opt(recv, &k)? {
                 Some(i) => {
-                    slot_set(recv, i, v.clone());
+                    slot_set(recv, i, v);
                     seen[i] = true;
                 }
                 // Collected, not raised on the spot: ruby reports what is
                 // MISSING before what it did not recognise, so `P.new(y: 1)`
                 // on `Data.define(:x)` is "missing keyword: :x".
-                // Ruby spells the two differently: Data names the keyword as a
-                // SYMBOL (`unknown keyword: :z`), a Struct as a bare name
-                // (`unknown keywords: z`). Oracle-checked on 4.0.6.
-                None if is_data => unknown.push(format!(":{}", s.name())),
-                None => unknown.push(s.name().to_string()),
+                // Ruby spells the two differently: Data INSPECTS the key
+                // (`unknown keyword: :z`), a Struct prints it (`unknown
+                // keywords: z`). Oracle-checked on 4.0.6.
+                None if is_data => unknown.push(k.inspect_string()),
+                None => unknown.push(k.to_display_string()),
             }
         }
         // Data requires every member; a plain keyword_init Struct nil-fills.
@@ -923,7 +1048,7 @@ fn struct_construct_inner(
     args: &[RubyValue],
     block: Option<RubyValue>,
 ) -> Result<RubyValue, Signal> {
-    let meta = meta_of(class_id).expect("struct construct on a class with no meta");
+    let meta = meta_of(class_id).ok_or_else(uninitialized_struct)?;
     // `Data`'s two constructor forms are the SAME constructor: ruby zips
     // positional arguments against the member list in `new` (`rb_data_s_new`),
     // so `initialize` -- the default one below or a user override -- only ever
@@ -973,6 +1098,13 @@ fn struct_construct_inner(
     // while `to_a` -- which walks the slots directly -- was right.
     let handle = crate::dispatch::ancestor_allocator_of(class_id)
         .map(|alloc| alloc(class_id))
+        // A compiled class whose struct ancestor was minted at runtime has an
+        // allocator, but none of the hidden slots the members live in.
+        .filter(|o| {
+            meta.members.is_empty()
+                || o.as_any().is::<StructInstance>()
+                || o.hidden_ivar_get(0).is_some()
+        })
         .unwrap_or_else(|| {
             StructInstance::new_robj(class_id, vec![RubyValue::Nil; meta.members.len()])
         });
@@ -1002,20 +1134,30 @@ fn parse_members(args: &[RubyValue], is_data: bool) -> Result<ParsedMembers, Sig
 
     // `Struct.new("Name", :a, :b)` -- an optional leading String class name.
     if !is_data {
-        if let Some(RubyValue::Str(s)) = rest.first() {
-            name = Some(s.lock().to_utf8_lossy().into_owned());
-            rest = &rest[1..];
+        // An explicit nil is no name at all.
+        match rest.first() {
+            None | Some(RubyValue::Symbol(_)) => {}
+            Some(RubyValue::Hash(h)) if crate::collections::hash_is_kwargs(h) => {}
+            Some(RubyValue::Nil) => rest = &rest[1..],
+            Some(given) => {
+                let given = crate::builtins::convert::to_rstr(given)?;
+                name = Some(given.lock().to_utf8_lossy().into_owned());
+                rest = &rest[1..];
+            }
         }
-        // `Struct.new(:a, :b, keyword_init: true)` -- a trailing options hash.
-        if let Some(RubyValue::Hash(h)) = rest.last() {
+        // `Struct.new(:a, :b, keyword_init: true)` -- keywords only: a Hash
+        // written out is one more (bad) member name.
+        if let Some(RubyValue::Hash(h)) = rest.last()
+            && crate::collections::hash_is_kwargs(h)
+        {
             for (k, v) in h.lock().values() {
                 if let RubyValue::Symbol(s) = k
                     && s.name() == "keyword_init"
                 {
-                    keyword_init = Some(v.truthy());
+                    keyword_init = (!v.is_nil()).then(|| v.truthy());
                     continue;
                 }
-                return Err(arg_error!("unknown keyword"));
+                return Err(arg_error!("unknown keyword: {}", k.inspect_string()));
             }
             rest = &rest[..rest.len() - 1];
         }
@@ -1033,6 +1175,9 @@ fn parse_members(args: &[RubyValue], is_data: bool) -> Result<ParsedMembers, Sig
                 ));
             }
         };
+        if is_data && sym.name().ends_with('=') {
+            return Err(arg_error!("invalid data member: {}", sym.name()));
+        }
         if members.contains(&sym) {
             return Err(arg_error!("duplicate member: {}", sym.name()));
         }
@@ -1064,11 +1209,7 @@ pub(crate) fn define_value_class(
                 // body is the wrong instrument (`s.a(2)` answered the member
                 // and `s.send(:a=)` indexed an empty slice).
                 crate::builtins::check_arity(a.len(), 0, Some(0))?;
-                let inst = recv
-                    .as_any()
-                    .downcast_ref::<StructInstance>()
-                    .expect("accessor on a non-struct");
-                Ok(inst.slots.lock()[i].clone())
+                Ok(slot_get(&RubyValue::Object(recv.clone()), i))
             })),
         );
         if !is_data {
@@ -1076,14 +1217,11 @@ pub(crate) fn define_value_class(
                 Symbol::intern(&format!("{}=", m.name())),
                 MethodImpl::Dynamic(Arc::new(move |recv: &RObj, a: &[RubyValue], _b| {
                     crate::builtins::check_arity(a.len(), 1, Some(1))?;
-                    let inst = recv
-                        .as_any()
-                        .downcast_ref::<StructInstance>()
-                        .expect("writer on a non-struct");
-                    if inst.is_frozen() {
-                        return Err(frozen_error(&RubyValue::Object(recv.clone())));
+                    let recv = RubyValue::Object(recv.clone());
+                    if recv.is_frozen() {
+                        return Err(frozen_error(&recv));
                     }
-                    inst.slots.lock()[i] = a[0].clone();
+                    slot_set(&recv, i, a[0].clone());
                     Ok(a[0].clone())
                 })),
             );
@@ -1153,7 +1291,9 @@ pub(crate) fn define_value_class(
     // `self` AND the default definee bound to the new class, so its `def`s
     // register on it rather than on the cref the block was written in.
     if let Some(RubyValue::Proc(p)) = &block {
-        crate::runtime_meta::with_body_frame(class_id, || p.call_with_self(&class_val, &[]))?;
+        crate::runtime_meta::with_body_frame(class_id, || {
+            p.call_with_self(&class_val, std::slice::from_ref(&class_val))
+        })?;
     }
     Ok(class_val)
 }
@@ -1197,7 +1337,7 @@ fn class_members(
     let RubyValue::Class(cid) = recv else {
         unreachable!("struct class method on a non-class receiver")
     };
-    let meta = meta_of(*cid).expect("struct class has meta");
+    let meta = meta_of(*cid).ok_or_else(uninitialized_struct)?;
     Ok(RubyValue::Array(array_new(
         meta.members.iter().map(|m| RubyValue::Symbol(*m)).collect(),
     )))
@@ -1222,7 +1362,7 @@ fn class_keyword_init(
     let RubyValue::Class(cid) = recv else {
         unreachable!("struct class method on a non-class receiver")
     };
-    let meta = meta_of(*cid).expect("struct class has meta");
+    let meta = meta_of(*cid).ok_or_else(uninitialized_struct)?;
     // Tri-state, matching CRuby: `nil` when `keyword_init:` was never given,
     // otherwise the boolean it was set to.
     Ok(match meta.keyword_init {

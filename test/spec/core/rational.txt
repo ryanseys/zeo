@@ -1,44 +1,5 @@
 # The examples of ruby/spec's core/rational that zeo does not pass.
 # `cargo xtask spec --write core/rational` writes this file.
-comparison_spec.rb
-  Rational#<=> when passed an Object that responds to #coerce calls #<=> on the coerced Rational with the coerced Object
-  Rational#<=> when passed an Object that responds to #coerce calls #coerce on the passed argument with self
-  Rational#<=> when passed an Object that responds to #coerce does not rescue exception raised in other#coerce
-divide_spec.rb
-  Rational#/ calls #/ on the coerced Rational with the coerced Object
-  Rational#/ calls #coerce on the passed argument with self
-  Rational#/ does not rescue exception raised in other#coerce
-equal_value_spec.rb
-  Rational#== returns the result of calling #== with self on the passed argument
-exponent_spec.rb
-  Rational#** calls #** on the coerced Rational with the coerced Object
-  Rational#** calls #coerce on the passed argument with self
-  Rational#** raises ZeroDivisionError for Rational(0, 1) passed a negative Rational
-  Rational#** raises ZeroDivisionError for Rational(0, 1) passed a negative Rational with denominator 1
-  Rational#** when passed Bignum raises ZeroDivisionError when self is Rational(0) and the exponent is negative
-  Rational#** when passed Bignum raises an ArgumentError when self is < -1
-  Rational#** when passed Bignum raises an ArgumentError when self is < -1 and the exponent is negative
-  Rational#** when passed Bignum raises an ArgumentError when self is > 1
-  Rational#** when passed Bignum raises an ArgumentError when self is > 1 and the exponent is negative
-  Rational#** when passed Bignum returns Rational(-1) when self is Rational(-1) and the exponent is positive and odd
-  Rational#** when passed Bignum returns Rational(0) when self is Rational(0) and the exponent is positive
-  Rational#** when passed Bignum returns Rational(1) when self is Rational(-1) and the exponent is positive and even
-  Rational#** when passed Bignum returns Rational(1) when self is Rational(1)
-  Rational#** when passed Rational returns Rational(1) if the exponent is Rational(0)
-  Rational#** when passed Rational returns a complex number when self is negative and the passed argument is not 0
-  Rational#** when passed Rational returns self raised to the argument as a Rational if the exponent's denominator is 1
-minus_spec.rb
-  Rational#- calls #- on the coerced Rational with the coerced Object
-  Rational#- calls #coerce on the passed argument with self
-  Rational#- does not rescue exception raised in other#coerce
-multiply_spec.rb
-  Rational#* calls #* on the coerced Rational with the coerced Object
-  Rational#* calls #coerce on the passed argument with self
-  Rational#* does not rescue exception raised in other#coerce
-plus_spec.rb
-  Rational#+ calls #+ on the coerced Rational with the coerced Object
-  Rational#+ calls #coerce on the passed argument with self
-  Rational#+ does not rescue exception raised in other#coerce
 to_r_spec.rb
   Rational#to_r fails when a BasicObject's to_r does not return a Rational
   Rational#to_r works when a BasicObject has to_r

@@ -167,33 +167,9 @@ ruby_class! {
         Ok(convert::try_convert_value(arg, "Array", "to_ary")?.unwrap_or(RubyValue::Nil))
     }
     def self."new" allocs (_recv, size?, fill?, &block) {
-        // `Array.new(other_array)` is the COPY form (CRuby `rb_ary_initialize`):
-        // a shallow copy of the given array, ignoring any block. Only when the
-        // sole argument is an Array -- otherwise the arg is a size below.
-        if fill.is_none()
-            && let Some(RubyValue::Array(a)) = size {
-                return Ok(RubyValue::Array(crate::array_new(a.lock().to_vec())));
-            }
-        if block.is_some() && fill.is_some() {
-            crate::builtins::warning::rb_warn("block supersedes default value argument");
-        }
-        let size = match size {
-            None => 0,
-            Some(v) => arg_int!(v),
-        };
-        if size < 0 {
-            return Err(arg_error!("negative array size"));
-        }
-        let size = size as usize;
-        if let Some(RubyValue::Proc(p)) = &block {
-            let mut out = Vec::with_capacity(size);
-            for i in 0..size {
-                out.push(p.call(&[RubyValue::Int(i as i64)])?);
-            }
-            return Ok(RubyValue::Array(crate::array_new(out)));
-        }
-        let fill = fill.cloned().unwrap_or(RubyValue::Nil);
-        Ok(RubyValue::Array(crate::array_new(vec![fill; size])))
+        let out = crate::array_new(Vec::new());
+        initialize_into(&out, size, fill, block.as_ref())?;
+        Ok(RubyValue::Array(out))
     }
 
     def "[]" | "slice" cfunc (recv, index, len?) {
@@ -235,6 +211,10 @@ ruby_class! {
             other if crate::builtins::enumerator::arith_seq_parts(other).is_some() => {
                 arith_seq_slice(rary, other)
             }
+            other if let Some(RubyValue::Range(r)) = range_payload(other) => {
+                let (start, end, exclusive) = r.parts();
+                range_slice(rary, start, end, exclusive)
+            }
             other => {
                 let i = convert::to_index(other)?;
                 Ok(crate::array_get(rary, i))
@@ -257,33 +237,14 @@ ruby_class! {
             array_splice(rary, start, len, value)?;
             return Ok(value.clone());
         }
-        if let RubyValue::Range(__rg) = index {
-            let (s, e, exclusive) = __rg.parts();
-            let n = crate::array_len(rary);
-            let start = match s {
-                Some(v) => {
-                    let v = convert::to_index(v)?;
-                    if v < 0 { v + n } else { v }
-                }
-                None => 0,
-            };
+        if !matches!(index, RubyValue::Int(_))
+            && let Some(range) = range_payload(index)
+        {
             // A range whose begin lands before the front is a RangeError
             // (`rb_range_beg_len`'s err path), NOT the scalar forms'
-            // IndexError -- rendered with the range's own inspect.
-            if start < 0 {
-                return Err(crate::builtins::range_error!(
-                    "{} out of range",
-                    index.inspect_string()
-                ));
-            }
-            let end = match e {
-                Some(v) => {
-                    let v = convert::to_index(v)?;
-                    if v < 0 { v + n } else { v }
-                }
-                None => n - 1,
-            };
-            let len = (end - start + if exclusive { 0 } else { 1 }).max(0);
+            // IndexError.
+            let (start, len) = range_span(&range, crate::array_len(rary), SpanEnd::Open)?
+                .ok_or_else(|| range_out_of(index))?;
             array_splice(rary, start, len, second)?;
             return Ok(second.clone());
         }
@@ -370,13 +331,9 @@ ruby_class! {
         Ok(RubyValue::Array(crate::array_new(out)))
     }
     def "-" (recv, other) {
-        let other = &convert::to_rary(other)?;
-        let exclude = crate::collections::eql_key_set(&crate::collections::array_snapshot(other));
-        let out = crate::collections::array_snapshot(rary)
-            .into_iter()
-            .filter(|e| !exclude.contains(&crate::collections::hash_key(e)))
-            .collect();
-        Ok(RubyValue::Array(crate::array_new(out)))
+        let theirs = crate::collections::array_snapshot(&convert::to_rary(other)?);
+        let kept = without(crate::collections::array_snapshot(rary), &[theirs])?;
+        Ok(RubyValue::Array(crate::array_new(kept)))
     }
     // `arr * n` repeats; `arr * "sep"` joins (real Ruby's dual form --
     // CRuby probes `to_str` first, then falls through to the count).
@@ -389,64 +346,49 @@ ruby_class! {
             return Err(arg_error!("negative argument"));
         }
         let base = rary.lock().clone();
-        let mut out = Vec::with_capacity(base.len() * n as usize);
-        for _ in 0..n {
-            out.extend(base.iter().cloned());
+        let total = (base.len() as i64)
+            .checked_mul(n)
+            .filter(|t| *t <= ARY_MAX_SIZE)
+            .ok_or_else(|| arg_error!("argument too big"))?;
+        let mut out = reserved(total as usize)?;
+        if total > 0 {
+            for _ in 0..n {
+                out.extend(base.iter().cloned());
+            }
         }
         Ok(RubyValue::Array(crate::array_new(out)))
     }
     def "&" (recv, other) {
-        let other = &convert::to_rary(other)?;
-        let keep = crate::collections::eql_key_set(&crate::collections::array_snapshot(other));
-        let mut seen = crate::FSet::default();
-        let mut out: Vec<RubyValue> = Vec::new();
-        for e in crate::collections::array_snapshot(rary) {
-            let k = crate::collections::hash_key(&e);
-            if keep.contains(&k) && seen.insert(k) {
-                out.push(e);
-            }
-        }
-        Ok(RubyValue::Array(crate::array_new(out)))
+        let theirs = crate::collections::array_snapshot(&convert::to_rary(other)?);
+        Ok(RubyValue::Array(crate::array_new(common(&crate::collections::array_snapshot(rary), &theirs)?)))
     }
     // Variadic siblings of `&`/`-`: `intersection` keeps self's elements
     // present in EVERY argument (uniq'd); `difference` keeps self's elements
     // absent from ALL arguments (duplicates preserved, like `-`).
     def "intersection"(recv, *args, &_block) {
-        let others: Vec<_> = set_op_args(args)?.iter().map(|o| crate::collections::eql_key_set(o)).collect();
-        let mut seen = crate::FSet::default();
-        let mut out: Vec<RubyValue> = Vec::new();
-        for e in crate::collections::array_snapshot(rary) {
-            let k = crate::collections::hash_key(&e);
-            if others.iter().all(|o| o.contains(&k)) && seen.insert(k) {
-                out.push(e);
-            }
+        let mut kept = crate::collections::array_snapshot(rary);
+        for other in args {
+            kept = common(&kept, &crate::collections::array_snapshot(&convert::to_rary(other)?))?;
         }
-        Ok(RubyValue::Array(crate::array_new(out)))
+        Ok(RubyValue::Array(crate::array_new(kept)))
     }
     def "difference"(recv, *args, &_block) {
-        let others: Vec<_> = set_op_args(args)?.iter().map(|o| crate::collections::eql_key_set(o)).collect();
-        let out: Vec<RubyValue> = crate::collections::array_snapshot(rary)
-            .into_iter()
-            .filter(|e| {
-                let k = crate::collections::hash_key(e);
-                !others.iter().any(|o| o.contains(&k))
-            })
-            .collect();
-        Ok(RubyValue::Array(crate::array_new(out)))
+        let kept = without(crate::collections::array_snapshot(rary), &set_op_args(args)?)?;
+        Ok(RubyValue::Array(crate::array_new(kept)))
     }
     // `|` is the BINARY operator (`a | b`); `union` is its variadic sibling
     // (`a.union(b, c, ...)`, zero args = a uniq'd copy of self). Both drop
     // later duplicates, keeping first-occurrence order.
     def "|" (recv, other) {
         let others = set_op_args(std::slice::from_ref(other))?;
-        Ok(RubyValue::Array(crate::array_new(union_of(rary, &others))))
+        Ok(RubyValue::Array(crate::array_new(union_of(rary, &others)?)))
     }
     def "union"(recv, *args, &_block) {
         let others = set_op_args(args)?;
-        Ok(RubyValue::Array(crate::array_new(union_of(rary, &others))))
+        Ok(RubyValue::Array(crate::array_new(union_of(rary, &others)?)))
     }
     def "<=>" (recv, other) {
-        let RubyValue::Array(other) = other else {
+        let Some(RubyValue::Array(other)) = &convert::check_to_ary(other)? else {
             return Ok(RubyValue::Nil);
         };
         let me = rary;
@@ -461,6 +403,14 @@ ruby_class! {
         let a = me.lock().clone();
         let b = other.lock().clone();
         for (x, y) in a.iter().zip(b.iter()) {
+            // The first answer that is not `0` IS the answer, whatever it is.
+            if matches!(x, RubyValue::Object(_)) || matches!(y, RubyValue::Object(_)) {
+                let cmp = crate::symbol::wk::cmp();
+                match crate::dispatch::send_value(x, cmp, std::slice::from_ref(y), None)? {
+                    RubyValue::Int(0) => continue,
+                    v => return Ok(v),
+                }
+            }
             match x.rb_cmp(y) {
                 Some(0) => continue,
                 Some(c) => return Ok(RubyValue::Int(c)),
@@ -470,26 +420,30 @@ ruby_class! {
         Ok(RubyValue::Int((a.len() as i64 - b.len() as i64).signum()))
     }
     def "==" (recv, other) {
+        // An object that converts to an Array answers for itself (`other ==
+        // self`), CRuby's `rb_ary_equal`; one that does not is never equal.
+        if let RubyValue::Object(o) = other
+            && o.builtin_payload().is_none()
+        {
+            let to_ary = crate::symbol::wk::to_ary();
+            return Ok(RubyValue::Bool(
+                convert::respond_to(other, to_ary)?
+                    && crate::builtins::basic_object::rb_equal(other, recv)?,
+            ));
+        }
         Ok(RubyValue::Bool(recv.rb_eq(other)))
     }
     // `Array#eql?` -- like `==` but per element with `eql?` (class-strict:
     // `1.eql?(1.0)` is false, unlike `==`).
     def "eql?" (recv, arg) {
-        let RubyValue::Array(other) = arg else {
-            return Ok(RubyValue::Bool(false));
+        let other = match arg {
+            RubyValue::Object(o) => o.builtin_payload(),
+            other => Some(other.clone()),
         };
-        let me = rary;
-        if std::sync::Arc::ptr_eq(me, other) {
-            return Ok(RubyValue::Bool(true));
-        }
-        // Sequential snapshots -- a tuple `(x.lock().., y.lock()..)` keeps
-        // BOTH guards alive to the end of the statement, and two threads
-        // running `a.eql?(b)` / `b.eql?(a)` in parallel would deadlock on
-        // the opposite lock orders.
-        let a = me.lock().clone();
-        let b = other.lock().clone();
-        let eq = a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| values_eql(x, y));
-        Ok(RubyValue::Bool(eq))
+        Ok(RubyValue::Bool(match other {
+            Some(other @ RubyValue::Array(_)) => deep_eql(recv, &other)?,
+            _ => false,
+        }))
     }
     // `pop`/`shift` answer ONE element (nil when empty); `pop(n)`/`shift(n)`
     // answer an ARRAY of up to n -- a different return type, not just a
@@ -563,18 +517,16 @@ ruby_class! {
         Ok(RubyValue::Array(crate::array_new(out)))
     }
     def "uniq" (recv, &block) {
-        let items = rary.lock().clone();
-        let out = uniq_dedup(&items, block.as_ref())?;
-        Ok(RubyValue::Array(crate::array_new(out)))
+        Ok(RubyValue::Array(crate::array_new(uniq_dedup(rary, block.as_ref())?)))
     }
     def "uniq!" (recv, &block) {
         let h = rary;
         check_frozen(h, recv)?;
-        let items = h.lock().clone();
-        let out = uniq_dedup(&items, block.as_ref())?;
-        if out.len() == items.len() {
+        let out = uniq_dedup(h, block.as_ref())?;
+        if out.len() == h.lock().len() {
             return Ok(RubyValue::Nil); // no change -- CRuby's nil answer
         }
+        check_frozen(h, recv)?;
         *h.lock() = out.into();
         Ok(recv.clone())
     }
@@ -583,25 +535,10 @@ ruby_class! {
         // (`a = [1]; a << a`), and taking `inner`'s guard while the receiver's
         // is still held deadlocks a non-reentrant Mutex. `product` below has
         // taken this shape all along.
-        for e in crate::collections::array_snapshot(rary) {
-            let RubyValue::Array(inner) = &e else { continue };
-            // Cloned out of the guard: `rb_equal` can run a user `==`.
-            let Some(k) = inner.lock().first().cloned() else { continue };
-            if crate::builtins::basic_object::rb_equal(&k, arg)? {
-                return Ok(e);
-            }
-        }
-        Ok(RubyValue::Nil)
+        assoc_by(rary, 0, arg)
     }
     def "rassoc" (recv, arg) {
-        for e in crate::collections::array_snapshot(rary) {
-            let RubyValue::Array(inner) = &e else { continue };
-            let Some(v) = inner.lock().get(1).cloned() else { continue };
-            if crate::builtins::basic_object::rb_equal(&v, arg)? {
-                return Ok(e);
-            }
-        }
-        Ok(RubyValue::Nil)
+        assoc_by(rary, 1, arg)
     }
     def "product"(recv, *args, &block) {
         // Cartesian product of self with every argument array, CRuby's
@@ -611,29 +548,23 @@ ruby_class! {
             let other = &convert::to_rary(a)?;
             lists.push(other.lock().to_vec());
         }
-        let mut out: Vec<RubyValue> = vec![RubyValue::Array(crate::array_new(Vec::new()))];
-        let mut tuples: Vec<Vec<RubyValue>> = vec![Vec::new()];
-        for list in &lists {
-            let mut next = Vec::with_capacity(tuples.len() * list.len());
-            for t in &tuples {
-                for e in list {
-                    let mut t2 = t.clone();
-                    t2.push(e.clone());
-                    next.push(t2);
-                }
-            }
-            tuples = next;
-        }
-        out.clear();
-        out.extend(tuples.into_iter().map(|t| RubyValue::Array(crate::array_new(t))));
-        // The block form yields each tuple and answers self; blockless returns
-        // the product array.
+        // The block form STREAMS: it answers self, and may stop long before a
+        // product too large to hold.
         if let Some(RubyValue::Proc(p)) = &block {
-            for tuple in &out {
-                p.call(std::slice::from_ref(tuple))?;
-            }
+            each_product(&lists, |t| {
+                p.call(&[RubyValue::Array(crate::array_new(t))]).map(|_| ())
+            })?;
             return Ok(recv.clone());
         }
+        let total = lists
+            .iter()
+            .try_fold(1i64, |n, l| n.checked_mul(l.len() as i64))
+            .ok_or_else(|| crate::builtins::range_error!("too big to product"))?;
+        let mut out = reserved(total as usize)?;
+        each_product(&lists, |t| {
+            out.push(RubyValue::Array(crate::array_new(t)));
+            Ok(())
+        })?;
         Ok(RubyValue::Array(crate::array_new(out)))
     }
     def "transpose" (recv) {
@@ -667,26 +598,14 @@ ruby_class! {
         let len = h.lock().len() as i64;
         // Range form: remove and return the sub-array (nil if the start is
         // past the end).
-        if let RubyValue::Range(__rg) = &args[0] {
-            let (s, e, exclusive) = __rg.parts();
-            let start = match s {
-                Some(RubyValue::Int(v)) => if *v < 0 { v + len } else { *v },
-                None => 0,
-                _ => return Ok(RubyValue::Nil),
-            };
-            if start < 0 || start > len {
+        if args.len() == 1
+            && let Some(range) = range_payload(&args[0])
+        {
+            let Some((start, count)) = range_span(&range, len, SpanEnd::Clipped)? else {
                 return Ok(RubyValue::Nil);
-            }
-            let end = match e {
-                Some(RubyValue::Int(v)) => {
-                    let v = if *v < 0 { v + len } else { *v };
-                    if exclusive { v } else { v + 1 }
-                }
-                None => len,
-                _ => return Ok(RubyValue::Nil),
             };
-            let end = end.clamp(start, len) as usize;
-            let removed: Vec<RubyValue> = h.lock().drain(start as usize..end).collect();
+            let (start, end) = (start as usize, (start + count) as usize);
+            let removed: Vec<RubyValue> = h.lock().drain(start..end).collect();
             return Ok(RubyValue::Array(crate::array_new(removed)));
         }
         let i = arg_int!(args, 0);
@@ -709,7 +628,7 @@ ruby_class! {
                 if n < 0 {
                     return Ok(RubyValue::Nil);
                 }
-                let end = ((idx + n) as usize).min(len as usize);
+                let end = idx.saturating_add(n).min(len) as usize;
                 let removed: Vec<RubyValue> = h.lock().drain(idx as usize..end).collect();
                 Ok(RubyValue::Array(crate::array_new(removed)))
             }
@@ -749,39 +668,17 @@ ruby_class! {
         Ok(RubyValue::Str(crate::collections::string_wrap(out)))
     }
     def "index" | "find_index" cfunc (recv, arg?, &block) {
+        let Some(test) = search_test(arg, block.as_ref()) else {
+            return Ok(crate::builtins::enumerator::enumerator_for(recv, __RUBY_METHOD, &[]));
+        };
         // Live per-element probes: neither the block nor `rb_eq` (a user
         // `==`) ever runs under the receiver's lock.
-        let arr = rary;
-        if let Some(RubyValue::Proc(p)) = &block {
-            let mut i = 0usize;
-            loop {
-                let e = {
-                    let guard = arr.lock();
-                    match guard.get(i) {
-                        Some(e) => e.clone(),
-                        None => return Ok(RubyValue::Nil),
-                    }
-                };
-                if p.call(&[e])?.truthy() {
-                    return Ok(RubyValue::Int(i as i64));
-                }
-                i += 1;
-            }
-        }
-        // Without a block the value is required -- the block IS the test.
-        let Some(needle) = arg else {
-            return Err(crate::builtins::arity_err(0, 1, Some(1)));
-        };
         let mut i = 0usize;
         loop {
-            let e = {
-                let guard = arr.lock();
-                match guard.get(i) {
-                    Some(e) => e.clone(),
-                    None => return Ok(RubyValue::Nil),
-                }
+            let Some(e) = rary.lock().get(i).cloned() else {
+                return Ok(RubyValue::Nil);
             };
-            if crate::builtins::basic_object::rb_equal(&e, needle)? {
+            if test(&e)? {
                 return Ok(RubyValue::Int(i as i64));
             }
             i += 1;
@@ -790,48 +687,23 @@ ruby_class! {
     // `rindex(obj)` matches by `==` from the right; `rindex { |e| }` finds
     // the last element the block answers truthy for.
     def "rindex" cfunc (recv, arg?, &block) {
-        // Right-to-left with per-element lock round-trips (an index the
-        // block/`rb_eq` shrank away just skips); neither re-entrant call
-        // ever runs under the receiver's lock.
-        let arr = rary;
-        let len = arr.lock().len();
-        if let Some(RubyValue::Proc(p)) = &block {
-            for i in (0..len).rev() {
-                let e = match arr.lock().get(i).cloned() {
-                    Some(e) => e,
-                    None => continue,
-                };
-                if p.call(&[e])?.truthy() {
-                    return Ok(RubyValue::Int(i as i64));
-                }
-            }
-            return Ok(RubyValue::Nil);
-        }
-        let Some(needle) = arg else {
-            return Err(crate::builtins::arity_err(0, 1, Some(1)));
+        let Some(test) = search_test(arg, block.as_ref()) else {
+            return Ok(crate::builtins::enumerator::enumerator_for(recv, "rindex", &[]));
         };
-        for i in (0..len).rev() {
-            let e = match arr.lock().get(i).cloned() {
-                Some(e) => e,
-                None => continue,
-            };
-            if crate::builtins::basic_object::rb_equal(&e, needle)? {
-                return Ok(RubyValue::Int(i as i64));
-            }
-        }
-        Ok(RubyValue::Nil)
+        Ok(match scan_from_the_right(rary, test)? {
+            Some((i, _)) => RubyValue::Int(i as i64),
+            None => RubyValue::Nil,
+        })
     }
     // `rfind` is `find` scanning from the right -- the last element the block
-    // accepts (nil if none); a blockless call answers an Enumerator.
-    def "rfind" cfunc (recv, &block) {
-        let p = block_or_enum!(recv, &[], block);
-        let items = rary.lock().clone();
-        for e in items.iter().rev() {
-            if p.call(std::slice::from_ref(e))?.truthy() {
-                return Ok(e.clone());
-            }
+    // accepts, else what `ifnone` answers, else nil.
+    def "rfind" cfunc (recv, ifnone?, &block) {
+        let p = block_or_enum!(recv, __args, block);
+        let found = scan_from_the_right(rary, |e| Ok(p.call(std::slice::from_ref(e))?.truthy()))?;
+        match found {
+            Some((_, e)) => Ok(e),
+            None => enumerable::call_ifnone(ifnone),
         }
-        Ok(RubyValue::Nil)
     }
     def "dig" cfunc (recv, key, *rest, &_block) {
         let cur = index_only(recv, key)?;
@@ -888,7 +760,6 @@ ruby_class! {
     }
     def "delete" (recv, arg, &block) {
         let handle = rary;
-        check_frozen(handle, recv)?;
         // Two phases so a user `==` never runs under the lock: probe per
         // element, then retain by identity of the matched slots. The LAST
         // matched element is kept, because that -- not the argument -- is what
@@ -911,6 +782,8 @@ ruby_class! {
             i += 1;
         }
         if !matched.is_empty() {
+            // Only a delete that has something to delete is a modification.
+            check_frozen(handle, recv)?;
             let mut guard = handle.lock();
             let mut idx = 0usize;
             guard.retain(|_| {
@@ -948,6 +821,9 @@ ruby_class! {
         // receiver is a FrozenError whatever the index turns out to be.
         check_frozen(handle, recv)?;
         let orig = arg_int!(args, 0);
+        if args.len() == 1 {
+            return Ok(recv.clone());
+        }
         let mut guard = handle.lock();
         let n = guard.len() as i64;
         let at = if orig < 0 { orig + n + 1 } else { orig };
@@ -957,6 +833,9 @@ ruby_class! {
         let at = at as usize;
         // An index past the end pads the gap with nils (CRuby's rule), rather
         // than clamping the insertion to the current length.
+        if at as i64 > ARY_MAX_SIZE - args.len() as i64 {
+            return Err(index_error!("index {at} too big"));
+        }
         if at > guard.len() {
             guard.resize(at, RubyValue::Nil);
         }
@@ -1037,31 +916,15 @@ ruby_class! {
         };
         let mut out = Vec::new();
         for a in args {
-            match a {
-                RubyValue::Range(__rg) => {
-                    let (start, end, exclusive) = __rg.parts();
-                    let s = match start {
-                        Some(v) => {
-                            let v = convert::to_index(v)?;
-                            if v < 0 { v + n } else { v }
-                        }
-                        None => 0,
-                    };
-                    // An endless range stops at the array's end -- it names
-                    // no index past it, unlike a bounded one.
-                    let e = match end {
-                        Some(v) => {
-                            let v = convert::to_index(v)?;
-                            let v = if v < 0 { v + n } else { v };
-                            if exclusive { v - 1 } else { v }
-                        }
-                        None => n - 1,
-                    };
-                    for i in s..=e {
-                        out.push(at(i));
-                    }
-                }
-                other => out.push(at(convert::to_index(other)?)),
+            if !matches!(a, RubyValue::Int(_))
+                && let Some(range) = range_payload(a)
+            {
+                let Some((start, len)) = range_span(&range, n, SpanEnd::Open)? else {
+                    return Err(range_out_of(a));
+                };
+                out.extend((start..start + len).map(at));
+            } else {
+                out.push(at(convert::to_index(a)?));
             }
         }
         Ok(RubyValue::Array(crate::array_new(out)))
@@ -1096,24 +959,14 @@ ruby_class! {
         };
         // The position may be a Range (`fill(1..2) { }` / `fill(obj, 1..2)`)
         // or a `start[, length]` pair.
-        let (start, end) = if let Some(RubyValue::Range(__rg)) = span.first() {
-            let (rs, re, exclusive) = __rg.parts();
-            let start = match rs {
-                Some(v) => {
-                    let v = convert::to_index(v)?;
-                    if v < 0 { v + cur_len } else { v }
-                }
-                None => 0,
-            };
-            let end = match re {
-                Some(v) => {
-                    let v = convert::to_index(v)?;
-                    let v = if v < 0 { v + cur_len } else { v };
-                    if exclusive { v } else { v + 1 }
-                }
-                None => cur_len,
-            };
-            (start.max(0), end)
+        let range = match span {
+            [only] => range_payload(only),
+            _ => None,
+        };
+        let (start, end) = if let Some(range) = &range {
+            let (start, len) = range_span(range, cur_len, SpanEnd::Open)?
+                .ok_or_else(|| range_out_of(&span[0]))?;
+            (start, start + len)
         } else {
             // A nil `start`/`length` is treated as absent (CRuby's rule:
             // `[1, 2].fill(0, nil)` fills from 0, no TypeError).
@@ -1129,10 +982,13 @@ ruby_class! {
             let start = start.max(0);
             let end = match span.get(1) {
                 None | Some(RubyValue::Nil) => cur_len,
-                Some(v) => start + convert::to_index(v)?.max(0),
+                Some(v) => start.saturating_add(convert::to_index(v)?.max(0)),
             };
             (start, end)
         };
+        if start < end && end > ARY_MAX_SIZE {
+            return Err(arg_error!("argument too big"));
+        }
         if end > cur_len {
             handle.lock().resize(end as usize, RubyValue::Nil);
         }
@@ -1165,31 +1021,7 @@ ruby_class! {
     // `[0, 0]` and a subclass `super` re-seeds the same storage.
     private def "initialize"(recv, size?, fill?, &block) {
         check_frozen(rary, recv)?;
-        if fill.is_none()
-            && let Some(RubyValue::Array(a)) = size
-        {
-            let items = a.lock().to_vec();
-            *rary.lock() = items.into();
-            return Ok(recv.clone());
-        }
-        let size = match size {
-            None => 0,
-            Some(v) => arg_int!(v),
-        };
-        if size < 0 {
-            return Err(arg_error!("negative array size"));
-        }
-        let size = size as usize;
-        let items: Vec<RubyValue> = if let Some(RubyValue::Proc(p)) = &block {
-            let mut out = Vec::with_capacity(size);
-            for i in 0..size {
-                out.push(p.call(&[RubyValue::Int(i as i64)])?);
-            }
-            out
-        } else {
-            vec![fill.cloned().unwrap_or(RubyValue::Nil); size]
-        };
-        *rary.lock() = items.into();
+        initialize_into(rary, size, fill, block.as_ref())?;
         Ok(recv.clone())
     }
     // `initialize_copy` IS `replace` in CRuby (`rb_ary_replace` backs both).
@@ -1214,15 +1046,20 @@ ruby_class! {
         Ok(recv.clone())
     }
     def "map!" | "collect!" (recv, &block) {
-        check_frozen(rary, recv)?;
         let p = block_or_enum!(recv, &[], block);
-        let items = rary.lock().to_vec();
-        let mut out = Vec::with_capacity(items.len());
-        for e in items {
-            out.push(p.call(&[e])?);
+        check_frozen(rary, recv)?;
+        // One slot at a time, live: what the block already answered stays
+        // when it raises or breaks, and an appended tail is mapped too.
+        let mut i = 0usize;
+        loop {
+            let Some(e) = rary.lock().get(i).cloned() else {
+                return Ok(recv.clone());
+            };
+            let mapped = p.call(&[e])?;
+            check_frozen(rary, recv)?;
+            crate::array_set(rary, i as i64, mapped);
+            i += 1;
         }
-        *rary.lock() = out.into();
-        Ok(recv.clone())
     }
     // In-place filters: self when anything changed, nil otherwise (real
     // Ruby's contract).
@@ -1324,11 +1161,7 @@ ruby_class! {
     // yields one value per element, so the block sees the element itself
     // (`[[1, 2]].to_h { |pair| }` gets `[1, 2]`; `{ |a, b| }` auto-splats).
     def "to_h" (recv, &block) {
-        let items = rary.lock().clone();
-        let pairs = crate::builtins::enumerable::to_h_pairs(
-            items.iter().map(|e| (std::slice::from_ref(e), e)),
-            &block,
-        )?;
+        let pairs = crate::builtins::enumerable::to_h_pairs_live(rary, &block)?;
         Ok(RubyValue::Hash(crate::hash_new(pairs)))
     }
     def "each" (recv, &block) {
@@ -1355,9 +1188,10 @@ ruby_class! {
     }
     def "each_index" (recv, &block) {
         let p = block_or_enum!(recv, &[], block);
-        let n = rary.lock().len();
-        for i in 0..n {
-            p.call(&[RubyValue::Int(i as i64)])?;
+        let mut i = 0i64;
+        while i < crate::array_len(rary) {
+            p.call(&[RubyValue::Int(i)])?;
+            i += 1;
         }
         Ok(recv.clone())
     }
@@ -1372,8 +1206,8 @@ ruby_class! {
     //   [1,2,3].combination(4) => []
     //   [1,2].permutation      => the FULL-length permutations (no arg)
     def "combination"(recv, n, &block) {
-        let n = arg_int!(n);
         let p = block_or_enum!(recv, __args, block);
+        let n = arg_int!(n);
         let items = rary.lock().clone();
         for tuple in combinations_of(&items, n) {
             p.call(&[RubyValue::Array(crate::array_new(tuple))])?;
@@ -1381,15 +1215,13 @@ ruby_class! {
         Ok(recv.clone())
     }
     def "permutation"(recv, n?, &block) {
-        let items = rary.lock().clone();
-        // No argument means the receiver's own length -- read BEFORE
-        // `block_or_enum!`'s early return so the Enumerator it builds
-        // re-invokes with the identical (empty) argument list.
-        let n = match n {
-            Some(v) => arg_int!(v),
-            None => items.len() as i64,
-        };
         let p = block_or_enum!(recv, __args, block);
+        let items = rary.lock().clone();
+        // No argument means the receiver's own length.
+        let n = match n {
+            None | Some(RubyValue::Nil) => items.len() as i64,
+            Some(v) => arg_int!(v),
+        };
         for tuple in permutations_of(&items, n) {
             p.call(&[RubyValue::Array(crate::array_new(tuple))])?;
         }
@@ -1413,8 +1245,8 @@ ruby_class! {
         Ok(recv.clone())
     }
     def "repeated_combination"(recv, n, &block) {
-        let n = arg_int!(n);
         let p = block_or_enum!(recv, __args, block);
+        let n = arg_int!(n);
         let items = rary.lock().clone();
         for tuple in repeated_combinations_of(&items, n) {
             p.call(&[RubyValue::Array(crate::array_new(tuple))])?;
@@ -1424,13 +1256,22 @@ ruby_class! {
     // `intersect?(other)` -- do the two arrays share any element? (uses the
     // same `rb_eq` membership as `&`/`intersection`, no result array built).
     def "intersect?" (recv, arg) {
-        let other = &convert::to_rary(arg)?;
-        let theirs = crate::collections::eql_key_set(&crate::collections::array_snapshot(other));
-        Ok(RubyValue::Bool(
-            crate::collections::array_snapshot(rary)
-                .iter()
-                .any(|e| theirs.contains(&crate::collections::hash_key(e))),
-        ))
+        let theirs = crate::collections::array_snapshot(&convert::to_rary(arg)?);
+        let mine = crate::collections::array_snapshot(rary);
+        let small = mine.len() <= SMALL_SET && theirs.len() <= SMALL_SET;
+        // The table is made of the shorter list.
+        let (listed, walked) = if small || mine.len() > theirs.len() {
+            (&theirs, &mine)
+        } else {
+            (&mine, &theirs)
+        };
+        let listed = Members::of(listed, small);
+        for e in walked {
+            if listed.hold(e)? {
+                return Ok(RubyValue::Bool(true));
+            }
+        }
+        Ok(RubyValue::Bool(false))
     }
     // No `chain` row: ruby owns it on Enumerable alone, and the body here was
     // byte-identical to Enumerable's, so the ancestry reaches the same code.
@@ -1492,22 +1333,20 @@ ruby_class! {
     // form is why this can't just materialize the repeated array.
     // `cycle(0)`/`cycle(-1)` yield nothing at all.
     def "cycle"(recv, count?, &block) {
-        let count = match count {
-            None | Some(RubyValue::Nil) => None,
-            Some(v) => Some(arg_int!(v)),
-        };
         let p = block_or_enum!(recv, __args, block);
-        let items = rary.lock().clone();
-        // An empty receiver never yields, and would spin forever below.
-        if items.is_empty() {
-            return Ok(RubyValue::Nil);
-        }
-        let mut remaining = count.unwrap_or(1);
-        while remaining > 0 {
-            for e in &items {
-                p.call(std::slice::from_ref(e))?;
+        let mut remaining = match count {
+            None | Some(RubyValue::Nil) => i64::MAX,
+            Some(v) => arg_int!(v),
+        };
+        let forever = remaining == i64::MAX;
+        // Live, and it ends when the block empties the receiver.
+        while remaining > 0 && crate::array_len(rary) > 0 {
+            let mut i = 0usize;
+            while let Some(e) = { rary.lock().get(i).cloned() } {
+                p.call(std::slice::from_ref(&e))?;
+                i += 1;
             }
-            if count.is_some() {
+            if !forever {
                 remaining -= 1;
             }
         }
@@ -1558,21 +1397,11 @@ ruby_class! {
         Ok(recv.clone())
     }
     def "sort_by!" (recv, &block) {
-        check_frozen(rary, recv)?;
         let p = block_or_enum!(recv, &[], block);
-        let cell = rary;
-        let items = cell.lock().clone();
-        // Decorate-sort-undecorate: the block runs once per element, as
-        // CRuby's does, rather than once per comparison.
-        let mut keyed: Vec<(RubyValue, RubyValue)> = Vec::with_capacity(items.len());
-        for e in items {
-            keyed.push((p.call(std::slice::from_ref(&e))?, e));
-        }
-        keyed.sort_by(|a, b| match a.0.rb_cmp(&b.0) {
-            Some(o) => o.cmp(&0),
-            None => std::cmp::Ordering::Equal,
-        });
-        *cell.lock() = keyed.into_iter().map(|(_, e)| e).collect();
+        check_frozen(rary, recv)?;
+        let sorted = own_row!(recv, |s| enumerable::sort_by_own(s, &p))?;
+        check_frozen(rary, recv)?;
+        *rary.lock() = sorted.into();
         Ok(recv.clone())
     }
 
@@ -1600,13 +1429,111 @@ ruby_class! {
     def "drop" arity 1 (recv, *_args, &_block) { own_row!(recv, |s| enumerable::take_drop(s, __args, false)) }
     def "take_while" arity 0 (recv, *_args, &block) { own_row!(recv, |s| enumerable::take_while_own(s, __args, block)) }
     def "drop_while" arity 0 (recv, *_args, &block) { own_row!(recv, |s| enumerable::drop_while_own(s, __args, block)) }
-    def "reverse_each" arity 0 (recv, *_args, &block) { own_row!(recv, |s| enumerable::reverse_each_own(s, __args, block)) }
+    def "reverse_each" (recv, &block) {
+        let p = block_or_enum!(recv, &[], block);
+        // Live from the right: an array the block shortens carries on from
+        // its new end.
+        let mut i = rary.lock().len();
+        while i > 0 {
+            i -= 1;
+            let Some(e) = rary.lock().get(i).cloned() else {
+                i = rary.lock().len();
+                continue;
+            };
+            p.call(std::slice::from_ref(&e))?;
+        }
+        Ok(recv.clone())
+    }
     def "freeze"(recv) { inherited_row!(kernel, "freeze", recv, __args, None) }
     def "hash"(recv) { inherited_row!(kernel, "hash", recv, __args, None) }
     def "inspect"(recv) { Ok(RubyValue::Str(crate::string_new(recv.structural_inspect()?))) }
     // NOT an alias of `#inspect`: `Complex`, `Rational` and `Regexp` all
     // spell the two differently, so each goes to its own Kernel row.
     def "to_s"(recv) { Ok(RubyValue::Str(crate::string_new(recv.structural_to_s()?))) }
+}
+
+/// CRuby's `SMALL_ARRAY_LEN`: up to this many elements the set operations
+/// compare with `eql?` alone and never ask for a `hash`.
+const SMALL_SET: usize = 16;
+
+/// One side of a set operation: a list walked with `eql?`, or a table.
+enum Members<'a> {
+    Few(&'a [RubyValue]),
+    Many(crate::FSet<crate::collections::HashKey>),
+}
+
+impl<'a> Members<'a> {
+    fn of(items: &'a [RubyValue], small: bool) -> Members<'a> {
+        if small {
+            Members::Few(items)
+        } else {
+            Members::Many(crate::collections::eql_key_set(items))
+        }
+    }
+
+    fn hold(&self, v: &RubyValue) -> Result<bool, crate::Signal> {
+        match self {
+            Members::Few(items) => holds_eql(items, v),
+            Members::Many(keys) => Ok(keys.contains(&crate::collections::hash_key(v))),
+        }
+    }
+}
+
+/// `rb_ary_includes_by_eql`: `v` is asked, and the list's elements are what it
+/// is asked about.
+fn holds_eql(items: &[RubyValue], v: &RubyValue) -> Result<bool, crate::Signal> {
+    for e in items {
+        if deep_eql(v, e)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `rb_ary_and`: what both lists hold, once each, in the first one's order.
+fn common(mine: &[RubyValue], theirs: &[RubyValue]) -> Result<Vec<RubyValue>, crate::Signal> {
+    let mut out: Vec<RubyValue> = Vec::new();
+    if mine.is_empty() || theirs.is_empty() {
+        return Ok(out);
+    }
+    if mine.len() <= SMALL_SET && theirs.len() <= SMALL_SET {
+        for e in mine {
+            if holds_eql(theirs, e)? && !holds_eql(&out, e)? {
+                out.push(e.clone());
+            }
+        }
+        return Ok(out);
+    }
+    let mut left = crate::collections::eql_key_set(theirs);
+    out.extend(
+        mine.iter()
+            .filter(|e| left.remove(&crate::collections::hash_key(e)))
+            .cloned(),
+    );
+    Ok(out)
+}
+
+/// `rb_ary_difference_multi`: the elements of `mine` that none of `others`
+/// holds, repeats kept.
+fn without(
+    mine: Vec<RubyValue>,
+    others: &[Vec<RubyValue>],
+) -> Result<Vec<RubyValue>, crate::Signal> {
+    let few = mine.len() <= SMALL_SET;
+    let others: Vec<Members<'_>> = others
+        .iter()
+        .map(|o| Members::of(o, few || o.len() <= SMALL_SET))
+        .collect();
+    let mut out = Vec::new();
+    'next: for e in mine {
+        for o in &others {
+            if o.hold(&e)? {
+                continue 'next;
+            }
+        }
+        out.push(e);
+    }
+    Ok(out)
 }
 
 /// Coerces every argument of a variadic set op (`union`/`intersection`/
@@ -1619,16 +1546,25 @@ fn set_op_args(args: &[RubyValue]) -> Result<Vec<Vec<RubyValue>>, crate::Signal>
 
 /// The uniq'd concatenation `self ++ others...`, first occurrence winning --
 /// shared by `|` (binary) and `union` (variadic).
-fn union_of(recv: &crate::collections::RArray, others: &[Vec<RubyValue>]) -> Vec<RubyValue> {
+fn union_of(
+    recv: &crate::collections::RArray,
+    others: &[Vec<RubyValue>],
+) -> Result<Vec<RubyValue>, crate::Signal> {
     let mine = crate::collections::array_snapshot(recv);
-    let mut seen = crate::FSet::default();
+    let total = mine.len() + others.iter().map(Vec::len).sum::<usize>();
+    let all = mine.into_iter().chain(others.iter().flatten().cloned());
     let mut out: Vec<RubyValue> = Vec::new();
-    for e in mine.into_iter().chain(others.iter().flatten().cloned()) {
-        if seen.insert(crate::collections::hash_key(&e)) {
-            out.push(e);
+    if total <= SMALL_SET {
+        for e in all {
+            if !holds_eql(&out, &e)? {
+                out.push(e);
+            }
         }
+        return Ok(out);
     }
-    out
+    let mut seen = crate::FSet::default();
+    out.extend(all.filter(|e| seen.insert(crate::collections::hash_key(e))));
+    Ok(out)
 }
 
 /// A random index in `0..bound`, from the supplied RNG (`random.rand(bound)`)
@@ -1642,7 +1578,16 @@ fn rand_below(random: &Option<RubyValue>, bound: usize) -> Result<usize, crate::
                 &[RubyValue::Int(bound as i64)],
                 None,
             )?;
-            Ok((convert::to_index(&r)?.rem_euclid(bound as i64)) as usize)
+            // CRuby's `rb_random_ulong_limited`: a generator that leaves the
+            // range is refused, never wrapped back into it.
+            let r = convert::to_index(&r)?;
+            if r < 0 {
+                return Err(crate::builtins::range_error!("random number too small {r}"));
+            }
+            if r >= bound as i64 {
+                return Err(crate::builtins::range_error!("random number too big {r}"));
+            }
+            Ok(r as usize)
         }
         None => Ok(crate::builtins::kernel::prng_limited(bound as u64 - 1) as usize),
     }
@@ -1663,11 +1608,7 @@ fn check_frozen(
 
 #[cold]
 fn frozen_array_error(recv: &RubyValue) -> crate::Signal {
-    crate::dispatch::raise_error_details(
-        "FrozenError",
-        format!("can't modify frozen Array: {}", recv.inspect_string()),
-        &[("receiver", recv.clone())],
-    )
+    crate::builtins::frozen_refusal(recv)
 }
 
 /// The typed-receiver fast-path cores for the bare mutators
@@ -1760,7 +1701,32 @@ fn join_into(
                 seen.with(e, |seen| join_into(out, &nested, sep, seen))
                     .unwrap_or_else(|| Err(recursive_join_error()))?;
             }
-            RubyValue::Str(s) => push_or_raise(out, &s.lock().clone())?,
+            RubyValue::Str(s) => {
+                let part = s.lock().clone();
+                push_first_or_raise(out, &part, i == 0)?;
+            }
+            // An object joins as the first of these it answers: `to_str`,
+            // `to_ary` (joined in turn), `to_s`.
+            other @ RubyValue::Object(_) => {
+                if let Some(text) = convert::check_to_str(other)? {
+                    let part = convert::to_rstr(&text)?.lock().clone();
+                    push_first_or_raise(out, &part, i == 0)?;
+                } else if let Some(RubyValue::Array(inner)) = convert::check_to_ary(other)? {
+                    let nested = inner.lock().clone();
+                    let key = RubyValue::Array(inner);
+                    seen.with(&key, |seen| join_into(out, &nested, sep, seen))
+                        .unwrap_or_else(|| Err(recursive_join_error()))?;
+                } else {
+                    let to_s = crate::symbol::wk::to_s();
+                    let part = match crate::dispatch::send_value(other, to_s, &[], None)? {
+                        RubyValue::Str(s) => s.lock().clone(),
+                        _ => crate::string_new(crate::value::default_to_s(other)?)
+                            .lock()
+                            .clone(),
+                    };
+                    push_first_or_raise(out, &part, i == 0)?;
+                }
+            }
             other => {
                 let text = crate::string_new(other.to_display_string());
                 let text = text.lock().clone();
@@ -1769,6 +1735,21 @@ fn join_into(
         }
     }
     Ok(())
+}
+
+/// [`push_or_raise`], where the FIRST String of the walk also gives the result
+/// its encoding (`rb_enc_copy` in `rb_ary_join`), so joining only US-ASCII
+/// strings answers US-ASCII.
+fn push_first_or_raise(
+    out: &mut crate::enc::StrBuf,
+    part: &crate::enc::StrBuf,
+    first: bool,
+) -> Result<(), crate::Signal> {
+    if first && out.bytes().is_empty() {
+        *out = part.clone();
+        return Ok(());
+    }
+    push_or_raise(out, part)
 }
 
 fn push_or_raise(
@@ -1787,17 +1768,47 @@ fn push_or_raise(
     })
 }
 
-/// Per-element `eql?` (class-strict): `1.eql?(1.0)` is false because Integer
-/// and Float differ, whereas `==` coerces. Nested arrays compare element-wise
-/// (identity short-circuits a self-reference); other values require the same
-/// value kind plus `==`.
-/// CRuby's `eql?` (the `uniq`/`Array#eql?` predicate), NOT `==`. It projects
-/// through the same key `Hash` uses (`hash_key`), so `1.eql?(1.0)` is false
-/// and -- crucially -- a user object that defines only `==` (no `eql?`/`hash`)
-/// dedups by IDENTITY, so `[Point.new(1), Point.new(1)].uniq` keeps both. Using
-/// `rb_eq` here would dispatch the user `==` and wrongly merge them.
-fn values_eql(a: &RubyValue, b: &RubyValue) -> bool {
-    crate::collections::hash_key(a) == crate::collections::hash_key(b)
+/// `eql?` between any two values, walking into Arrays: the same
+/// length and every pair `eql?`. An object answers with its own `eql?`; a user
+/// object that defines only `==` is `eql?` to itself alone. A pair already being
+/// compared further up counts as equal, so two self-containing arrays of one
+/// shape agree.
+fn deep_eql(a: &RubyValue, b: &RubyValue) -> Result<bool, crate::Signal> {
+    let (x, y) = match (a, b) {
+        (RubyValue::Int(x), RubyValue::Int(y)) => return Ok(x == y),
+        (RubyValue::Symbol(x), RubyValue::Symbol(y)) => return Ok(x == y),
+        (RubyValue::Array(x), RubyValue::Array(y)) => (x, y),
+        (RubyValue::Object(_), _) => {
+            if crate::builtins::basic_object::value_identity(a, b) {
+                return Ok(true);
+            }
+            let eql = crate::Symbol::intern("eql?");
+            return Ok(
+                crate::dispatch::send_value(a, eql, std::slice::from_ref(b), None)?.truthy(),
+            );
+        }
+        _ => return Ok(crate::collections::hash_key(a) == crate::collections::hash_key(b)),
+    };
+    if std::sync::Arc::ptr_eq(x, y) {
+        return Ok(true);
+    }
+    // Sequential snapshots -- a tuple `(x.lock().., y.lock()..)` keeps BOTH
+    // guards alive to the end of the statement, and two threads running
+    // `a.eql?(b)` / `b.eql?(a)` in parallel would deadlock on the opposite
+    // lock orders.
+    let xs = x.lock().clone();
+    let ys = y.lock().clone();
+    if xs.len() != ys.len() {
+        return Ok(false);
+    }
+    crate::builtins::rstruct::comparing(a, b, || {
+        for (p, q) in xs.iter().zip(ys.iter()) {
+            if !deep_eql(p, q)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })
 }
 
 /// Shared `uniq`/`uniq!` dedup, keeping the FIRST element of each group. With
@@ -1805,31 +1816,264 @@ fn values_eql(a: &RubyValue, b: &RubyValue) -> bool {
 /// both). With a block, groups by the block's return value instead, comparing
 /// those keys by `eql?`/`hash` -- CRuby's `rb_ary_uniq` semantics.
 fn uniq_dedup(
-    items: &[RubyValue],
+    arr: &crate::collections::RArray,
     block: Option<&RubyValue>,
 ) -> Result<Vec<RubyValue>, crate::Signal> {
+    // One element has nothing to repeat, so it is not even hashed.
+    if arr.lock().len() <= 1 {
+        return Ok(arr.lock().to_vec());
+    }
+    let mut seen = crate::FSet::default();
     let mut out: Vec<RubyValue> = Vec::new();
-    match block {
-        None => {
-            for e in items {
-                if !out.iter().any(|x| values_eql(e, x)) {
-                    out.push(e.clone());
-                }
+    let mut i = 0usize;
+    while let Some(e) = { arr.lock().get(i).cloned() } {
+        let key = match block {
+            Some(b) => {
+                crate::collections::hash_key(&b.as_proc_unchecked().call(std::slice::from_ref(&e))?)
             }
+            None => crate::collections::hash_key(&e),
+        };
+        if seen.insert(key) {
+            out.push(e);
         }
-        Some(b) => {
-            let p = b.as_proc_unchecked();
-            let mut keys: Vec<RubyValue> = Vec::new();
-            for e in items {
-                let key = p.call(std::slice::from_ref(e))?;
-                if !keys.iter().any(|k| values_eql(&key, k)) {
-                    keys.push(key);
-                    out.push(e.clone());
-                }
-            }
-        }
+        i += 1;
     }
     Ok(out)
+}
+
+/// `assoc` (`at == 0`) and `rassoc` (`at == 1`): the first element that is an
+/// Array -- or converts to one -- whose `at`th value `==` the key.
+fn assoc_by(
+    arr: &crate::collections::RArray,
+    at: usize,
+    key: &RubyValue,
+) -> Result<RubyValue, crate::Signal> {
+    // Snapshot before locking any element: an element can BE the receiver
+    // (`a = [1]; a << a`), and taking `inner`'s guard while the receiver's is
+    // still held deadlocks a non-reentrant Mutex.
+    for e in crate::collections::array_snapshot(arr) {
+        let Some(RubyValue::Array(inner)) = convert::check_to_ary(&e)? else {
+            continue;
+        };
+        // Cloned out of the guard: `rb_equal` can run a user `==`.
+        let Some(v) = inner.lock().get(at).cloned() else {
+            continue;
+        };
+        if crate::builtins::basic_object::rb_equal(&v, key)? {
+            return Ok(RubyValue::Array(inner));
+        }
+    }
+    Ok(RubyValue::Nil)
+}
+
+/// CRuby's `ARY_MAX_SIZE`: the most elements an Array may be asked to hold.
+const ARY_MAX_SIZE: i64 = i64::MAX / 8;
+
+/// An empty Vec with room for `n` elements, or ruby's NoMemoryError when the
+/// machine has no such room -- `Vec::with_capacity` would end the process.
+fn reserved(n: usize) -> Result<Vec<RubyValue>, crate::Signal> {
+    let refused = || crate::builtins::no_memory_error!("failed to allocate memory");
+    // The allocator hands out address space the machine cannot back, and the
+    // fill would then be killed part way, so a request past physical memory is
+    // refused here. Small ones never ask.
+    if n > 1 << 24 {
+        // SAFETY: `sysconf` reads a constant of the running system.
+        let (pages, size) = unsafe {
+            (
+                libc::sysconf(libc::_SC_PHYS_PAGES),
+                libc::sysconf(libc::_SC_PAGESIZE),
+            )
+        };
+        let physical = i128::from(pages) * i128::from(size);
+        if pages > 0 && (n as i128) * (size_of::<RubyValue>() as i128) > physical {
+            return Err(refused());
+        }
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).map_err(|_| refused())?;
+    Ok(out)
+}
+
+/// CRuby's `rb_ary_initialize`, shared by `Array.new` and the private
+/// `initialize`: a lone Array (or `to_ary` object) is COPIED, otherwise the
+/// argument is a size.
+fn initialize_into(
+    out: &crate::collections::RArray,
+    size: Option<&RubyValue>,
+    fill: Option<&RubyValue>,
+    block: Option<&RubyValue>,
+) -> Result<(), crate::Signal> {
+    if block.is_some() && fill.is_some() {
+        crate::builtins::warning::rb_warn("block supersedes default value argument");
+    }
+    if block.is_some() && size.is_none() {
+        crate::builtins::warning::rb_warn("given block not used");
+    }
+    let size = match size {
+        None => 0,
+        Some(RubyValue::Int(n)) => *n,
+        Some(v) => {
+            if fill.is_none()
+                && let Some(RubyValue::Array(a)) = convert::check_to_ary(v)?
+            {
+                let items = a.lock().to_vec();
+                *out.lock() = items.into();
+                return Ok(());
+            }
+            convert::to_index(v)?
+        }
+    };
+    if size < 0 {
+        return Err(arg_error!("negative array size"));
+    }
+    if size > ARY_MAX_SIZE {
+        return Err(arg_error!("array size too big"));
+    }
+    if let Some(RubyValue::Proc(p)) = block {
+        // Filled as it goes, so what the block already answered is there when
+        // it breaks or raises.
+        out.lock().clear();
+        for i in 0..size {
+            let v = p.call(&[RubyValue::Int(i)])?;
+            crate::array_set(out, i, v);
+        }
+        return Ok(());
+    }
+    let mut items = reserved(size as usize)?;
+    items.resize(size as usize, fill.cloned().unwrap_or(RubyValue::Nil));
+    *out.lock() = items.into();
+    Ok(())
+}
+
+/// The Range an index argument is -- itself, or the one an instance of a
+/// Range SUBCLASS wraps.
+fn range_payload(v: &RubyValue) -> Option<RubyValue> {
+    match v {
+        RubyValue::Range(_) => Some(v.clone()),
+        RubyValue::Object(o) => o
+            .builtin_payload()
+            .filter(|p| matches!(p, RubyValue::Range(_))),
+        _ => None,
+    }
+}
+
+/// What [`range_span`] does with an end past the array.
+#[derive(Clone, Copy, PartialEq)]
+enum SpanEnd {
+    /// Reading: the end stops at the array's, and a start past it is a miss.
+    Clipped,
+    /// Writing, or naming indices one by one: the end stands as written.
+    Open,
+}
+
+/// CRuby's `rb_range_beg_len`: the `(start, length)` a Range names in an array
+/// of `len`, or `None` when its start lies outside.
+fn range_span(
+    range: &RubyValue,
+    len: i64,
+    end: SpanEnd,
+) -> Result<Option<(i64, i64)>, crate::Signal> {
+    let RubyValue::Range(r) = range else {
+        return Ok(None);
+    };
+    let (first, last, exclusive) = r.parts();
+    let open_ended = matches!(last, None | Some(RubyValue::Nil));
+    let mut start = match first {
+        None | Some(RubyValue::Nil) => 0,
+        Some(v) => convert::to_index(v)?,
+    };
+    let mut stop = match last {
+        None | Some(RubyValue::Nil) => -1,
+        Some(v) => convert::to_index(v)?,
+    };
+    if start < 0 {
+        start += len;
+        if start < 0 {
+            return Ok(None);
+        }
+    }
+    if stop < 0 {
+        stop += len;
+    }
+    if !exclusive || open_ended {
+        stop = stop.saturating_add(1);
+    }
+    if end == SpanEnd::Clipped {
+        if start > len {
+            return Ok(None);
+        }
+        stop = stop.min(len);
+    }
+    Ok(Some((start, (stop - start).max(0))))
+}
+
+/// `rb_range_beg_len`'s complaint, rendered with the range's own `inspect`.
+fn range_out_of(range: &RubyValue) -> crate::Signal {
+    crate::builtins::range_error!("{} out of range", range.inspect_string())
+}
+
+/// What `index`/`rindex` test each element with: `== needle` when a value was
+/// given (a block beside it is ignored, with ruby's warning), else the block.
+/// `None` when there is neither.
+type ElementTest<'a> = Box<dyn Fn(&RubyValue) -> Result<bool, crate::Signal> + 'a>;
+
+fn search_test<'a>(
+    needle: Option<&'a RubyValue>,
+    block: Option<&'a RubyValue>,
+) -> Option<ElementTest<'a>> {
+    if let Some(needle) = needle {
+        if block.is_some() {
+            crate::builtins::warning::rb_warn("given block not used");
+        }
+        return Some(Box::new(move |e| {
+            crate::builtins::basic_object::rb_equal(e, needle)
+        }));
+    }
+    let Some(RubyValue::Proc(p)) = block else {
+        return None;
+    };
+    Some(Box::new(move |e| {
+        Ok(p.call(std::slice::from_ref(e))?.truthy())
+    }))
+}
+
+/// The last element `test` accepts, with its index. Live: an array the test
+/// shortens carries on from its new end.
+fn scan_from_the_right(
+    arr: &crate::collections::RArray,
+    test: impl Fn(&RubyValue) -> Result<bool, crate::Signal>,
+) -> Result<Option<(usize, RubyValue)>, crate::Signal> {
+    let mut i = arr.lock().len();
+    while i > 0 {
+        i -= 1;
+        let Some(e) = arr.lock().get(i).cloned() else {
+            i = arr.lock().len();
+            continue;
+        };
+        if test(&e)? {
+            return Ok(Some((i, e)));
+        }
+    }
+    Ok(None)
+}
+
+/// Every tuple of the Cartesian product, leftmost list varying slowest.
+fn each_product(
+    lists: &[Vec<RubyValue>],
+    mut f: impl FnMut(Vec<RubyValue>) -> Result<(), crate::Signal>,
+) -> Result<(), crate::Signal> {
+    if lists.iter().any(Vec::is_empty) {
+        return Ok(());
+    }
+    let mut at = vec![0usize; lists.len()];
+    loop {
+        f(at.iter().zip(lists).map(|(&i, l)| l[i].clone()).collect())?;
+        let Some(k) = (0..lists.len()).rev().find(|&k| at[k] + 1 < lists[k].len()) else {
+            return Ok(());
+        };
+        at[k] += 1;
+        at[k + 1..].fill(0);
+    }
 }
 
 /// The optional COUNT argument of `pop(n)`/`shift(n)`/`last(n)`: `None` when
@@ -1939,6 +2183,30 @@ fn bsearch_find(
     } else {
         (lo < items.len()).then_some(lo)
     })
+}
+
+/// How many `k`-tuples `combination` and its siblings yield over `n` elements.
+pub(crate) fn tuple_count(meth: &str, n: i64, k: i64) -> RubyValue {
+    use num_bigint::BigInt;
+    let falling = |n: i64, k: i64| (0..k).fold(BigInt::from(1), |acc, i| acc * (n - i));
+    let choose = |n: i64, k: i64| {
+        let k = k.min(n - k);
+        if k < 0 {
+            return BigInt::from(0);
+        }
+        (0..k).fold(BigInt::from(1), |acc, i| acc * (n - i) / (i + 1))
+    };
+    let count = match meth {
+        _ if k < 0 => BigInt::from(0),
+        "combination" => choose(n, k),
+        "permutation" if k > n => BigInt::from(0),
+        "permutation" => falling(n, k),
+        "repeated_combination" if k == 0 => BigInt::from(1),
+        "repeated_combination" => choose(n + k - 1, k),
+        _ if n < 2 => BigInt::from(if k == 0 { 1 } else { n }),
+        _ => BigInt::from(n).pow(u32::try_from(k).unwrap_or(u32::MAX)),
+    };
+    crate::builtins::integer::int_value(count)
 }
 
 /// Every `n`-element combination of `items`, in Ruby's order (indices
@@ -2187,22 +2455,10 @@ fn splice_elems(value: &RubyValue) -> Result<Vec<RubyValue>, crate::Signal> {
     if let RubyValue::Array(a) = value {
         return Ok(a.lock().to_vec());
     }
-    let to_ary = crate::symbol::wk::to_ary();
-    if crate::dispatch::responds_to(value.class_id(), to_ary, false) {
-        match crate::dispatch::send_value(value, to_ary, &[], None)? {
-            RubyValue::Array(a) => return Ok(a.lock().to_vec()),
-            RubyValue::Nil => {}
-            other => {
-                return Err(type_error!(
-                    "can't convert {} to Array ({}#to_ary gives {})",
-                    crate::builtins::class_name_of(value),
-                    crate::builtins::class_name_of(value),
-                    crate::builtins::class_name_of(&other)
-                ));
-            }
-        }
+    match convert::check_to_ary(value)? {
+        Some(RubyValue::Array(a)) => Ok(a.lock().to_vec()),
+        _ => Ok(vec![value.clone()]),
     }
-    Ok(vec![value.clone()])
 }
 
 /// `index_only` -- `dig`'s per-level `[]` (an index through the `to_int`
@@ -2279,17 +2535,40 @@ fn in_place_filter(
     let RubyValue::Array(handle) = recv else {
         unreachable!("Array table row dispatched on a non-Array receiver");
     };
-    check_frozen(handle, recv)?;
     let p = block_or_enum!(recv, meth, &[], block);
-    let items = handle.lock().clone();
-    let mut out = Vec::with_capacity(items.len());
-    for e in items.iter() {
-        if p.call(std::slice::from_ref(e))?.truthy() == keep {
-            out.push(e.clone());
+    check_frozen(handle, recv)?;
+    // Elements are compacted as they are judged, live, so a block that raises
+    // or breaks leaves the ones it already dropped gone and the rest in place.
+    let (mut read, mut write) = (0usize, 0usize);
+    let mut judged = Ok(());
+    while let Some(e) = { handle.lock().get(read).cloned() } {
+        match p.call(std::slice::from_ref(&e)) {
+            Ok(v) => {
+                read += 1;
+                if v.truthy() == keep {
+                    if write + 1 != read
+                        && let Some(slot) = handle.lock().get_mut(write)
+                    {
+                        *slot = e;
+                    }
+                    write += 1;
+                }
+            }
+            Err(sig) => {
+                judged = Err(sig);
+                break;
+            }
         }
     }
-    let changed = out.len() != items.len();
-    *handle.lock() = out.into();
+    let changed = write < read;
+    if changed {
+        let mut guard = handle.lock();
+        let read = read.min(guard.len());
+        if write < read {
+            guard.vec().drain(write..read);
+        }
+    }
+    judged?;
     Ok(if changed {
         recv.clone()
     } else {

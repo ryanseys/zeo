@@ -235,13 +235,9 @@ pub(crate) fn is_exception(recv: &RObj) -> bool {
 /// message shape.
 fn guard_frozen(recv: &RObj, e: &RubyException) -> Result<(), Signal> {
     if e.is_frozen() {
-        let cls = class_name(e.class_id).unwrap_or_default();
-        let inspected = RubyValue::Object(recv.clone()).inspect_string();
-        return Err(crate::dispatch::raise_error_details(
-            "FrozenError",
-            format!("can't modify frozen {cls}: {inspected}"),
-            &[("receiver", RubyValue::Object(recv.clone()))],
-        ));
+        return Err(crate::builtins::frozen_refusal(&RubyValue::Object(
+            recv.clone(),
+        )));
     }
     Ok(())
 }

@@ -14,8 +14,6 @@ exclusion_spec.rb
   Set#^ retains compare_by_identity flag
 flatten_spec.rb
   ! does not finish
-include_spec.rb
-  Set#include? member equality is checked using both #hash and #eql?
 initialize_spec.rb
   Set#initialize uses #each on the provided Enumerable if it does not respond to #each_entry
   Set#initialize uses #each_entry on the provided Enumerable
