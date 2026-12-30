@@ -7,7 +7,10 @@
 //! later `class BigDecimal < Numeric` was a `superclass mismatch`.
 //!
 //! [`ruby_declarations`] writes the C's answer down as Ruby, which the loader
-//! compiles in right after the load of the extension. Each line runs only if
+//! compiles in right after the load of the extension. A class under plain
+//! `Object` is written too: a program's `class Mine < StringIO` needs the
+//! compiler to know `StringIO` is a class, and one that only C defines is
+//! named nowhere else. Each line runs only if
 //! the extension did define the class, so an `#ifdef` that dropped one at
 //! build time drops it here too.
 //!
@@ -39,8 +42,8 @@ const CALLS: &[&str] = &[
     "rb_path2class",
 ];
 
-/// Ruby source restating every class the C under `dir` gives a parent other
-/// than `Object`, or `None` when there is none.
+/// Ruby source restating every class the C under `dir` defines with a parent
+/// the scan can name, or `None` when there is none.
 ///
 /// `known` answers for a parent the gem does not define itself: openssl's
 /// `Digest` descends from the digest library's `Digest::Class`.
@@ -93,7 +96,7 @@ fn declarations(texts: &[String], known: &dyn Fn(&str) -> bool) -> Option<String
         text: String::new(),
     };
     for (path, def) in &defs {
-        if def.superclass.as_deref().is_some_and(|s| s != "Object") {
+        if def.superclass.is_some() {
             out.emit(path);
         }
     }
@@ -388,7 +391,8 @@ mod tests {
                 rb_cBigDecimal = rb_define_class("BigDecimal", rb_cNumeric);
                 rb_define_class("Plain", rb_cObject);
             "#]),
-            "class ::BigDecimal < ::Numeric; end if ::Object.const_defined?(\"BigDecimal\")\n"
+            "class ::BigDecimal < ::Numeric; end if ::Object.const_defined?(\"BigDecimal\")\n\
+             class ::Plain; end if ::Object.const_defined?(\"Plain\")\n"
         );
     }
 
@@ -416,8 +420,10 @@ mod tests {
     #[test]
     fn a_parent_another_library_defines_is_named() {
         assert_eq!(
-            declared(&[r#"c = rb_define_class("Mine", rb_path2class("Library::Base"));
-                          rb_define_class("Stray", rb_path2class("Nobody::Knows"));"#]),
+            declared(&[
+                r#"c = rb_define_class("Mine", rb_path2class("Library::Base"));
+                          rb_define_class("Stray", rb_path2class("Nobody::Knows"));"#
+            ]),
             "class ::Mine < ::Library::Base; end if ::Object.const_defined?(\"Mine\")\n"
         );
     }

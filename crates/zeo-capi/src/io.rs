@@ -48,27 +48,6 @@ fn last_errno() -> Signal {
 crate::cext_fn! {
     // ---- writing ---------------------------------------------------------
 
-    fn rb_io_puts(argc: c_int, argv: *const Value, io: Value) -> Value {
-        io_send(io, "puts", argc, argv)
-    }
-
-    fn rb_io_print(argc: c_int, argv: *const Value, io: Value) -> Value {
-        io_send(io, "print", argc, argv)
-    }
-
-    fn rb_io_printf(argc: c_int, argv: *const Value, io: Value) -> Value {
-        io_send(io, "printf", argc, argv)
-    }
-
-    /// `rb_io_addstr(io, str)`: `IO#<<`, which answers the IO so writes
-    /// chain.
-    fn rb_io_addstr(io: Value, s: Value) -> Value {
-        let target = unsafe { value_of(io) };
-        let text = unsafe { value_of(s) };
-        send(&target, "<<", &[text])?;
-        Ok(io)
-    }
-
     /// `rb_p(v)`: `Kernel#p`, which prints `inspect` and a newline.
     fn rb_p(v: Value) -> () {
         let val = unsafe { value_of(v) };
@@ -709,20 +688,20 @@ crate::cext_fn! {
 
 /// The `FMODE_*` bits, as `ruby/io.h` spells them. `fmode_bits` on the
 /// builtins side answers the same numbers for an IO's own mode word.
-const FMODE_READABLE: c_int = 0x0001;
+pub(super) const FMODE_READABLE: c_int = 0x0001;
 const FMODE_WRITABLE: c_int = 0x0002;
 const FMODE_READWRITE: c_int = FMODE_READABLE | FMODE_WRITABLE;
-const FMODE_BINMODE: c_int = 0x0004;
+pub(super) const FMODE_BINMODE: c_int = 0x0004;
 const FMODE_SYNC: c_int = 0x0008;
 const FMODE_APPEND: c_int = 0x0040;
 const FMODE_CREATE: c_int = 0x0080;
 const FMODE_EXCL: c_int = 0x0400;
 const FMODE_TRUNC: c_int = 0x0800;
-const FMODE_TEXTMODE: c_int = 0x1000;
-const FMODE_SETENC_BY_BOM: c_int = 0x0010_0000;
+pub(super) const FMODE_TEXTMODE: c_int = 0x1000;
+pub(super) const FMODE_SETENC_BY_BOM: c_int = 0x0010_0000;
 
 /// `rb_io_modestr_fmode`'s parse, shared with the oflags spelling.
-fn modestr_fmode(text: &str) -> Result<c_int, Signal> {
+pub(super) fn modestr_fmode(text: &str) -> Result<c_int, Signal> {
     let bad = || zeo_rt::builtins::arg_error!("invalid access mode {text}");
     let mut chars = text.chars();
     let mut fmode = match chars.next() {
@@ -759,7 +738,7 @@ fn modestr_fmode(text: &str) -> Result<c_int, Signal> {
     Ok(fmode)
 }
 
-fn fmode_to_oflags(fmode: c_int) -> c_int {
+pub(super) fn fmode_to_oflags(fmode: c_int) -> c_int {
     let mut o = match fmode & FMODE_READWRITE {
         FMODE_READABLE => libc::O_RDONLY,
         FMODE_WRITABLE => libc::O_WRONLY,
@@ -779,6 +758,28 @@ fn fmode_to_oflags(fmode: c_int) -> c_int {
         o |= libc::O_EXCL;
     }
     o
+}
+
+/// `rb_io_oflags_fmode`: the `FMODE_*` bits an `open(2)` flag word means.
+pub(super) fn oflags_fmode(oflags: c_int) -> c_int {
+    let mut fmode = match oflags & libc::O_ACCMODE {
+        libc::O_WRONLY => FMODE_WRITABLE,
+        libc::O_RDWR => FMODE_READWRITE,
+        _ => FMODE_READABLE,
+    };
+    if oflags & libc::O_APPEND != 0 {
+        fmode |= FMODE_APPEND;
+    }
+    if oflags & libc::O_TRUNC != 0 {
+        fmode |= FMODE_TRUNC;
+    }
+    if oflags & libc::O_CREAT != 0 {
+        fmode |= FMODE_CREATE;
+    }
+    if oflags & libc::O_EXCL != 0 {
+        fmode |= FMODE_EXCL;
+    }
+    fmode
 }
 
 /// The mode string `fdopen(3)`/`IO.new` want for a set of `FMODE_*` bits --
@@ -855,24 +856,7 @@ crate::cext_fn! {
     }
 
     fn rb_io_oflags_fmode(oflags: c_int) -> c_int {
-        let mut fmode = match oflags & libc::O_ACCMODE {
-            libc::O_WRONLY => FMODE_WRITABLE,
-            libc::O_RDWR => FMODE_READWRITE,
-            _ => FMODE_READABLE,
-        };
-        if oflags & libc::O_APPEND != 0 {
-            fmode |= FMODE_APPEND;
-        }
-        if oflags & libc::O_TRUNC != 0 {
-            fmode |= FMODE_TRUNC;
-        }
-        if oflags & libc::O_CREAT != 0 {
-            fmode |= FMODE_CREATE;
-        }
-        if oflags & libc::O_EXCL != 0 {
-            fmode |= FMODE_EXCL;
-        }
-        Ok(fmode)
+        Ok(oflags_fmode(oflags))
     }
 
     fn rb_io_check_initialized(fptr: *mut mri::rb_io) -> () {
@@ -1096,12 +1080,6 @@ fn int_reply(io: &RubyValue, meth: &str) -> Result<c_int, Signal> {
         RubyValue::Int(n) => Ok(n as c_int),
         _ => Ok(0),
     }
-}
-
-fn io_send(io: Value, meth: &str, argc: c_int, argv: *const Value) -> Result<Value, Signal> {
-    let target = unsafe { value_of(io) };
-    let args = unsafe { args_of(argc, argv) };
-    to_value(&send(&target, meth, &args)?)
 }
 
 fn kernel_call(meth: &str, argc: c_int, argv: *const Value) -> Result<Value, Signal> {

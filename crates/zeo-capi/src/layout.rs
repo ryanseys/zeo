@@ -276,6 +276,8 @@ pub const ROBJECT_HEAP: usize = 1 << 16;
 pub const RARRAY_EMBED_FLAG: usize = 1 << 13;
 pub const FL_FREEZE: usize = 1 << 11;
 pub const FL_IS_TYPED_DATA: usize = 1 << 6;
+/// `FL_USER0` through `FL_USER19`: the bits an extension may use itself.
+pub const FL_USER_MASK: usize = 0xf_ffff << 12;
 pub const FL_USER8: usize = 1 << 20;
 pub const FL_USER9: usize = 1 << 21;
 

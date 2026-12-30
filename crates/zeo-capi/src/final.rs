@@ -69,11 +69,22 @@ crate::cext_fn! {
         let recv = unsafe { value_of(v) };
         let meth = unsafe { cstr(method) };
         let tname = unsafe { cstr(tname) };
-        let out = send(&recv, &meth, &[]).map_err(|_| no_conversion(&recv, &tname))?;
+        // SAFETY: the caller's live `VALUE`.
+        if unsafe { super::handles::type_tag(v) } as c_int == want {
+            return Ok(v);
+        }
+        if !zeo_rt::dispatch::responds_to_value(&recv, Symbol::intern(&meth), true) {
+            return Err(no_conversion(&recv, &tname, &meth));
+        }
+        let out = send(&recv, &meth, &[])?;
         let raw = to_value(&out)?;
         // SAFETY: `raw` was just pinned.
-        if want != 0 && unsafe { super::handles::type_tag(raw) } as c_int != want {
-            return Err(no_conversion(&recv, &tname));
+        if unsafe { super::handles::type_tag(raw) } as c_int != want {
+            let class = |v: &RubyValue| zeo_rt::dispatch::class_name(v.class_id()).unwrap_or_default();
+            let (from, got) = (class(&recv), class(&out));
+            return Err(zeo_rt::builtins::type_error!(
+                "can't convert {from} to {tname} ({from}#{meth} gives {got})"
+            ));
         }
         Ok(raw)
     }
@@ -513,11 +524,15 @@ crate::cext_fn! {
     // ---- the entries that only raise -------------------------------------
 
     fn rb_notimplement() -> () {
-        Err(zeo_rt::builtins::not_impl_error!("the platform does not support this method"))
+        let name = zeo_rt::frames::current_frame_method().unwrap_or_default();
+        Err(zeo_rt::builtins::not_impl_error!(
+            "{name}() function is unimplemented on this machine"
+        ))
     }
 
     fn rb_out_of_int(n: c_long) -> () {
-        Err(zeo_rt::builtins::range_error!("integer {n} too big to convert to `int'"))
+        Err(zeo_rt::builtins::range_error!("integer {n} too {} to convert to 'int'",
+            if n < 0 { "small" } else { "big" }))
     }
 
     fn rb_unexpected_type(v: Value, want: c_int) -> () {
@@ -1136,11 +1151,21 @@ pub struct ArithSeq {
     pub exclude_end: c_int,
 }
 
-fn no_conversion(recv: &RubyValue, tname: &str) -> Signal {
-    zeo_rt::builtins::type_error!(
-        "can't convert {} into {tname}",
-        zeo_rt::dispatch::class_name(recv.class_id()).unwrap_or("Object".into())
-    )
+/// MRI words the implicit conversions and the explicit ones differently.
+fn no_conversion(recv: &RubyValue, tname: &str, meth: &str) -> Signal {
+    const IMPLICIT: &[&str] = &[
+        "to_int", "to_ary", "to_str", "to_sym", "to_hash", "to_proc", "to_io",
+    ];
+    let how = match IMPLICIT.contains(&meth) {
+        true => "no implicit conversion of",
+        false => "can't convert",
+    };
+    let from = match recv {
+        RubyValue::Nil => "nil".into(),
+        RubyValue::Bool(b) => b.to_string(),
+        v => zeo_rt::dispatch::class_name(v.class_id()).unwrap_or("Object".into()),
+    };
+    zeo_rt::builtins::type_error!("{how} {from} into {tname}")
 }
 
 fn cmperr(a: Value, b: Value) -> Signal {

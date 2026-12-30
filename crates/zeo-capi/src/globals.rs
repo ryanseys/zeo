@@ -143,7 +143,77 @@ pub fn fill() -> usize {
         filled += 1;
     }
     std::mem::forget(scope);
+    for (c_name, variable) in VARIABLES {
+        let slot = super::stubs::slot(c_name).expect("a row of VARIABLES names a global");
+        if slot.load(Ordering::Relaxed) == super::value::Q_UNDEF {
+            store(slot, &variable_value(variable));
+        }
+        filled += 1;
+    }
+    zeo_rt::capi_hooks::watch_variables();
     filled
+}
+
+/// The C variables that mirror a Ruby one.
+const VARIABLES: &[(&str, &str)] = &[
+    ("rb_argv0", "$0"),
+    ("rb_default_rs", DEFAULT_RS),
+    ("rb_fs", "$;"),
+    ("rb_output_fs", "$,"),
+    ("rb_output_rs", "$\\"),
+    ("rb_rs", "$/"),
+    ("rb_stderr", "$stderr"),
+    ("rb_stdin", "$stdin"),
+    ("rb_stdout", "$stdout"),
+];
+
+/// `rb_default_rs` is the "\n" a program starts with, whatever it later
+/// assigns to `$/` -- so it has a row and no variable to follow.
+const DEFAULT_RS: &str = "";
+
+fn variable_value(name: &str) -> RubyValue {
+    use zeo_rt::builtins::io;
+    match name {
+        // One object with `$/` while the program has not assigned it, because
+        // an extension compares `rs == rb_default_rs` by address.
+        DEFAULT_RS => match zeo_rt::globals::global_get(0, "$/") {
+            RubyValue::Str(s) if s.lock().bytes() == b"\n" => RubyValue::Str(s.clone()),
+            _ => RubyValue::Str(zeo_rt::string_new("\n".to_string())),
+        },
+        "$stdout" => io::current_stdout(),
+        "$stderr" => io::current_stderr(),
+        "$stdin" => match zeo_rt::globals::global_get(0, name) {
+            RubyValue::Nil => io::stdin_value(),
+            v => v,
+        },
+        _ => zeo_rt::globals::global_get(0, name),
+    }
+}
+
+/// The runtime's report of `$name = value`: see
+/// [`zeo_rt::capi_hooks::CapiHooks::variable_set`].
+pub fn variable_set(name: &str, value: &RubyValue) {
+    if let Some((c_name, _)) = VARIABLES.iter().find(|(_, v)| *v == name)
+        && let Some(slot) = super::stubs::slot(c_name)
+    {
+        store(slot, value);
+    }
+}
+
+/// Point one C variable at `value`, whose handle it keeps alive until the
+/// next assignment.
+fn store(slot: &Global, value: &RubyValue) {
+    let _scope = super::scope::Scope::enter();
+    let Ok(new) = super::convert::to_value(value) else {
+        return;
+    };
+    if !super::value::is_special_const(new) {
+        super::handles::pin_raw(new);
+    }
+    let old = slot.swap(new, Ordering::Relaxed);
+    if !super::value::is_special_const(old) {
+        super::handles::unpin(old);
+    }
 }
 
 /// `Thread::Mutex` and friends are nested, so the walk is per segment. A
@@ -221,9 +291,7 @@ mod tests {
     /// silently. `stubs.rs` promises `every_global_is_filled`; this is the
     /// half a unit test can answer -- every class, module and exception
     /// global derives a Ruby path, and only these do not. Each stays
-    /// `Qundef` today. The IO and separator `VALUE`s (`rb_stdout`,
-    /// `rb_rs`, ...) are real globals an extension may read, and filling
-    /// them is open work. The rest are not `VALUE`s at all -- a registry,
+    /// `Qundef`, because it is not a `VALUE` at all -- a registry,
     /// two type descriptors, and MRI's `ruby_version`-family C strings and
     /// digit tables -- and a `VALUE` slot is the wrong shape for them.
     /// Naming them here is what keeps a new unfillable global from hiding
@@ -231,18 +299,9 @@ mod tests {
     #[test]
     fn every_global_derives_a_name_except_the_named_few() {
         const UNFILLABLE: &[&str] = &[
-            "rb_argv0",
-            "rb_default_rs",
-            "rb_fs",
             "rb_memory_view_exported_object_registry",
             "rb_memory_view_exported_object_registry_data_type",
-            "rb_output_fs",
-            "rb_output_rs",
             "rb_ractor_local_storage_type_free",
-            "rb_rs",
-            "rb_stderr",
-            "rb_stdin",
-            "rb_stdout",
             "ruby_api_version",
             "ruby_copyright",
             "ruby_description",
@@ -258,6 +317,7 @@ mod tests {
             .iter()
             .map(|(n, _)| *n)
             .filter(|n| ruby_name(n).is_none())
+            .filter(|n| !VARIABLES.iter().any(|(c, _)| c == n))
             .collect();
         assert_eq!(
             unnamed, UNFILLABLE,

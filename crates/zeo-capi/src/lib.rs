@@ -42,11 +42,13 @@ pub mod globals;
 pub mod handles;
 pub mod headers;
 pub mod io;
+pub mod io_write;
 pub mod layout;
 pub mod layout_facts;
 pub mod load;
 pub mod method;
 pub mod misc;
+mod modeenc;
 pub mod native_thread;
 pub mod numeric;
 pub mod object;
@@ -71,6 +73,7 @@ static HOOKS: zeo_rt::capi_hooks::CapiHooks = zeo_rt::capi_hooks::CapiHooks {
     has_alloc_func: method::has_alloc_func,
     c_allocate: method::c_allocate,
     run_vm_at_exit: misc::run_vm_at_exit,
+    variable_set: globals::variable_set,
 };
 
 #[cfg(test)]

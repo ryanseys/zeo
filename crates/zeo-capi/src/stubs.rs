@@ -26,7 +26,7 @@
 //! prototype mismatch; on both ABIs zeo targets it is safe. The caller passes
 //! arguments in registers and on a stack it cleans up itself, the callee
 //! reads none of them, and it never returns -- so there is no return value to
-//! disagree about and no frame to unwind. Writing 105 correct
+//! disagree about and no frame to unwind. Writing 101 correct
 //! signatures would buy nothing: not one of these functions runs. 33
 //! of them are refusals rather than gaps.
 //!
@@ -178,10 +178,12 @@ pub static GLOBALS: &[(&str, &Global)] = &[
 
 /// Read one, for a caller that has the name rather than the symbol.
 pub fn global(name: &str) -> Option<usize> {
-    GLOBALS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, g)| g.load(Ordering::Relaxed))
+    slot(name).map(|g| g.load(Ordering::Relaxed))
+}
+
+/// The variable itself, for the loader, which writes it.
+pub fn slot(name: &str) -> Option<&'static Global> {
+    GLOBALS.iter().find(|(n, _)| *n == name).map(|(_, g)| *g)
 }
 
 /// Raise, naming the symbol the extension asked for.
@@ -512,14 +514,6 @@ pub extern "C-unwind" fn rb_econv_open_opts() -> ! {
     unimplemented("rb_econv_open_opts")
 }
 #[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_econv_prepare_options() -> ! {
-    unimplemented("rb_econv_prepare_options")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_econv_prepare_opts() -> ! {
-    unimplemented("rb_econv_prepare_opts")
-}
-#[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_econv_putback() -> ! {
     unimplemented("rb_econv_putback")
 }
@@ -554,14 +548,6 @@ pub extern "C-unwind" fn rb_internal_thread_add_event_hook() -> ! {
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_internal_thread_remove_event_hook() -> ! {
     unimplemented("rb_internal_thread_remove_event_hook")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_io_extract_encoding_option() -> ! {
-    unimplemented("rb_io_extract_encoding_option")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_io_extract_modeenc() -> ! {
-    unimplemented("rb_io_extract_modeenc")
 }
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_io_make_open_file() -> ! {

@@ -642,7 +642,7 @@ fn reencode(v: Value, from: Encoding, to: Encoding) -> Option<Value> {
 /// # Safety
 ///
 /// `v` must be a live `VALUE`.
-unsafe fn enc_arg(v: Value) -> Result<EncodingId, Signal> {
+pub(super) unsafe fn enc_arg(v: Value) -> Result<EncodingId, Signal> {
     let val = unsafe { value_of(v) };
     if let RubyValue::Str(s) = &val {
         let name = s.lock().to_utf8_lossy().into_owned();

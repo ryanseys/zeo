@@ -31,6 +31,10 @@ pub struct CapiHooks {
     pub c_allocate: fn(ClassId) -> Result<Option<RubyValue>, Signal>,
     /// The `ruby_vm_at_exit` callbacks, once, at shutdown.
     pub run_vm_at_exit: fn(),
+    /// A global variable got a new value. `rb_rs` and `rb_stdout` are plain C
+    /// variables, so an extension sees the assignment only if someone writes
+    /// it there.
+    pub variable_set: fn(name: &str, value: &RubyValue),
 }
 
 /// Zero or one element: the C-API crate's, when it is linked.
@@ -45,6 +49,24 @@ pub fn hooks() -> Option<&'static CapiHooks> {
 /// Set once, by the C-API crate, the first time any extension registers an
 /// allocator. Never cleared: `rb_undef_alloc_func` is a registration too.
 static ANY_ALLOC_FUNC: AtomicBool = AtomicBool::new(false);
+
+/// Set once, when the first extension loads and its C globals are filled.
+static WATCHES_VARIABLES: AtomicBool = AtomicBool::new(false);
+
+/// From here on [`variable_set`] reports to the C API.
+pub fn watch_variables() {
+    WATCHES_VARIABLES.store(true, Ordering::Relaxed);
+}
+
+/// `$name = value` just happened. One relaxed load until an extension loads.
+#[inline]
+pub fn variable_set(name: &str, value: &RubyValue) {
+    if WATCHES_VARIABLES.load(Ordering::Relaxed)
+        && let Some(h) = hooks()
+    {
+        (h.variable_set)(name, value);
+    }
+}
 
 /// The fast path's whole cost: one relaxed load.
 #[inline]

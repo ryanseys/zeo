@@ -130,6 +130,9 @@ pub struct CData {
     /// silently does nothing is worse than one that works.
     untyped: (DataFunc, DataFunc),
     frozen: AtomicBool,
+    /// The `FL_USER*` bits C set on this object's `RBasic`. See
+    /// [`Self::keep_user_flags`].
+    user_flags: AtomicUsize,
     /// Handles the write barrier pinned on this object's behalf -- a
     /// `RB_OBJ_WRITE(self, &p->field, v)` stored `v` in the C struct, where
     /// no scope can see it. Released when the object drops. See
@@ -156,6 +159,7 @@ impl CData {
             dtype,
             untyped: (None, None),
             frozen: AtomicBool::new(false),
+            user_flags: AtomicUsize::new(0),
             retained: parking_lot::Mutex::new(Vec::new()),
             mark_pinned: parking_lot::Mutex::new(Vec::new()),
         })
@@ -169,6 +173,7 @@ impl CData {
             dtype: std::ptr::null(),
             untyped: (mark, free),
             frozen: AtomicBool::new(false),
+            user_flags: AtomicUsize::new(0),
             retained: parking_lot::Mutex::new(Vec::new()),
             mark_pinned: parking_lot::Mutex::new(Vec::new()),
         })
@@ -214,6 +219,22 @@ impl CData {
         self.cell.w1.store(w1, Ordering::Relaxed);
         self.cell.w2.store(w2, Ordering::Relaxed);
         std::ptr::from_ref(&self.cell).cast_mut().cast()
+    }
+
+    /// Save the `FL_USER*` bits of a handle that is going away.
+    ///
+    /// The bits are the extension's own state -- stringio keeps whether the
+    /// stream is open for reading and writing in two of them -- and MRI's
+    /// `RBasic` lives as long as the object. A handle here lives as long as a
+    /// scope, so the object keeps them for the next one.
+    pub(super) fn keep_user_flags(&self, flags: usize) {
+        self.user_flags
+            .store(flags & crate::layout::FL_USER_MASK, Ordering::Relaxed);
+    }
+
+    /// The bits [`Self::keep_user_flags`] saved.
+    pub(super) fn user_flags(&self) -> usize {
+        self.user_flags.load(Ordering::Relaxed)
     }
 
     pub fn data_type(&self) -> *const DataType {
@@ -504,6 +525,7 @@ impl RubyObject for CData {
             dtype: self.dtype,
             untyped: (self.untyped.0, None),
             frozen: AtomicBool::new(copy_frozen && self.is_frozen()),
+            user_flags: AtomicUsize::new(0),
             retained: parking_lot::Mutex::new(Vec::new()),
             mark_pinned: parking_lot::Mutex::new(Vec::new()),
         })

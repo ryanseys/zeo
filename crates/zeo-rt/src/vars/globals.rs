@@ -299,6 +299,9 @@ pub(crate) fn seed_global(box_id: u32, name: &str, value: RubyValue) {
 }
 
 fn store(box_id: u32, target: Cow<'_, str>, value: RubyValue) {
+    if box_id == 0 {
+        crate::capi_hooks::variable_set(&target, &value);
+    }
     let mut globals = GLOBALS.lock();
     let slot = globals.entry(box_id).or_default();
     // Probe before inserting: a global is REASSIGNED far more often than it is
@@ -362,7 +365,10 @@ pub fn global_assign(box_id: u32, name: &str, value: RubyValue) -> Result<(), cr
 /// globals (`$;`, `$,`, ...) start nil, which the unset read already
 /// answers. Called once at bootstrap.
 pub fn seed_default_globals() {
-    global_set(0, "$/", RubyValue::Str(crate::string_new("\n".to_string())));
+    let newline = RubyValue::Str(crate::string_new("\n".to_string()));
+    // Frozen, as ruby's is: `$/ << "x"` would change every `gets`.
+    let _ = newline.freeze_value();
+    global_set(0, "$/", newline);
     // `$VERBOSE` is FALSE by default, not nil: nil is the third state (`-W0`,
     // "suppress even the ordinary warnings"), and an unset read would answer it.
     global_set(0, "$VERBOSE", RubyValue::Bool(false));

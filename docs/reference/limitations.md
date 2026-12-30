@@ -99,10 +99,9 @@ Real gaps with a named road; each closes when its road is walked.
 
   | Gem | Through its C extension | Wall |
   |---|---|---|
-  | bigdecimal, date, digest, erb, io-console, json, nkf, openssl, prism, psych, rbs, syslog, zlib | **passes** | -- |
+  | bigdecimal, date, digest, erb, io-console, json, nkf, openssl, prism, psych, rbs, stringio, syslog, zlib | **passes** | -- |
   | debug | does not load | `rb_objspace_each_objects` and iseq internals (closed) |
   | fiddle | fails at `Init` | `rb_memory_view_register` is a stub |
-  | stringio | fails at `StringIO.new` | `rb_io_extract_modeenc` is a stub |
   | strscan | does not load | zeo links Oniguruma, not Onigmo |
 
   A lockfile that names bigdecimal, date, digest, openssl, prism, psych,

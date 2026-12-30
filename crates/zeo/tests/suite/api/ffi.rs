@@ -389,3 +389,154 @@ fn the_lockfile_selects_the_version_when_the_store_holds_several() {
 
 // An exception raised inside a callback cannot unwind through the C frames, so
 // it is stashed and re-raised once the C function returns.
+
+/// What stringio asks of the C API, in one small class. The expected text is
+/// ruby 4.0.6's own output for the same extension and program.
+///
+/// - `rb_io_puts` and its family write through the receiver's `write`, so a
+///   class may register them as its own `puts`;
+/// - a C method has a frame, which `backtrace`, `rb_notimplement` and
+///   `RETURN_ENUMERATOR` all read;
+/// - the `FL_USER` bits C sets on an object outlive the call;
+/// - `rb_io_extract_modeenc` reads a mode and its keywords;
+/// - `rb_stdout` follows `$stdout`.
+#[test]
+fn a_c_class_that_writes_like_an_io_matches_ruby() {
+    if !crate::support::have("cc") {
+        eprintln!("skipping: this machine has no C compiler");
+        return;
+    }
+    let out = run_with_native_c(
+        r##"#include <ruby.h>
+#include <ruby/io.h>
+#include <ruby/encoding.h>
+#define OPEN FL_USER4
+static const rb_data_type_t sink_type = { "sink", { 0, 0, 0 }, 0, 0, 0 };
+static VALUE sink_alloc(VALUE k) { return TypedData_Wrap_Struct(k, &sink_type, 0); }
+static VALUE sink_open(VALUE self) { RBASIC(self)->flags |= OPEN; return self; }
+static VALUE sink_open_p(VALUE self) { return RBASIC(self)->flags & OPEN ? Qtrue : Qfalse; }
+static VALUE sink_copy(VALUE self, VALUE o) { return rb_convert_type(o, T_DATA, "Sink", "to_sink"); }
+static VALUE sink_int(VALUE self, VALUE o) { return rb_convert_type(o, T_FIXNUM, "Integer", "to_int"); }
+static VALUE sink_none(VALUE self) { rb_notimplement(); return Qnil; }
+static VALUE sink_fail(VALUE self) { rb_raise(rb_eIOError, "closed"); return Qnil; }
+static VALUE sink_size(VALUE self, VALUE args, VALUE e) { return LONG2FIX(RARRAY_LEN(args)); }
+static VALUE sink_items(int argc, VALUE *argv, VALUE self) {
+    RETURN_SIZED_ENUMERATOR(self, argc, argv, sink_size);
+    rb_yield(rb_keyword_given_p() ? ID2SYM(rb_intern("keywords")) : Qnil);
+    return self;
+}
+static VALUE sink_mode(int argc, VALUE *argv, VALUE self) {
+    VALUE mode, opt, perm = Qnil;
+    int oflags;
+    enum rb_io_mode fmode;
+    struct rb_io_encoding c;
+    rb_scan_args(argc, argv, "01:", &mode, &opt);
+    rb_io_extract_modeenc(&mode, &perm, opt, &oflags, &fmode, &c);
+    return rb_ary_new_from_args(5, mode, INT2FIX(fmode),
+        c.enc ? rb_enc_from_encoding(c.enc) : Qnil,
+        c.enc2 ? rb_enc_from_encoding(c.enc2) : Qnil, c.ecopts);
+}
+static VALUE sink_vars(VALUE self) {
+    return rb_ary_new_from_args(5, rb_stdout == rb_gv_get("$stdout") ? Qtrue : Qfalse,
+        rb_rs, rb_default_rs, rb_output_fs, rb_output_rs);
+}
+void Init_nativelib(void) {
+    VALUE sink = rb_define_class("Sink", rb_cObject);
+    rb_define_alloc_func(sink, sink_alloc);
+    rb_define_method(sink, "open", sink_open, 0);
+    rb_define_method(sink, "open?", sink_open_p, 0);
+    rb_define_method(sink, "copy", sink_copy, 1);
+    rb_define_method(sink, "int", sink_int, 1);
+    rb_define_method(sink, "none", sink_none, 0);
+    rb_define_method(sink, "fail", sink_fail, 0);
+    rb_define_method(sink, "items", sink_items, -1);
+    rb_define_method(sink, "puts", rb_io_puts, -1);
+    rb_define_method(sink, "print", rb_io_print, -1);
+    rb_define_method(sink, "printf", rb_io_printf, -1);
+    rb_define_method(sink, "<<", rb_io_addstr, 1);
+    rb_define_singleton_method(sink, "mode", sink_mode, -1);
+    rb_define_singleton_method(sink, "vars", sink_vars, 0);
+}
+"##,
+        r##"require "nativelib"
+class Log < Sink
+  def write(*parts) = (@parts ||= []).concat(parts)
+  attr_reader :parts
+end
+def attempt
+  yield
+rescue Exception => e
+  [e.class, e.message, e.backtrace.first[/in .*/], e.cause.class]
+end
+log = Log.new
+log.puts "a", ["b\n", [nil]]
+log.puts
+log.print 1, "c"
+log.printf "%03d", 7
+p (log << :d).equal?(log), log.parts
+
+sink = Sink.new.open
+p sink.open?, Sink.new.open?, sink.copy(sink).equal?(sink)
+p attempt { sink.copy(1) }, attempt { sink.int(nil) }, attempt { sink.int("x") }
+p attempt { sink.none }
+p attempt { begin; raise "first"; rescue; sink.fail; end }
+p attempt { sink.open 1 }
+p attempt { Sink.mode("r", mode: "w") }
+
+items = sink.items(1, 2)
+p items.size, items.to_a, sink.items(3, k: 1).to_a, items.inspect[/:items.*/]
+
+p Sink.mode, Sink.mode("w+"), Sink.mode("rb"), Sink.mode("r:utf-16le:utf-8")
+p Sink.mode("r:bom|utf-8"), Sink.mode("rt"), Sink.mode(File::RDWR)
+p Sink.mode(mode: "a", encoding: "ascii"), Sink.mode("r", internal_encoding: "-")
+p Sink.mode("w", crlf_newline: true, replace: "?"), Sink.mode("r", binmode: true)
+p attempt { Sink.mode("rq") }, attempt { Sink.mode("r:utf-16le") }
+p attempt { Sink.mode("r:utf-8", encoding: "ascii") }, attempt { Sink.mode("rb", textmode: true) }
+
+p Sink.vars
+real, $stdout = $stdout, log
+vars = Sink.vars
+$stdout = real
+p vars.first, Sink.vars.first
+"##,
+        |_| {},
+    );
+    assert_eq!(
+        out,
+        r##"true
+["a", "\n", "b\n", "\n", "\n", 1, "c", "007", :d]
+true
+false
+true
+[TypeError, "can't convert Integer into Sink", "in 'Sink#copy'", NilClass]
+[TypeError, "no implicit conversion of nil into Integer", "in 'Sink#int'", NilClass]
+[TypeError, "no implicit conversion of String into Integer", "in 'Sink#int'", NilClass]
+[NotImplementedError, "none() function is unimplemented on this machine", "in 'Sink#none'", NilClass]
+[IOError, "closed", "in 'Sink#fail'", RuntimeError]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)", "in 'Sink#open'", NilClass]
+[ArgumentError, "mode specified twice", "in 'Sink.mode'", NilClass]
+2
+[nil]
+[:keywords]
+":items(1, 2)>"
+[nil, 1, nil, nil, nil]
+["w+", 2179, nil, nil, nil]
+["rb", 5, #<Encoding:BINARY (ASCII-8BIT)>, nil, nil]
+["r:utf-16le:utf-8", 1, #<Encoding:UTF-8>, #<Encoding:UTF-16LE>, nil]
+["r:bom|utf-8", 1048577, #<Encoding:UTF-8>, nil, nil]
+["rt", 4097, nil, nil, nil]
+[2, 3, nil, nil, nil]
+["a", 194, #<Encoding:US-ASCII>, nil, nil]
+["r", 1, nil, nil, nil]
+["w", 6274, nil, nil, {replace: "?"}]
+["r", 5, #<Encoding:BINARY (ASCII-8BIT)>, nil, nil]
+[ArgumentError, "invalid access mode rq", "in 'Sink.mode'", NilClass]
+[ArgumentError, "ASCII incompatible encoding needs binmode", "in 'Sink.mode'", NilClass]
+[ArgumentError, "encoding specified twice", "in 'Sink.mode'", NilClass]
+[ArgumentError, "both textmode and binmode specified", "in 'Sink.mode'", NilClass]
+[true, "\n", "\n", nil, nil]
+true
+true
+"##
+    );
+}

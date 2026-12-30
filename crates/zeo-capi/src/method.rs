@@ -128,21 +128,51 @@ fn bad_argc(argc: c_int) -> Signal {
     zeo_rt::builtins::arg_error!("arity out of range: {argc} for -2..{MAX_FIXED_ARITY}")
 }
 
-/// The `RProc` zeo's dispatch installs for a C method body.
+/// What a backtrace calls a C method: `Foo#bar`, `Foo.bar` for one on a
+/// class's singleton, and the bare name on any other object's.
+pub(super) fn frame_label(owner: ClassId, name: Symbol) -> String {
+    let class = zeo_rt::dispatch::class_name(owner).unwrap_or_default();
+    match class
+        .strip_prefix("#<Class:")
+        .and_then(|c| c.strip_suffix('>'))
+    {
+        Some(of) if of.starts_with("#<") => name.to_string(),
+        Some(of) => format!("{of}.{name}"),
+        None => format!("{class}#{name}"),
+    }
+}
+
+/// [`frame_label`] for `obj`'s own singleton method.
+fn singleton_label(obj: &RubyValue, name: Symbol) -> String {
+    match obj {
+        RubyValue::Class(cid) => {
+            let class = zeo_rt::dispatch::class_name(*cid).unwrap_or_default();
+            format!("{class}.{name}")
+        }
+        _ => name.to_string(),
+    }
+}
+
+/// The `RProc` zeo's dispatch installs for a C method body. `label` is the
+/// name its frame carries: a backtrace prints it, and `rb_frame_this_func`
+/// reads the method's name back out of it, which is how `RETURN_ENUMERATOR`
+/// names the method the enumerator will call.
 ///
 /// # Safety
 ///
 /// `f` must be a C function of the shape `argc` names, and must live as long
 /// as the process -- which is true of every function in a loaded extension.
-pub unsafe fn method_proc(f: MethodPtr, argc: c_int) -> Result<RProc, Signal> {
+pub unsafe fn method_proc(f: MethodPtr, argc: c_int, label: &str) -> Result<RProc, Signal> {
     if !legal_argc(argc) {
         return Err(bad_argc(argc));
     }
     // `usize` rather than the pointer, so the closure is `Send + Sync`. The
     // function lives in the extension's image for the life of the process.
     let addr = f as usize;
+    let label = zeo_rt::frames::intern_label(label);
     Ok(zeo_rt::rproc::ProcBuilder::from_rust(
         move |recv, args, block| {
+            let _c_frame = zeo_rt::frames::synthetic_c_frame(label);
             let scope = Scope::enter();
             // `rb_yield` reads the FRAME's block, and this trampoline IS the
             // C method's frame.
@@ -404,13 +434,13 @@ crate::cext_fn! {
     fn rb_define_method(klass: Value, name: *const c_char, f: MethodPtr, argc: c_int) -> () {
         let owner = unsafe { as_class(klass)? };
         let name = Symbol::intern(&unsafe { cname(name) });
-        install(owner, name, unsafe { method_proc(f, argc)? })
+        install(owner, name, unsafe { method_proc(f, argc, &frame_label(owner, name))? })
     }
 
     fn rb_define_private_method(klass: Value, name: *const c_char, f: MethodPtr, argc: c_int) -> () {
         let owner = unsafe { as_class(klass)? };
         let sym = Symbol::intern(&unsafe { cname(name) });
-        install(owner, sym, unsafe { method_proc(f, argc)? })?;
+        install(owner, sym, unsafe { method_proc(f, argc, &frame_label(owner, sym))? })?;
         zeo_rt::runtime_meta::runtime_set_visibility(
             owner,
             &[RubyValue::Symbol(sym)],
@@ -422,7 +452,7 @@ crate::cext_fn! {
     fn rb_define_protected_method(klass: Value, name: *const c_char, f: MethodPtr, argc: c_int) -> () {
         let owner = unsafe { as_class(klass)? };
         let sym = Symbol::intern(&unsafe { cname(name) });
-        install(owner, sym, unsafe { method_proc(f, argc)? })?;
+        install(owner, sym, unsafe { method_proc(f, argc, &frame_label(owner, sym))? })?;
         zeo_rt::runtime_meta::runtime_set_visibility(
             owner,
             &[RubyValue::Symbol(sym)],
@@ -437,7 +467,7 @@ crate::cext_fn! {
         zeo_rt::runtime_meta::runtime_define_singleton_method(
             &recv,
             sym,
-            unsafe { method_proc(f, argc)? },
+            unsafe { method_proc(f, argc, &singleton_label(&recv, sym))? },
         )?;
         Ok(())
     }
@@ -578,7 +608,7 @@ mod tests {
         assert!(!legal_argc(-3), "-3 is not one of the two negative shapes");
         for argc in [ARGC_ARRAY, ARGC_VARIADIC, 0, MAX_FIXED_ARITY] {
             assert!(legal_argc(argc), "argc {argc} was refused");
-            assert!(unsafe { method_proc(zero_args as MethodPtr, argc) }.is_ok());
+            assert!(unsafe { method_proc(zero_args as MethodPtr, argc, "T#m") }.is_ok());
         }
     }
 
@@ -588,7 +618,7 @@ mod tests {
     #[test]
     fn a_call_releases_the_handles_it_pinned_for_its_arguments() {
         let before = super::super::handles::live_count();
-        let p = unsafe { method_proc(two_args as MethodPtr, 2) }.expect("argc 2 is legal");
+        let p = unsafe { method_proc(two_args as MethodPtr, 2, "T#m") }.expect("argc 2 is legal");
         let out = p.call(&[RubyValue::Int(20), RubyValue::Int(22)]);
         assert!(matches!(out, Ok(RubyValue::Int(42))), "got {out:?}");
         assert_eq!(
@@ -607,7 +637,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "ArgumentError: wrong number of arguments")]
     fn a_wrong_argument_count_raises_rather_than_reading_a_missing_slot() {
-        let p = unsafe { method_proc(two_args as MethodPtr, 2) }.expect("argc 2 is legal");
+        let p = unsafe { method_proc(two_args as MethodPtr, 2, "T#m") }.expect("argc 2 is legal");
         let _ = p.call(&[RubyValue::Int(1)]);
     }
 
@@ -637,7 +667,7 @@ mod tests {
             super::super::call::current_receiver().is_none(),
             "a receiver outlived an earlier call"
         );
-        let p = unsafe { method_proc(seen as MethodPtr, 0) }.expect("argc 0 is legal");
+        let p = unsafe { method_proc(seen as MethodPtr, 0, "T#m") }.expect("argc 0 is legal");
         assert!(p.call(&[]).is_ok(), "the trampoline refused");
         // The trampoline's own receiver, NOT `main`.
         assert!(

@@ -88,7 +88,8 @@ crate::cext_fn! {
     fn rb_define_method_id(klass: Value, id: Id, f: super::method::MethodPtr, argc: c_int) -> () {
         let owner = unsafe { as_class(klass)? };
         // SAFETY: the caller promised the shape `argc` names.
-        let body = unsafe { super::method::method_proc(f, argc)? };
+        let label = super::method::frame_label(owner, symbol_of(id));
+        let body = unsafe { super::method::method_proc(f, argc, &label)? };
         zeo_rt::runtime_meta::runtime_define_method(owner, symbol_of(id), body)?;
         Ok(())
     }
@@ -102,12 +103,13 @@ crate::cext_fn! {
         f: super::method::MethodPtr,
         argc: c_int,
     ) -> () {
-        let owner = unsafe { as_class(module)? };
-        let sym = Symbol::intern(&unsafe { cstr(name) });
+        // Two bodies, because a backtrace names them differently: `M#f` and
+        // `M.f`.
         // SAFETY: the caller promised the shape.
-        let body = unsafe { super::method::method_proc(f, argc)? };
-        zeo_rt::runtime_meta::runtime_define_method(owner, sym, body)?;
-        zeo_rt::runtime_meta::runtime_module_function(owner, &[RubyValue::Symbol(sym)])?;
+        unsafe {
+            super::method::rb_define_private_method(module, name, f, argc);
+            super::method::rb_define_singleton_method(module, name, f, argc);
+        }
         Ok(())
     }
 
@@ -120,7 +122,9 @@ crate::cext_fn! {
     ) -> () {
         let sym = Symbol::intern(&unsafe { cstr(name) });
         // SAFETY: the caller promised the shape.
-        let body = unsafe { super::method::method_proc(f, argc)? };
+        // MRI defines these on `Kernel`, and a backtrace says so.
+        let label = super::method::frame_label(zeo_abi::KERNEL_CLASS, sym);
+        let body = unsafe { super::method::method_proc(f, argc, &label)? };
         zeo_rt::runtime_meta::runtime_define_method(zeo_abi::OBJECT_CLASS, sym, body)?;
         zeo_rt::runtime_meta::runtime_set_visibility(
             zeo_abi::OBJECT_CLASS,

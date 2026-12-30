@@ -867,15 +867,10 @@ pub(crate) const API: &[(&str, &str, &str, &str)] = &[
     (
         "rb_econv_prepare_options",
         "fn",
-        "stub",
+        "zeo",
         "int (VALUE, VALUE *, int)",
     ),
-    (
-        "rb_econv_prepare_opts",
-        "fn",
-        "stub",
-        "int (VALUE, VALUE *)",
-    ),
+    ("rb_econv_prepare_opts", "fn", "zeo", "int (VALUE, VALUE *)"),
     (
         "rb_econv_putback",
         "fn",
@@ -1702,13 +1697,13 @@ pub(crate) const API: &[(&str, &str, &str, &str)] = &[
     (
         "rb_io_extract_encoding_option",
         "fn",
-        "stub",
+        "zeo",
         "int (VALUE, rb_encoding **, rb_encoding **, enum rb_io_mode *)",
     ),
     (
         "rb_io_extract_modeenc",
         "fn",
-        "stub",
+        "zeo",
         "void (VALUE *, VALUE *, VALUE, int *, enum rb_io_mode *, rb_io_enc_t *)",
     ),
     (

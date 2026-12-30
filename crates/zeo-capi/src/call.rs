@@ -93,11 +93,11 @@ crate::cext_fn! {
         if exc == 0 {
             return Err(zeo_rt::builtins::runtime_error!("{}", msg));
         }
-        Err(raise_with(&unsafe { value_of(exc) }, msg))
+        Err(with_cause(raise_with(&unsafe { value_of(exc) }, msg)))
     }
 
     fn rb_exc_raise(exc: Value) -> Value {
-        Err(Signal::Raise(unsafe { value_of(exc) }))
+        Err(with_cause(Signal::Raise(unsafe { value_of(exc) })))
     }
 
     /// `rb_bug` is MRI's "the interpreter is broken" exit. It is not
@@ -449,6 +449,14 @@ fn rescued_by(exc: &RubyValue, classes: &[RubyValue]) -> bool {
         return zeo_rt::dispatch::is_a(exc.class_id(), zeo_abi::exc_id(4));
     }
     classes.iter().any(|c| value_is_a(exc, c))
+}
+
+/// A raise C asked for: `$!` becomes the cause, as in `Kernel#raise`.
+fn with_cause(sig: Signal) -> Signal {
+    match sig {
+        Signal::Raise(exc) => Signal::Raise(zeo_rt::dispatch::raise_with_cause(exc)),
+        other => other,
+    }
 }
 
 /// Build the exception `rb_raise` asks for. `exc` is a class in every census

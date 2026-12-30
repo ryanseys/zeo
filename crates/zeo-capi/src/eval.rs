@@ -28,7 +28,7 @@ use super::convert::{to_value, value_of};
 use super::object::{args_of, cstr, send};
 use super::symbol::{Id, symbol_of};
 use super::value::{self, Value};
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_char, c_int};
 use zeo_rt::builtins::wrong_arg_type;
 use zeo_rt::{RubyValue, Signal, Symbol};
 
@@ -685,17 +685,25 @@ crate::cext_fn! {
     /// answers when it is called without a block. Every `return
     /// RETURN_ENUMERATOR(...)` in a gem reduces to this.
     fn rb_enumeratorize(obj: Value, meth: Value, argc: c_int, argv: *const Value) -> Value {
-        enumeratorize(obj, meth, argc, argv)
+        // SAFETY: the same arguments under the same contract.
+        Ok(unsafe { rb_enumeratorize_with_size(obj, meth, argc, argv, None) })
     }
 
+    /// The same, with the function `Enumerator#size` answers from.
     fn rb_enumeratorize_with_size(
         obj: Value,
         meth: Value,
         argc: c_int,
         argv: *const Value,
-        _size: *const c_void,
+        size: Option<SizeFn>,
     ) -> Value {
-        enumeratorize(obj, meth, argc, argv)
+        // The method's own keywords stay keywords when the enumerator calls
+        // it again: `each_line(chomp: true)`.
+        // SAFETY: the same arguments under the same contract.
+        Ok(unsafe {
+            let kw = rb_keyword_given_p();
+            rb_enumeratorize_with_size_kw(obj, meth, argc, argv, size, kw)
+        })
     }
 
     fn rb_enumeratorize_with_size_kw(
@@ -703,12 +711,12 @@ crate::cext_fn! {
         meth: Value,
         argc: c_int,
         argv: *const Value,
-        _size: *const c_void,
+        size: Option<SizeFn>,
         kw: c_int,
     ) -> Value {
         unsafe {
             with_keywords(argc, argv, kw, |argc, argv| {
-                enumeratorize(obj, meth, argc, argv)
+                enumeratorize(obj, meth, argc, argv, size)
             })
         }
     }
@@ -858,17 +866,47 @@ fn frame_name() -> Id {
     }
 }
 
+/// `rb_enumerator_size_func`: the receiver, the argument Array and the
+/// enumerator, answering the size or nil.
+type SizeFn = unsafe extern "C-unwind" fn(Value, Value, Value) -> Value;
+
 fn enumeratorize(
     obj: Value,
     meth: Value,
     argc: c_int,
     argv: *const Value,
+    size: Option<SizeFn>,
 ) -> Result<Value, Signal> {
-    let recv = unsafe { value_of(obj) };
-    let name = unsafe { value_of(meth) };
+    // SAFETY: the caller's live `VALUE`s and its own argument list.
+    let (recv, name, given) = unsafe { (value_of(obj), value_of(meth), args_of(argc, argv)) };
     let mut args = vec![name];
-    args.extend(unsafe { args_of(argc, argv) });
-    to_value(&send(&recv, "enum_for", &args)?)
+    args.extend(given);
+    let block = size.map(|size| {
+        let owner = recv.clone();
+        zeo_rt::rproc::ProcBuilder::from_rust(
+            move |_self, args, _block| {
+                let scope = super::scope::Scope::enter();
+                let array = zeo_rt::value::collections::array_new(args.to_vec());
+                let (this, args) = (to_value(&owner)?, to_value(&RubyValue::Array(array))?);
+                // SAFETY: a function in the loaded extension, called with the
+                // shape its typedef names; the scope keeps both handles.
+                let out = super::unwind::protect(|| unsafe { size(this, args, value::Q_NIL) })?;
+                scope.keep(out);
+                // SAFETY: the function's own live answer.
+                Ok(unsafe { value_of(out) })
+            },
+            RubyValue::Nil,
+            -1,
+            false,
+        )
+        .build()
+    });
+    to_value(&zeo_rt::dispatch::send_value(
+        &recv,
+        Symbol::intern("enum_for"),
+        &args,
+        block.map(RubyValue::Proc),
+    )?)
 }
 
 thread_local! {

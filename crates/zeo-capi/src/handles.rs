@@ -310,11 +310,12 @@ fn intern(t: &mut Table, v: &RubyValue, tag: usize) -> Addr {
     // What `rbimpl_rtypeddata_p` reads. Setting it here is what lets that
     // function stay unpatched.
     if let RubyValue::Object(o) = v
-        && o.as_any()
-            .downcast_ref::<super::data::CData>()
-            .is_some_and(super::data::CData::is_typed)
+        && let Some(d) = o.as_any().downcast_ref::<super::data::CData>()
     {
-        flags |= FL_IS_TYPED_DATA;
+        flags |= d.user_flags();
+        if d.is_typed() {
+            flags |= FL_IS_TYPED_DATA;
+        }
     }
     // The SHAPE flags, which decide which arm upstream's own accessors take.
     // zeo's views fill `as.heap` for both -- there is no run of bytes or of
@@ -374,6 +375,9 @@ pub(super) fn unpin(addr: usize) {
         let entry = t.entries.remove(&addr).expect("just looked it up");
         if entry.handle.identity != 0 {
             t.by_identity.remove(&entry.handle.identity);
+        }
+        if let Some(d) = entry.handle.cdata() {
+            d.keep_user_flags(entry.handle.basic.flags.load(Ordering::Relaxed));
         }
         Some(entry)
     });
