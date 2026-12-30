@@ -295,6 +295,15 @@ impl OverlayEntry {
     fn delta() -> OverlayEntry {
         OverlayEntry::default()
     }
+
+    /// The class's OWN `def self.name`: no longer an `extend`'s copy, nor
+    /// removed. The caller owes `api::lift_class_undef` once the map's lock is
+    /// dropped.
+    fn seat_class_method(&mut self, name: Symbol, body: RProc) {
+        self.class_methods.insert(name, body);
+        self.extended_class_methods.remove(&name);
+        self.class_removed.remove(&name);
+    }
 }
 
 struct OverlayMaps {
