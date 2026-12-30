@@ -351,7 +351,7 @@ const NATLIBS_MACOS: &[&str] = &["-liconv", "-lSystem", "-lc", "-lm"];
 /// What rustc reports on glibc, VERBATIM -- captured live by the diff test
 /// below, never seeded from documentation.
 ///
-/// The head of it is not std's: `-lcrypt` and the first `-lutil` come from
+/// The head of it is not std's: the first `-lutil` and `-lcrypt` come from
 /// zeo-rt's own `#[link(name = ..)]` attributes (`String#crypt`, `PTY`),
 /// which rustc honours for its own link and reports here, but which nothing
 /// tells a hand-written table about -- without them the AOT link on Linux
@@ -363,8 +363,8 @@ const NATLIBS_MACOS: &[&str] = &["-liconv", "-lSystem", "-lc", "-lm"];
 /// **Adding a `#[link(name = ..)]` anywhere in zeo-rt means adding it here.**
 /// The diff test is what catches a miss, and it only runs on Linux.
 const NATLIBS_LINUX_GNU: &[&str] = &[
-    "-lcrypt",
     "-lutil",
+    "-lcrypt",
     "-lgcc_s",
     "-lutil",
     "-lrt",
@@ -664,6 +664,9 @@ mod tests {
             ])
             .current_dir(workspace)
             .env("CARGO_TARGET_DIR", probe_dir(workspace).join("natlibs"))
+            // CI sets this to `always`, and the reset code that closes the note
+            // would become part of the last library's name.
+            .env("CARGO_TERM_COLOR", "never")
             .output()
             .expect("cargo rustc must run");
         let stderr = String::from_utf8_lossy(&out.stderr);
