@@ -1099,7 +1099,7 @@ pub unsafe extern "C" fn zeo_rt_refined_send_in(
     blk: *mut RubyValue,
     ids: *const u32,
     n_ids: usize,
-    explicit: u8,
+    caller_class: u32,
     out: *mut RubyValue,
 ) -> i32 {
     let cands = unsafe { refine_candidates(ids, n_ids) };
@@ -1111,7 +1111,7 @@ pub unsafe extern "C" fn zeo_rt_refined_send_in(
             args,
             block,
             &cands,
-            explicit != 0,
+            caller_class,
         )
     };
     let r = || unsafe {
@@ -1141,7 +1141,7 @@ pub unsafe extern "C" fn zeo_rt_refined_send_args_in(
     blk: *mut RubyValue,
     ids: *const u32,
     n_ids: usize,
-    explicit: u8,
+    caller_class: u32,
     out: *mut RubyValue,
 ) -> i32 {
     let cands = unsafe { refine_candidates(ids, n_ids) };
@@ -1154,7 +1154,7 @@ pub unsafe extern "C" fn zeo_rt_refined_send_args_in(
                 full,
                 block,
                 &cands,
-                explicit != 0,
+                caller_class,
             )
         })
     };

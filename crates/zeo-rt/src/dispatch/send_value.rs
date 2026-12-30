@@ -116,27 +116,62 @@ pub fn send_value_in(
     send_value_in_reason(box_id, recv, name, args, block, MissingReason::NoEntry)
 }
 
-/// The holder module whose refined `name` answers for `recv`, or `None` to
-/// fall through to ordinary dispatch. `candidates` is `(refined class,
+/// The `(refined class, holder)` whose refined `name` answers for `recv`, or
+/// `None` to fall through to ordinary dispatch. `candidates` is `(refined class,
 /// holder, singleton)` in most-recently-activated-first order, decided at
-/// compile time from the `using` scopes covering the call site; the only
-/// runtime question left is whether the receiver is actually of the refined
-/// class. A SINGLETON candidate (`refine Range.singleton_class`) refines
+/// compile time from the `using` scopes covering the call site; what is left
+/// to ask at run time is where the refined class sits in the receiver's
+/// ancestry. A SINGLETON candidate (`refine Range.singleton_class`) refines
 /// CLASS methods, so it matches a Class receiver descending from the target
 /// where a plain one matches an instance of it.
+///
+/// A refinement stands in front of the class it refines and nowhere else:
+/// the refined class NEAREST the receiver decides, and a method some class
+/// below it defines wins over the refinement, as `B#to_s` does over a
+/// refinement of `B`'s parent.
 pub fn refinement_home(
     recv: &RubyValue,
     name: Symbol,
     candidates: &[(ClassId, ClassId, bool)],
-) -> Option<ClassId> {
-    let cls = recv.class_id();
-    candidates.iter().find_map(|&(target, holder, singleton)| {
-        let applies = match singleton {
-            false => is_a(cls, target),
-            true => matches!(recv, RubyValue::Class(c) if is_a(*c, target)),
+) -> Option<(ClassId, ClassId)> {
+    let instance = ancestors_of_value(recv.class_id());
+    let class = match recv {
+        RubyValue::Class(c) => Some(ancestors_of_value(*c)),
+        _ => None,
+    };
+    // A singleton entry is nearer than every instance one: a class's own
+    // methods are looked up before `Class`'s.
+    let mut nearest: Option<((bool, usize), ClassId, ClassId)> = None;
+    for &(target, holder, singleton) in candidates {
+        let chain = if singleton { class } else { Some(instance) };
+        let Some(at) = chain.and_then(|c| c.iter().position(|&a| a == target)) else {
+            continue;
         };
-        (applies && holder_defines(holder, name)).then_some(holder)
-    })
+        let at = (!singleton, at);
+        if nearest.is_none_or(|(best, ..)| at < best) && holder_defines(holder, name) {
+            nearest = Some((at, target, holder));
+        }
+    }
+    let ((plain, at), target, holder) = nearest?;
+    // The refined class itself is asked after its refinement, and so is a
+    // module it prepends, which is what `prepended` steps over.
+    let below = |chain: &[ClassId], owner: ClassId| {
+        let prepended = ancestors_of_value(target)
+            .iter()
+            .take_while(|&&a| a != target);
+        chain[..at].contains(&owner) && !prepended.into_iter().any(|&p| p == owner)
+    };
+    let shadowed = if plain {
+        object_singleton_visibility(recv, name).is_some()
+            || matches!(recv, RubyValue::Class(c) if class_method_owner(*c, name).is_some())
+            || (at > 0 && method_owner(recv.class_id(), name).is_some_and(|o| below(instance, o)))
+    } else {
+        let (RubyValue::Class(c), Some(chain)) = (recv, class) else {
+            return None;
+        };
+        at > 0 && class_method_owner(*c, name).is_some_and(|o| below(chain, o))
+    };
+    (!shadowed).then_some((target, holder))
 }
 
 /// Whether refinement holder `holder` supplies `name` -- its compiled rows, or
@@ -243,20 +278,30 @@ pub fn refined_send_in(
     args: &[RubyValue],
     block: Option<RubyValue>,
     candidates: &[(ClassId, ClassId, bool)],
-    explicit: bool,
+    caller_class: u32,
 ) -> Result<RubyValue, Signal> {
-    if let Some(holder) = refinement_home(recv, name, candidates) {
+    if let Some((target, holder)) = refinement_home(recv, name, candidates) {
         // A refined method is an ordinary method for visibility: `private def`
         // inside a `refine` block (or a private row `import_methods` copied in)
-        // refuses an explicit receiver.
-        if explicit && instance_method_visibility(holder, name) == Some(MethodVisibility::Private) {
-            return missing_or_raise(recv, name, args, block, MissingReason::Private);
+        // refuses an explicit receiver. A protected one asks whether the caller
+        // is a kind of the class REFINED, since nothing descends from the
+        // refinement itself.
+        let refusal = match instance_method_visibility(holder, name) {
+            _ if caller_class == FCALL => None,
+            Some(MethodVisibility::Private) => Some(MissingReason::Private),
+            Some(MethodVisibility::Protected) if !is_a(ClassId(caller_class), target) => {
+                Some(MissingReason::Protected)
+            }
+            _ => None,
+        };
+        if let Some(reason) = refusal {
+            return missing_or_raise(recv, name, args, block, reason);
         }
         if let Some(r) = call_refined(holder, recv, name, args, block.clone()) {
             return r;
         }
     }
-    send_value_in(box_id, recv, name, args, block)
+    send_value_explicit_in(box_id, recv, name, args, block, caller_class)
 }
 
 /// `recv.send(name, ...)` / `recv.public_send(...)` at a site some `using`
@@ -271,10 +316,18 @@ pub fn refined_send_dynamic(
     candidates: &[(ClassId, ClassId, bool)],
     public: bool,
 ) -> Result<RubyValue, Signal> {
-    if let Some(r) = refinement_home(recv, name, candidates)
-        .and_then(|h| call_refined(h, recv, name, args, block.clone()))
-    {
-        return r;
+    if let Some((_, holder)) = refinement_home(recv, name, candidates) {
+        let refusal = match instance_method_visibility(holder, name) {
+            Some(MethodVisibility::Private) => Some(MissingReason::Private),
+            Some(MethodVisibility::Protected) => Some(MissingReason::Protected),
+            _ => None,
+        };
+        if let Some(reason) = refusal.filter(|_| public) {
+            return missing_or_raise(recv, name, args, block, reason);
+        }
+        if let Some(r) = call_refined(holder, recv, name, args, block.clone()) {
+            return r;
+        }
     }
     if public {
         send_value_public_in(box_id, recv, name, args, block)
@@ -291,8 +344,12 @@ pub fn refined_responds_to(
     include_all: bool,
     candidates: &[(ClassId, ClassId, bool)],
 ) -> Result<bool, Signal> {
-    if refinement_home(recv, name, candidates).is_some() {
-        return Ok(true);
+    if let Some((_, holder)) = refinement_home(recv, name, candidates) {
+        let public = !matches!(
+            instance_method_visibility(holder, name),
+            Some(MethodVisibility::Private | MethodVisibility::Protected)
+        );
+        return Ok(public || include_all);
     }
     responds_to_or_missing(recv, name, include_all)
 }
@@ -305,7 +362,7 @@ pub fn refined_method(
     candidates: &[(ClassId, ClassId, bool)],
 ) -> Result<RubyValue, Signal> {
     match refinement_home(recv, name, candidates) {
-        Some(holder) => Ok(crate::builtins::method::method_value(
+        Some((_, holder)) => Ok(crate::builtins::method::method_value(
             recv.clone(),
             name,
             holder,

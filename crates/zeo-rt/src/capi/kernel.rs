@@ -283,7 +283,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send(
     blk: *mut RubyValue,
     slots: *const u32,
     n_slots: usize,
-    explicit: u8,
+    caller_class: u32,
     out: *mut RubyValue,
 ) -> i32 {
     let slots = if n_slots == 0 {
@@ -317,7 +317,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send(
             &args,
             block,
             &cands,
-            explicit != 0,
+            caller_class,
         ),
         out,
     )
@@ -338,7 +338,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send_args(
     blk: *mut RubyValue,
     slots: *const u32,
     n_slots: usize,
-    explicit: u8,
+    caller_class: u32,
     out: *mut RubyValue,
 ) -> i32 {
     let slots = if n_slots == 0 {
@@ -356,7 +356,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send_args(
                 full,
                 block,
                 &cands,
-                explicit != 0,
+                caller_class,
             )
         })
     };

@@ -404,12 +404,12 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_eval_refined_send",
-        params: &[U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr, Usize, U8, Ptr],
+        params: &[U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr, Usize, U32, Ptr],
         ret: Some(I32),
     },
     CapiSig {
         name: "zeo_rt_eval_refined_send_args",
-        params: &[U32, Ptr, U32, Ptr, U8, Ptr, Ptr, Ptr, Usize, U8, Ptr],
+        params: &[U32, Ptr, U32, Ptr, U8, Ptr, Ptr, Ptr, Usize, U32, Ptr],
         ret: Some(I32),
     },
     CapiSig {
@@ -976,12 +976,12 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_refined_send_args_in",
-        params: &[U32, Ptr, U32, Ptr, U8, Ptr, Ptr, Ptr, Usize, U8, Ptr],
+        params: &[U32, Ptr, U32, Ptr, U8, Ptr, Ptr, Ptr, Usize, U32, Ptr],
         ret: Some(I32),
     },
     CapiSig {
         name: "zeo_rt_refined_send_in",
-        params: &[U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr, Usize, U8, Ptr],
+        params: &[U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr, Usize, U32, Ptr],
         ret: Some(I32),
     },
     CapiSig {

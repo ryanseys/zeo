@@ -87,9 +87,9 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
     } else {
         Cands::Slots(&slots)
     };
-    // An EXPLICIT receiver runs the visibility check the refined entry
-    // makes: a `private def` inside a `refine` block refuses one.
-    let explicit = receiver.is_some_and(|r| !matches!(fx.an.compiler.hir[r], HirNode::SelfRef));
+    // The visibility barrier every send runs, on the refined method and on
+    // the ordinary one behind it alike.
+    let bypass = receiver.is_none() || super::expr::bypasses_visibility(fx, receiver);
     let recv_ptr = match receiver {
         Some(r) => {
             let op = super::expr::lower_expr(fx, r)?;
@@ -103,7 +103,7 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
     };
     if !safe {
         return lower(
-            fx, site, recv_ptr, explicit, &name, &args, &kwargs, block, block_arg, set,
+            fx, site, recv_ptr, bypass, &name, &args, &kwargs, block, block_arg, set,
         )
         .map(Some);
     }
@@ -130,7 +130,7 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
     fx.b.ins().jump(join, &[]);
     fx.b.switch_to_block(b_call);
     let res = lower(
-        fx, site, recv_ptr, explicit, &name, &args, &kwargs, block, block_arg, set,
+        fx, site, recv_ptr, bypass, &name, &args, &kwargs, block, block_arg, set,
     )?;
     ownership::write_move_into(fx, &res, dst);
     fx.b.ins().jump(join, &[]);
@@ -151,7 +151,7 @@ fn lower(
     fx: &mut Fx,
     site: NodeId,
     recv_ptr: cranelift_codegen::ir::Value,
-    explicit: bool,
+    bypass: bool,
     name: &str,
     args: &[ArrayElem],
     kwargs: &[KwArg],
@@ -185,7 +185,7 @@ fn lower(
     let sym = fx.sym_id(name);
     let zero_box = fx.box_v();
     let blk_ptr = blk.unwrap_or_else(|| fx.b.ins().iconst(fx.em.ptr, 0));
-    let explicit_v = fx.b.ins().iconst(types::I8, i64::from(u8::from(explicit)));
+    let caller = super::call::caller_class(fx, bypass);
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
     let status = if splatted {
@@ -195,7 +195,7 @@ fn lower(
         fx.call(
             cands.args_entry(),
             &[
-                zero_box, recv_ptr, sym, argv, unmark, kw, blk_ptr, ids_ptr, n_ids, explicit_v, out,
+                zero_box, recv_ptr, sym, argv, unmark, kw, blk_ptr, ids_ptr, n_ids, caller, out,
             ],
         )
     } else {
@@ -203,7 +203,7 @@ fn lower(
         fx.call(
             cands.entry(),
             &[
-                zero_box, recv_ptr, sym, argv, argc, kw, blk_ptr, ids_ptr, n_ids, explicit_v, out,
+                zero_box, recv_ptr, sym, argv, argc, kw, blk_ptr, ids_ptr, n_ids, caller, out,
             ],
         )
     }
