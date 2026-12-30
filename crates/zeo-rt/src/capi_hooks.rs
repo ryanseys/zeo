@@ -27,9 +27,8 @@ pub struct CapiHooks {
     /// `rb_undef_alloc_func` counts: its `.new` must reach the C road to
     /// raise).
     pub has_alloc_func: fn(ClassId) -> bool,
-    /// Run the class's C allocator. `None` with a parked signal is a raise;
-    /// `None` with nothing parked means the class has no C allocator.
-    pub c_allocate: fn(ClassId) -> Option<RubyValue>,
+    /// Run the class's C allocator. `None` means the class has none.
+    pub c_allocate: fn(ClassId) -> Result<Option<RubyValue>, Signal>,
     /// The `ruby_vm_at_exit` callbacks, once, at shutdown.
     pub run_vm_at_exit: fn(),
 }
@@ -64,14 +63,16 @@ pub fn has_alloc_func(id: ClassId) -> bool {
     any_alloc_func() && hooks().is_some_and(|h| (h.has_alloc_func)(id))
 }
 
-/// Run `id`'s C allocator, if it has one -- see [`CapiHooks::c_allocate`]
-/// for what the two `None`s mean.
+/// Run `id`'s C allocator, if it has one -- see [`CapiHooks::c_allocate`].
 #[inline]
-pub fn c_allocate(id: ClassId) -> Option<RubyValue> {
+pub fn c_allocate(id: ClassId) -> Result<Option<RubyValue>, Signal> {
     if !any_alloc_func() {
-        return None;
+        return Ok(None);
     }
-    (hooks()?.c_allocate)(id)
+    match hooks() {
+        Some(h) => (h.c_allocate)(id),
+        None => Ok(None),
+    }
 }
 
 /// Load a compiled extension, or explain why this binary cannot.

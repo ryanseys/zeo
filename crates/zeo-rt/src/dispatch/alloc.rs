@@ -110,22 +110,22 @@ pub(crate) fn constructor_of(id: ClassId) -> Option<ConstructorFn> {
 /// A fresh uninitialized instance of `id` (`Class#allocate`) -- a user class's
 /// registered allocator, or a runtime (`Class.new`) class's name-keyed object.
 /// `None` for modules/builtins (handled at the `allocate` call site).
-pub(crate) fn allocate_of(id: ClassId) -> Option<RubyValue> {
+pub(crate) fn allocate_of(id: ClassId) -> Result<Option<RubyValue>, Signal> {
     // A C extension's `rb_define_alloc_func` wins, and has to: it is what
     // makes `Foo.new` produce a TypedData rather than a plain object, and
     // every later `RTYPEDDATA_DATA` on the result depends on it. Checking it
     // FIRST is also what CRuby does -- the C allocator replaces whatever the
     // class had.
-    if let Some(v) = crate::capi_hooks::c_allocate(id) {
-        return Some(v);
+    if let Some(v) = crate::capi_hooks::c_allocate(id)? {
+        return Ok(Some(v));
     }
     if let Some(v) = REGISTRY.get().and_then(|r| r.allocate_instance(id)) {
-        return Some(v);
+        return Ok(Some(v));
     }
     if crate::runtime_meta::is_live() {
-        return crate::runtime_meta::runtime_allocate(id);
+        return Ok(crate::runtime_meta::runtime_allocate(id));
     }
-    None
+    Ok(None)
 }
 
 /// `Class#new` for a class whose allocator came from a C extension: run that
@@ -139,16 +139,11 @@ fn construct_by_c_allocator(
     args: &[RubyValue],
     block: Option<RubyValue>,
 ) -> Result<RubyValue, Signal> {
-    // `c_allocate` answers `None` for a RAISE from inside the allocator, and
-    // parks the signal -- `allocate_of` returns an Option, so that is the
-    // only way one travels. Here there is a `Result` to put it in.
-    let Some(obj) = crate::capi_hooks::c_allocate(id) else {
-        return Err(crate::signal::take_pending().unwrap_or_else(|| {
-            crate::builtins::type_error!(
-                "allocator undefined for {}",
-                crate::dispatch::class_name(id).unwrap_or_else(|| "Class".into())
-            )
-        }));
+    let Some(obj) = crate::capi_hooks::c_allocate(id)? else {
+        return Err(crate::builtins::type_error!(
+            "allocator undefined for {}",
+            crate::dispatch::class_name(id).unwrap_or_else(|| "Class".into())
+        ));
     };
     crate::dispatch::send_value(&obj, Symbol::intern("initialize"), args, block)?;
     Ok(obj)

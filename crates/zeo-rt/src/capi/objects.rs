@@ -50,7 +50,11 @@ pub unsafe extern "C" fn zeo_rt_class_new_instance(
     // object has to be a TypedData. The emitter's gate is a compile-time
     // decision and cannot see a run-time `Init_`, so the interception is
     // here, at the one entry every static `Foo.new` reaches.
-    if let Some(alloc) = crate::capi_hooks::c_allocate(id) {
+    let allocated = match crate::capi_hooks::c_allocate(id) {
+        Ok(allocated) => allocated,
+        Err(sig) => return status_out(Err(sig), out),
+    };
+    if let Some(alloc) = allocated {
         let args = if argc == 0 {
             &[]
         } else {
@@ -66,11 +70,6 @@ pub unsafe extern "C" fn zeo_rt_class_new_instance(
             crate::dispatch::send_value(&alloc, crate::Symbol::intern("initialize"), args, block)
                 .map(|_| alloc);
         return status_out(init, out);
-    }
-    // A `None` with a parked signal is a REFUSAL (an undef'd allocator, or a
-    // raise inside one), not an invitation to allocate the compiled shape.
-    if let Some(sig) = crate::signal::take_pending() {
-        return status_out(Err(sig), out);
     }
     let layout = match compiled_object::layout_of(id) {
         Some(l) => l,
@@ -111,7 +110,11 @@ pub unsafe extern "C" fn zeo_rt_class_new_instance_cached(
     out: *mut RubyValue,
 ) -> i32 {
     let id = ClassId(cid);
-    if let Some(alloc) = crate::capi_hooks::c_allocate(id) {
+    let allocated = match crate::capi_hooks::c_allocate(id) {
+        Ok(allocated) => allocated,
+        Err(sig) => return status_out(Err(sig), out),
+    };
+    if let Some(alloc) = allocated {
         let (args, block) = unsafe { super::dispatch::call_views(argv, argc, blk) };
         let init =
             crate::dispatch::send_value(&alloc, crate::Symbol::intern("initialize"), args, block)

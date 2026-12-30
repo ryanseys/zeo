@@ -219,17 +219,18 @@ static ALLOC_FUNCS: parking_lot::Mutex<Option<zeo_rt::FMap<u32, usize>>> =
 /// A raise from inside the allocator travels: it is an ordinary Ruby raise
 /// by the time it leaves `protect`, which is what a `rescue` around
 /// `Foo.new` expects.
-pub fn c_allocate(owner: ClassId) -> Option<RubyValue> {
-    let addr = resolved_alloc_func(owner)?;
+pub fn c_allocate(owner: ClassId) -> Result<Option<RubyValue>, Signal> {
+    let Some(addr) = resolved_alloc_func(owner) else {
+        return Ok(None);
+    };
     if addr == ALLOC_UNDEF {
-        zeo_rt::signal::set_pending(zeo_rt::builtins::type_error!(
+        return Err(zeo_rt::builtins::type_error!(
             "allocator undefined for {}",
             zeo_rt::dispatch::class_name(owner).unwrap_or_else(|| format!("#<Class:{}>", owner.0))
         ));
-        return None;
     }
     let scope = Scope::enter();
-    let this = to_value(&RubyValue::Class(owner)).ok()?;
+    let this = to_value(&RubyValue::Class(owner))?;
     // SAFETY: the extension registered this function for exactly this call,
     // and it lives in the loaded image for the life of the process.
     let out = super::unwind::protect(|| {
@@ -237,21 +238,9 @@ pub fn c_allocate(owner: ClassId) -> Option<RubyValue> {
             unsafe { std::mem::transmute(addr as *const c_void) };
         unsafe { f(this) }
     });
-    match out {
-        Ok(v) => {
-            scope.keep(v);
-            let answer = unsafe { value_of(v) };
-            drop(scope);
-            Some(answer)
-        }
-        Err(sig) => {
-            drop(scope);
-            // `allocate_of` answers an Option, so the raise has to travel the
-            // other way -- the pending slot is how every capi entry does it.
-            zeo_rt::signal::set_pending(sig);
-            None
-        }
-    }
+    let v = out?;
+    scope.keep(v);
+    Ok(Some(unsafe { value_of(v) }))
 }
 
 fn remember_alloc_func(owner: ClassId, addr: usize) {

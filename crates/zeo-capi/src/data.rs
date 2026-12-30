@@ -488,11 +488,10 @@ impl RubyObject for CData {
     /// The fallback below is for a class with no registered allocator: a NULL
     /// slot and no free function, which is what a TypedData object looks like
     /// between `rb_obj_alloc` and `initialize_copy`. An allocator that RAISES
-    /// takes it too -- `dup_object` has no error channel, and `c_allocate`
-    /// has already parked the signal for the next capi boundary to find.
+    /// takes it too: `dup_object` has no error channel.
     fn dup_object(&self, copy_frozen: bool) -> RObj {
         if super::method::has_alloc_func(self.class)
-            && let Some(RubyValue::Object(fresh)) = super::method::c_allocate(self.class)
+            && let Ok(Some(RubyValue::Object(fresh))) = super::method::c_allocate(self.class)
         {
             if copy_frozen && self.is_frozen() {
                 fresh.set_frozen();
