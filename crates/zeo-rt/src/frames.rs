@@ -25,8 +25,7 @@
 //! `Cell<*mut Frame>` trio that owns nothing 0.84 ns. `set_line` moves
 //! 0.74 ns -> 0.37 ns the same way. So [`STACK`], which every call touches,
 //! holds only raw pointers and has no `Drop`; [`OWNER`], which owns the
-//! buffer so a finished thread frees it, is touched only by `grow` and
-//! `swap_stack`.
+//! buffer so a finished thread frees it, is touched only by `grow`.
 //!
 //! Thread-local, and each Ruby `Thread` is its own OS thread -- a raise in
 //! one `Thread` never sees another's frames, by construction. Fibers swap
@@ -89,8 +88,6 @@ pub(crate) enum FrameMethod {
 impl Frame {
     /// `pool_mark`'s "no pool scope" sentinel.
     pub const NO_MARK: u32 = zeo_abi::abi::FRAME_NO_MARK;
-
-    const EMPTY: Frame = Frame::with_label("", "", 0, 0, Frame::NO_MARK);
 
     const fn with_label(
         file: &'static str,
@@ -269,7 +266,7 @@ impl Drop for Owner {
     fn drop(&mut self) {
         // Teardown order between two thread-locals is unspecified, so cut
         // the hot pointers loose before the buffer goes. A push after this
-        // point then finds an empty stack and is dropped (see `grow`)
+        // point then finds no buffer and gets one of its own (see `grow`)
         // rather than writing into freed memory.
         let _ = STACK.try_with(FrameHot::detach);
     }
@@ -279,36 +276,40 @@ std::thread_local!(static OWNER: RefCell<Owner> = const {
     RefCell::new(Owner(Vec::new()))
 });
 
-/// Room for at least one more frame. Runs once per thread, then once per
-/// doubling of peak recursion depth -- never on an ordinary call, hence
-/// `#[cold]`, which also keeps `push`'s inlined body down to the bump.
+/// Give this thread its frame buffer. Runs once per thread, on its first
+/// push, hence `#[cold]`, which also keeps `push`'s inlined body down to the
+/// bump.
+///
+/// The buffer never moves afterwards: a compiled body keeps the address of
+/// the frame it pushed across every call it makes. So it is sized for the
+/// deepest recursion the thread's native stack allows, every frame here
+/// standing for at least one native one. The room is address space only,
+/// since a page costs nothing until a frame is written to it.
 #[cold]
 #[inline(never)]
 fn grow() {
-    // Snapshot through the raw pointers BEFORE borrowing the owner, so the
-    // read and the reallocation never alias.
-    let live: Vec<Frame> = with_frames(|f| f.to_vec());
-    let want = (live.len() + 1).next_power_of_two().max(256);
-
-    // During thread teardown `OWNER` may already be gone. Frames pushed
-    // then are unobservable -- nothing left can capture a backtrace -- so
-    // dropping the push is both harmless and the only answer that cannot
-    // write into a freed buffer.
-    let _ = OWNER.try_with(|owner| {
-        let mut owner = owner.borrow_mut();
-        owner.0 = vec![Frame::EMPTY; want];
-        owner.0[..live.len()].copy_from_slice(&live);
-        // Moving a `Vec` does not move its heap buffer, so this pointer
-        // stays valid for as long as `owner.0` is not reassigned -- which
-        // only this function does.
-        let base = owner.0.as_mut_ptr();
-        STACK.with(|s| {
-            s.base.set(base);
-            // SAFETY: `want > live.len()`, both inside the fresh buffer.
-            s.top.set(unsafe { base.add(live.len()) });
-            s.end.set(unsafe { base.add(want) });
-        });
+    /// Less stack than any call that pushes a frame can take: its return
+    /// address, its saved registers and its slots.
+    const LEAST_NATIVE_FRAME: usize = 64;
+    if STACK.with(|s| !s.base.get().is_null()) {
+        eprintln!("zeo: more call frames than this thread's stack has room for");
+        std::process::abort();
+    }
+    let cap = crate::stack_guard::thread_stack_size() / LEAST_NATIVE_FRAME + 1024;
+    let mut buffer: Vec<Frame> = Vec::with_capacity(cap);
+    let base = buffer.as_mut_ptr();
+    STACK.with(|s| {
+        s.base.set(base);
+        s.top.set(base);
+        // SAFETY: one past the end of the allocation.
+        s.end.set(unsafe { base.add(cap) });
     });
+    // During thread teardown `OWNER` may already be gone. A frame pushed then
+    // is unobservable, but its body still writes to it, so the buffer is left
+    // to the process rather than freed under it.
+    let mut buffer = Some(buffer);
+    let _ = OWNER.try_with(|owner| owner.borrow_mut().0 = buffer.take().unwrap_or_default());
+    std::mem::forget(buffer);
 }
 
 #[inline]
@@ -335,10 +336,7 @@ fn grow_and_push(fr: Frame) {
     grow();
     STACK.with(|s| {
         let top = s.top.get();
-        if top.is_null() || top == s.end.get() {
-            return; // teardown -- see `grow`
-        }
-        // SAFETY: as in `push_frame`.
+        // SAFETY: as in `push_frame`; `grow` made room.
         unsafe { top.write(fr) };
         s.top.set(unsafe { top.add(1) });
     });

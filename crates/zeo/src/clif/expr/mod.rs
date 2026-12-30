@@ -920,7 +920,9 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                 .hir
                 .has_flag(id, crate::hir::NodeFlag::LITERAL_BOX_EVAL)
             {
-                super::stmt::literal_box_eval(fx, id, &body, dst)
+                super::frames::with_inner_frame(fx, |fx| {
+                    super::stmt::literal_box_eval(fx, id, &body, dst)
+                })
             } else {
                 super::stmt::lower_value_body_into(fx, &body, dst)
             };
