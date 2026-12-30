@@ -42,18 +42,19 @@ ruby_class! {
         mutex_unlock(&m).map_err(thread_error)?;
         Ok(RubyValue::Mutex(m))
     }
-    // `#sleep(timeout = nil)` -- release the lock, sleep, re-acquire. The
-    // answer is the whole-seconds count `Kernel#sleep` gives.
+    // `#sleep(timeout = nil)` -- release the lock, sleep, re-acquire. Answers
+    // the whole seconds slept, or nil when the timeout ran out unsignalled.
     def "sleep" params "timeout = nil" cfunc (recv, timeout?) {
-        let m = recv.as_mutex_unchecked();
-        mutex_unlock(&m).map_err(thread_error)?;
-        let slept = crate::builtins::kernel::sleep_impl(match timeout {
-            Some(v) if !v.is_nil() => std::slice::from_ref(v),
-            _ => &[],
-        });
-        mutex_lock(&m).map_err(WaitFailure::signal)?;
-        // CRuby answers nil, not the elapsed seconds `Kernel#sleep` gives.
-        slept.map(|_| RubyValue::Nil)
+        let deadline = match timeout.filter(|v| !v.is_nil()) {
+            Some(v) => crate::builtins::thread::time_interval(v)?,
+            None => None,
+        };
+        let began = std::time::Instant::now();
+        let woken = crate::thread::mutex_sleep(&recv.as_mutex_unchecked(), deadline, |_| {})?;
+        Ok(match woken {
+            true => RubyValue::Int(began.elapsed().as_secs_f64().round() as i64),
+            false => RubyValue::Nil,
+        })
     }
     // Re-init is a permitted no-op (oracle: nil even on a frozen Mutex).
     private def "initialize"(_recv) {

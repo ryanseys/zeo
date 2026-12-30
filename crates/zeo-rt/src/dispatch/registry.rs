@@ -931,6 +931,25 @@ impl ClassRegistry {
         entry.own_value_names.insert(name);
     }
 
+    /// Files an object-channel row on the VALUE channel too when `id` is a
+    /// subclass of `Proc` or `Thread`.
+    ///
+    /// Their instances are the native `RubyValue::Proc`/`Thread`, which
+    /// dispatch looks up as bare values, so a method on the object channel
+    /// alone would be listed by `instance_methods` and never answer. The row
+    /// is not noted in `own_value_names`: `methods` already says who owns it.
+    pub fn mirror_native_value_row(&mut self, id: ClassId, name: Symbol, f: crate::capi::ValueFn) {
+        if let Some(entry) = self.entries.get_mut(&id.0)
+            && !entry.is_module
+            && entry
+                .ancestors
+                .iter()
+                .any(|a| matches!(*a, zeo_abi::PROC_CLASS | zeo_abi::THREAD_CLASS))
+        {
+            entry.value_methods.insert((0, name), ValueImpl::C(f));
+        }
+    }
+
     /// Replace an ALREADY-REGISTERED class's linearized ancestry -- the
     /// compile-time answer for a BOOTSTRAP class (the built-in exception tree)
     /// whose chain a reachable `C.prepend(M)` / `C.include(M)` changed. Those
@@ -1450,6 +1469,11 @@ impl ClassRegistry {
         // same question `#owner` does, so both read the same mark.
         for (_, name) in e.value_methods.keys() {
             if own_only && e.foreign_value_names.contains(name) {
+                continue;
+            }
+            // A row [`mirror_native_value_row`](Self::mirror_native_value_row)
+            // copied here: `own_methods`, read above, is what owns it.
+            if own_only && !e.own_value_names.contains(name) && e.methods.contains_key(name) {
                 continue;
             }
             consider(*name, &mut seen, &mut out);

@@ -246,15 +246,7 @@ pub use zeo_abi::RegexpEncoding;
 #[inline]
 pub fn check_ints() -> Result<(), Signal> {
     if gvl::interrupts_pending_anywhere() {
-        // Quantum tick first (a yield under an armed GVL, a no-op consume
-        // otherwise), then any queued kill/raise for THIS thread.
-        gvl::service_timer();
-        // Before the thread's own interrupts: a kill delivered here would
-        // unwind past a collector that is waiting for this thread to park.
-        gvl::park_if_asked();
-        // After parking, so a thread the collector asked to stop does not
-        // start a second collection of its own.
-        gc::service_due();
+        service_interrupts();
         thread::emitted_checkpoint()?;
     }
     Ok(())
@@ -270,12 +262,24 @@ pub fn check_ints() -> Result<(), Signal> {
 #[inline]
 pub fn blocking_checkpoint() -> Result<(), Signal> {
     if gvl::interrupts_pending_anywhere() {
-        gvl::service_timer();
-        gvl::park_if_asked();
-        gc::service_due();
+        service_interrupts();
         thread::check_interrupt()?;
     }
     Ok(())
+}
+
+/// What a checkpoint does for the process rather than for its own thread.
+fn service_interrupts() {
+    // Quantum tick first: a yield under an armed GVL, a no-op consume
+    // otherwise.
+    gvl::service_timer();
+    thread::answer_trace_requests();
+    // Before the thread's own interrupts: a kill delivered here would
+    // unwind past a collector that is waiting for this thread to park.
+    gvl::park_if_asked();
+    // After parking, so a thread the collector asked to stop does not
+    // start a second collection of its own.
+    gc::service_due();
 }
 
 // libc's `mode_t`, `dev_t`, `blksize_t` and `suseconds_t` are narrower on

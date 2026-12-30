@@ -118,7 +118,7 @@ join(0.05) on a slow thread	nil
 join(0) on a slow thread	nil
 join(1) on a fast thread	Thread
 join(nil) on a fast thread	Thread
-join(bad)	TypeError: can't convert Symbol into Float
+join(bad)	TypeError: no implicit conversion of Symbol into Float
 current raise	ArgumentError: now
 current raise class only	TypeError: TypeError
 mutex synchronize	42

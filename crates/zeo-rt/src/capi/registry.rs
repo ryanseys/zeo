@@ -189,11 +189,9 @@ pub(crate) unsafe fn register_program(desc: &ProgramDesc) {
         }
     }
     for r in unsafe { rows(desc.obj_rows, desc.n_obj_rows) } {
-        registry.define_method_c(
-            ClassId(r.class),
-            Symbol::intern(text(r.name)),
-            value_fn(r.f),
-        );
+        let (class, name) = (ClassId(r.class), Symbol::intern(text(r.name)));
+        registry.define_method_c(class, name, value_fn(r.f));
+        registry.mirror_native_value_row(class, name, value_fn(r.f));
     }
     for r in unsafe { rows(desc.vm_rows, desc.n_vm_rows) } {
         assert!(

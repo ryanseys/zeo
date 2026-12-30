@@ -81,6 +81,9 @@ ruby_module! {
         if pid < 0 {
             return Err(crate::builtins::system_call_error!("{}", std::io::Error::last_os_error().to_string()));
         }
+        if pid == 0 {
+            crate::thread::after_fork_in_child();
+        }
         Ok(RubyValue::Int(pid as i64))
     }
     // `Process.fork [{ block }]` -- the high-level fork, defined in terms of the
