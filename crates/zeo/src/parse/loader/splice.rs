@@ -168,15 +168,14 @@ impl Loader {
                 feature: feature.to_string(),
             },
         });
-        Ok(Some(self.splice_source(
-            hir,
-            &canonical,
-            source.into(),
-            None,
-            None,
+        let file = LoadedFile {
+            canonical,
+            required_from: None,
+            package: None,
             box_id,
-            None,
-        )?))
+            is_unit: false,
+        };
+        Ok(Some(self.splice_source(hir, file, source.into(), None)?))
     }
 
     /// Compiles in every `.rb` under the demanded load paths as a UNIT (see
@@ -452,13 +451,20 @@ impl Loader {
             ).into());
         }
         let source: std::sync::Arc<str> = read_source(canonical)?.into();
-        self.splice_source(hir, canonical, source, required_from, package, box_id, gate)
+        let file = LoadedFile {
+            canonical: canonical.to_path_buf(),
+            required_from,
+            package,
+            box_id,
+            is_unit: false,
+        };
+        self.splice_source(hir, file, source, gate)
     }
 
     /// The lowering half of [`Self::splice_file`], over already-read `source`.
     /// Split out so a SYNTHESIZED feature (an embedded shim like `rbconfig`,
     /// which has no file on disk) can splice through the same path, under a
-    /// virtual `canonical` name that stands in for `__FILE__`/provenance.
+    /// virtual `file.canonical` name that stands in for `__FILE__`/provenance.
     ///
     /// `source` is shared rather than owned: `ruby_prism` borrows it for as
     /// long as the lowering below reads the parse tree, so handing `add_file`
@@ -467,21 +473,14 @@ impl Loader {
     fn splice_source(
         &mut self,
         hir: &mut Hir,
-        canonical: &Path,
+        file: LoadedFile,
         source: std::sync::Arc<str>,
-        required_from: Option<usize>,
-        package: Option<String>,
-        box_id: u32,
         gate: Option<String>,
     ) -> PResult<Vec<NodeId>> {
+        let canonical = &file.canonical.clone();
+        let box_id = file.box_id;
         let idx = hir.loader.loaded_files.len();
-        hir.loader.loaded_files.push(LoadedFile {
-            canonical: canonical.to_path_buf(),
-            required_from,
-            package,
-            box_id,
-            is_unit: false,
-        });
+        hir.loader.loaded_files.push(file);
         let result = ruby_prism::parse(source.as_bytes());
         if let Some(err) = result.errors().next() {
             return Err(LowerError::syntax(format!(

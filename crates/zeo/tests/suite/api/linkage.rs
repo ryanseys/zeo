@@ -455,6 +455,7 @@ fn a_program_that_never_names_rubyvm_drops_the_parser_tables() {
 /// Compile `source` with `link_args` on the line, link it, run it, and hand
 /// back what it printed. The library-API path: `CompileOptions::link_args`
 /// rides through `ObjectOutput` to the link.
+#[cfg(target_os = "macos")]
 fn link_and_run(source: &str, link_args: &[String]) -> std::process::Output {
     crate::paths::runtime_archive().unwrap_or_else(|e| panic!("{e}"));
     let opts = zeo::CompileOptions {
