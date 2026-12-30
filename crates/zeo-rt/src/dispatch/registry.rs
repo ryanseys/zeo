@@ -115,12 +115,12 @@ pub(super) struct ClassEntry {
     /// (`rb_export_method`). A user method re-scoped in a subclass has a
     /// flattened row, and its mark lives in the two sets above.
     pub(super) inherited_vis: FMap<Symbol, MethodVisibility>,
-    /// The names in `class_methods` this class marks PRIVATE
-    /// (`private_class_method :x`, `private_class_method def self.x`). Ruby
-    /// has no protected class method and no running class-method default, so
-    /// one set is the whole model. Kept apart from `private_methods` because
-    /// `Foo.bar` and `Foo#bar` are different methods that share a name.
-    pub(super) private_class_methods: FSet<Symbol>,
+    /// The class methods this class marks private (`true`) or public again
+    /// (`false`), written here or inherited: `private_class_method :x`,
+    /// `private_class_method def self.x`, `public_class_method :x`. Kept apart
+    /// from `private_methods` because `Foo.bar` and `Foo#bar` are different
+    /// methods that share a name.
+    pub(super) class_method_marks: FMap<Symbol, bool>,
     /// Names this class's body `undef`'d. Mirrors CRuby, where `undef`
     /// inserts an "undefined" method entry that TERMINATES the lookup
     /// rather than deleting anything -- so an inherited name stops
@@ -508,7 +508,7 @@ impl ClassRegistry {
                 private_methods: FSet::default(),
                 inherited_vis: FMap::default(),
                 protected_methods: FSet::default(),
-                private_class_methods: FSet::default(),
+                class_method_marks: FMap::default(),
                 undefined_methods: FSet::default(),
                 aliases: FMap::default(),
                 class_methods: FMap::default(),
@@ -853,17 +853,18 @@ impl ClassRegistry {
     }
 
     /// Records `name` as a PRIVATE class method of `id` -- what
-    /// `private_class_method` marks. See `ClassEntry::private_class_methods`.
+    /// `private_class_method` marks. See `ClassEntry::class_method_marks`.
     pub fn mark_class_method_private(&mut self, id: ClassId, name: Symbol) {
         if let Some(e) = self.entries.get_mut(&id.0) {
-            e.private_class_methods.insert(name);
+            e.class_method_marks.insert(name, true);
         }
     }
 
-    /// `public_class_method`'s half: clears the mark above.
+    /// `public_class_method`'s half, which a subclass writes over the mark it
+    /// inherits.
     pub fn mark_class_method_public(&mut self, id: ClassId, name: Symbol) {
         if let Some(e) = self.entries.get_mut(&id.0) {
-            e.private_class_methods.remove(&name);
+            e.class_method_marks.insert(name, false);
         }
     }
 

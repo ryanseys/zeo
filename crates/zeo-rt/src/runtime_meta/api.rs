@@ -1554,11 +1554,32 @@ pub fn runtime_class_method_visibility(
     args: &[RubyValue],
     private: bool,
 ) -> Result<(), Signal> {
+    // One Array stands for the list of names.
+    let listed = match args {
+        [RubyValue::Array(names)] => names.lock().iter().cloned().collect(),
+        _ => args.to_vec(),
+    };
+    // Every name is read and checked before the lock: a check looks the method
+    // up, and raising formats the class, and both read `classes` again.
+    let mut names = Vec::with_capacity(listed.len());
+    for a in &listed {
+        let name = coerce_method_name(Some(a))?;
+        let class = RubyValue::Class(id);
+        if !crate::dispatch::responds_to_value(&class, name, true)
+            && !crate::dispatch::has_notimplement_row(&class, name)
+        {
+            return Err(crate::dispatch::method_name_error(
+                crate::builtins::method::reported_class(&class),
+                name,
+                crate::dispatch::MethodNameError::Undefined,
+            ));
+        }
+        names.push(name);
+    }
     let mut w = maps().classes.write().unwrap();
     let e = w.entry(id.0).or_insert_with(OverlayEntry::delta);
-    for a in args {
-        e.class_methods_vis
-            .insert(coerce_method_name(Some(a))?, private);
+    for name in names {
+        e.class_methods_vis.insert(name, private);
     }
     drop(w);
     patch_class(id);

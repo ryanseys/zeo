@@ -1344,16 +1344,20 @@ pub fn class_method_is_private(class: ClassId, name: Symbol) -> bool {
         {
             return private;
         }
-        if REGISTRY
+        if let Some(&private) = REGISTRY
             .get()
             .and_then(|r| r.entries.get(&anc.0))
-            .is_some_and(|e| e.private_class_methods.contains(&name))
+            .and_then(|e| e.class_method_marks.get(&name))
         {
-            return true;
+            return private;
         }
         // A definition here with no mark is public, and stops the walk: an
         // ancestor's `private_class_method` must not reach past an override.
-        if class_defines_own_class_method(*anc, name) {
+        // Written here, not copied down: the table of a subclass holds its
+        // ancestors' rows too. An `extend` here counts as well.
+        if class_method_defined_here(*anc, name)
+            || extended_class_method_owner(*anc, name).is_some()
+        {
             return false;
         }
         // A builtin class-method row carries its own `private def self.` mark
