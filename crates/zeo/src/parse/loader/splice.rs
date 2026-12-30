@@ -481,6 +481,7 @@ impl Loader {
         let box_id = file.box_id;
         let idx = hir.loader.loaded_files.len();
         hir.loader.loaded_files.push(file);
+        hir.note_removed_consts(&source);
         let result = ruby_prism::parse(source.as_bytes());
         if let Some(err) = result.errors().next() {
             return Err(LowerError::syntax(format!(

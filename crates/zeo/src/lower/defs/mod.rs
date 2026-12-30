@@ -1653,6 +1653,12 @@ pub(crate) fn try_lower_definition(
                 .map(Some);
         }
         let name = constant_path_name(&class.constant_path())?;
+        if is_removable(hir, &name) {
+            let superclass = class.superclass();
+            let superclass = superclass.as_ref();
+            return lower_removable_definition(result, hir, &name, superclass, false, class.body())
+                .map(Some);
+        }
         // A superclass that isn't a constant path (`class Point <
         // Struct.new(:x, :y)`) names a class that only comes into existence at
         // RUN time, so the subclass can't be one of the statically emitted
@@ -1746,6 +1752,10 @@ pub(crate) fn try_lower_definition(
                 .map(Some);
         }
         let name = constant_path_name(&module.constant_path())?;
+        if is_removable(hir, &name) {
+            return lower_removable_definition(result, hir, &name, None, true, module.body())
+                .map(Some);
+        }
         // The module half of the runtime-scope route above.
         if runtime_scoped_definition(hir, &name)
             && runtime_class_body_keeps_its_scope(module.body())

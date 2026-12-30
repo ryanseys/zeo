@@ -237,6 +237,10 @@ pub struct Hir {
     /// on is a run-time fact (`subclass.const_set(:Node, ...)` in an
     /// `inherited` hook), so a `class X < NAME` asks when it runs.
     pub const_set_names: std::collections::HashSet<String>,
+    /// Every constant a `remove_const` in the sources read so far spells out.
+    /// A class under such a name may be defined again as another class, so
+    /// each definition of it is made when it runs.
+    pub removed_const_names: std::collections::HashSet<String>,
     /// A bare constant read written in the body of a class the run time
     /// builds (`class C < expr`), mapped to the expression that answers that
     /// class. What the read means is decided at codegen: a name nothing
@@ -919,6 +923,30 @@ impl Hir {
     /// and never the enclosing chain: `class Program` inside `module Op`
     /// reopens `Op::Program` when there is one and otherwise mints it, even
     /// with a `Sow::Program` in view.
+    /// Note the constants `source` names in a `remove_const`, before any of it
+    /// is lowered: the class is usually defined above its removal.
+    pub(crate) fn note_removed_consts(&mut self, source: &str) {
+        for (at, verb) in source.match_indices("remove_const") {
+            let name = source[at + verb.len()..]
+                .trim_start_matches(|c: char| matches!(c, ' ' | ',' | '(' | ':' | '"' | '\''));
+            let end = name
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(name.len());
+            if name.starts_with(char::is_uppercase) {
+                self.removed_const_names.insert(name[..end].to_string());
+                // Whether it is defined is the run time's to say as well.
+                let asked = &mut self.loader.unrun_unit_consts;
+                asked.insert(name[..end].to_string());
+            }
+        }
+    }
+
+    /// Whether `name` lands on the top level when written in the cref being
+    /// lowered.
+    pub(crate) fn writes_at_top_level(&self, name: &str) -> bool {
+        self.cref_path(name) == name
+    }
+
     pub(crate) fn class_defined_here(&self, name: &str) -> bool {
         self.class_def_paths.contains(&self.cref_path(name))
     }

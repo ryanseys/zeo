@@ -532,6 +532,82 @@ pub(crate) fn lower_runtime_class(
     }))
 }
 
+/// Whether a definition of `name` is one some `remove_const` may take away.
+pub(super) fn is_removable(hir: &Hir, name: &str) -> bool {
+    let base = crate::constpath::ConstPath::parse(name).base();
+    hir.removed_const_names.contains(base) && !zeo_abi::BUILTINS.iter().any(|b| b.name == name)
+}
+
+/// A class or module some `remove_const` names. Whether the constant holds one
+/// when this definition runs is the run time's to say, and so is which:
+///
+/// `(const_defined?(:C, false) ? C : C = Class.new(Super)).class_eval { body }`
+pub(super) fn lower_removable_definition(
+    result: &ParseResult,
+    hir: &mut Hir,
+    name: &str,
+    superclass: Option<&Node<'_>>,
+    is_module: bool,
+    body: Option<Node<'_>>,
+) -> PResult<NodeId> {
+    let path = crate::constpath::ConstPath::parse(name);
+    let (scope, base) = (path.scope().map(str::to_string), path.base().to_string());
+    let (builder, args) = if is_module {
+        ("Module", Vec::new())
+    } else {
+        let parent = match superclass {
+            Some(superclass) => lower_node(result, hir, superclass)?,
+            None => hir.push(HirNode::ClassRef("Object".to_string())),
+        };
+        ("Class", vec![ArrayElem::Single(parent)])
+    };
+    let builder = hir.push(HirNode::ClassRef(builder.to_string()));
+    let new_class = send(hir, builder, "new", args, None);
+    let owner = match &scope {
+        Some(scope) => HirNode::ClassRef(scope.clone()),
+        None if hir.writes_at_top_level(&base) => HirNode::ClassRef("Object".to_string()),
+        None => HirNode::SelfRef,
+    };
+    let owner = hir.push(owner);
+    let own_only = hir.push(HirNode::BoolLit(false));
+    let args = vec![
+        ArrayElem::Single(sym_lit(hir, base.clone())),
+        ArrayElem::Single(own_only),
+    ];
+    let is_defined = send(hir, owner, "const_defined?", args, None);
+    let write = hir.push(HirNode::ConstWrite {
+        scope,
+        name: base,
+        value: new_class,
+    });
+    let read = hir.push(HirNode::ClassRef(name.to_string()));
+    let class = hir.push(HirNode::If {
+        cond: is_defined,
+        then_body: vec![read],
+        else_body: vec![write],
+    });
+    let block = lower_runtime_class_body(result, hir, name, Some(name), body)?;
+    Ok(send(hir, class, "class_eval", Vec::new(), Some(block)))
+}
+
+fn send(
+    hir: &mut Hir,
+    receiver: NodeId,
+    name: &str,
+    args: Vec<ArrayElem>,
+    block: Option<NodeId>,
+) -> NodeId {
+    hir.push(HirNode::Call {
+        receiver: Some(receiver),
+        name: name.to_string(),
+        args,
+        kwargs: Vec::new(),
+        block,
+        block_arg: None,
+        safe: false,
+    })
+}
+
 /// `module NS::Inner` under a runtime-minted `NS` -- the module twin of
 /// [`lower_runtime_class`], writing `Module.new { body }` instead.
 pub(super) fn lower_runtime_module(

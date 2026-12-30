@@ -565,7 +565,7 @@ pub fn runtime_class_id_by_name(name: &str) -> Option<ClassId> {
     }
     let c = maps().classes.read().unwrap();
     c.iter().find_map(|(&id, entry)| {
-        if entry.ancestors.is_empty() {
+        if entry.ancestors.is_empty() || crate::constants::class_concealed(id) {
             return None;
         }
         (entry.name.read().unwrap().as_deref() == Some(name)).then_some(ClassId(id))

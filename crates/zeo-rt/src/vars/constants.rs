@@ -292,12 +292,11 @@ static CONCEALED_CLASSES: LazyLock<Mutex<std::collections::HashSet<u32>>> =
 /// program, which conceals nothing -- and the common program that DOES
 /// conceal reveals everything early (a require-gated builtin's feature is
 /// required near the top), so it is cleared again the moment the set empties.
-/// Nothing conceals after the registration prologue, so a cleared flag stays
-/// cleared unless a later program run sets it.
+/// Only a `remove_const` conceals after the registration prologue.
 static ANY_CONCEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Registers `id` as concealed. Called from `main`'s registration prologue,
-/// before any Ruby statement runs.
+/// Registers `id` as concealed: from `main`'s registration prologue, before any
+/// Ruby statement runs, and when the constant is removed.
 pub fn conceal_class(id: u32) {
     CONCEALED_CLASSES.lock().insert(id);
     ANY_CONCEALED.store(true, Ordering::Release);
@@ -435,10 +434,16 @@ pub fn const_remove(owner_class_id: u32, name: &str) -> Option<RubyValue> {
     if let Some(m) = LOCATIONS.lock().get_mut(&owner_class_id) {
         m.remove(name);
     }
-    CONSTANTS
+    let bound = CONSTANTS
         .lock()
         .get_mut(&owner_class_id)
-        .and_then(|m| m.remove(name))
+        .and_then(|m| m.remove(name));
+    // A class is found by its name as well, where that is this constant's.
+    let named = nested_class_of(crate::ClassId(owner_class_id), name);
+    if let Some(class) = named {
+        conceal_class(class.0);
+    }
+    bound.or(named.map(RubyValue::Class))
 }
 
 /// Name `cid` after the constant that now holds it. Under a module that has no

@@ -654,6 +654,7 @@ pub(super) fn lower_main_file(
     // store append, the precedence sort and the root promotion have all run,
     // and the main file has not parsed yet.
     loader.seed_load_faithful_packages();
+    hir.note_removed_consts(source);
     let result = ruby_prism::parse(source.as_bytes());
     // What `__FILE__` and every span report. A source with no path on
     // disk can still have a NAME -- a run-time `eval`'s is
