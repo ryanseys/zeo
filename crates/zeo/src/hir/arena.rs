@@ -104,6 +104,50 @@ pub fn is_internal_local(name: &str) -> bool {
         .any(|p| name.starts_with(p))
 }
 
+/// The locals in scope at one place of a file whose own were renamed apart.
+#[derive(Debug, Default, Clone)]
+pub struct LocalView {
+    /// What stands before the name of every local of that file.
+    pub prefix: String,
+    /// The parameters of the blocks around the place, which kept their names.
+    pub params: Vec<String>,
+}
+
+/// Which of the locals `stored` a place with `view` sees, each with the name
+/// the program wrote for it.
+pub fn visible_locals<'a>(
+    view: Option<&LocalView>,
+    stored: impl Iterator<Item = &'a String>,
+) -> Vec<(&'a str, &'a str)> {
+    stored
+        .filter_map(|name| {
+            let written = match view {
+                Some(view) if view.params.contains(name) || is_implicit_param(name) => name,
+                Some(view) => {
+                    let written = name.strip_prefix(&view.prefix)?;
+                    let shadowed = view.params.iter().any(|p| p == written);
+                    if shadowed || is_internal_local(written) {
+                        return None;
+                    }
+                    written
+                }
+                None => name,
+            };
+            (!is_isolated_local(written)).then_some((written, name.as_str()))
+        })
+        .collect()
+}
+
+/// Whether `name` is a local that `rename` set apart: `__f3_x`, `__rc12_x`.
+fn is_isolated_local(name: &str) -> bool {
+    ["__f", "__rc"].iter().any(|scope| {
+        name.strip_prefix(scope).is_some_and(|rest| {
+            let id = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            id.len() < rest.len() && id.starts_with('_')
+        })
+    })
+}
+
 /// Whether `name` is a block's implicit parameter (`it`, `_1` to `_9`), which
 /// belongs to that block alone and is no local variable.
 pub fn is_implicit_param(name: &str) -> bool {
@@ -257,6 +301,10 @@ pub struct Hir {
     /// [`CompileWarning`](crate::diagnostics::CompileWarning). Codegen emits
     /// them into the binary's startup.
     pub warnings: Vec<crate::diagnostics::CompileWarning>,
+    /// The locals each `binding`, `eval` and call with a block sees, in a scope
+    /// whose own were renamed apart (`crate::rename`). A node without a row
+    /// stands in the main file, or in a body whose locals kept their names.
+    pub local_views: crate::compiler::FMap<NodeId, std::sync::Arc<LocalView>>,
     /// The main script's `__END__` DATA section: its absolute path and the
     /// byte offset of the first byte AFTER the marker line. `None` when the
     /// script has no `__END__`, which is what leaves `DATA` undefined.
@@ -927,8 +975,8 @@ impl Hir {
     /// is lowered: the class is usually defined above its removal.
     pub(crate) fn note_removed_consts(&mut self, source: &str) {
         for (at, verb) in source.match_indices("remove_const") {
-            let name = source[at + verb.len()..]
-                .trim_start_matches([' ', ',', '(', ':', '"', '\'']);
+            let name =
+                source[at + verb.len()..].trim_start_matches([' ', ',', '(', ':', '"', '\'']);
             let end = name
                 .find(|c: char| !c.is_alphanumeric() && c != '_')
                 .unwrap_or(name.len());

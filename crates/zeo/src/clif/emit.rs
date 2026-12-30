@@ -1357,7 +1357,7 @@ pub(super) fn main_installs(
     // gets the cheap degraded form -- self = `main`, no locals -- because
     // `binding_names` stayed `None`; naming it anywhere upgrades both.
     {
-        let op = super::expr::binding_value_at(fx, "<main>", 0);
+        let op = super::expr::binding_value_at(fx, None, "<main>", 0);
         let vp = super::ownership::borrow_ptr(fx, &op);
         super::ownership::pool_owned(fx, vp, op.tag());
         let (nptr, nlen) = super::expr::rodata_name(fx, "TOPLEVEL_BINDING");

@@ -44,10 +44,11 @@
 //! otherwise collide in the merged scope.
 
 use crate::hir::{
-    ArrayElem, HashPatternRest, Hir, HirNode, MultiTarget, MultiTargetGroup, NodeId, Params,
-    Pattern,
+    ArrayElem, HashPatternRest, Hir, HirNode, LocalView, MultiTarget, MultiTargetGroup, NodeId,
+    Params, Pattern,
 };
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// Renames `roots`' (one spliced file's own top-level statements --
 /// deliberately NOT including any child file's statements spliced between
@@ -80,6 +81,10 @@ fn isolate_locals(hir: &mut Hir, roots: &[NodeId], prefix: String) {
     let mut w = Walker {
         collecting: true,
         names: HashSet::new(),
+        view: Arc::new(LocalView {
+            prefix: prefix.clone(),
+            params: Vec::new(),
+        }),
         prefix,
     };
     for &r in roots {
@@ -103,6 +108,8 @@ struct Walker {
     names: HashSet<String>,
     /// What every renamed name is prefixed with -- one per isolated scope.
     prefix: String,
+    /// What a `binding` taken where the walk stands sees.
+    view: Arc<LocalView>,
 }
 
 impl Walker {
@@ -126,6 +133,33 @@ impl Walker {
         if !self.collecting && self.names.contains(name.as_str()) {
             *name = self.mangled(name);
         }
+    }
+
+    /// Note what `id` sees of this scope's locals. A scope isolated inside this
+    /// one noted its own already, and this pass renames those once more.
+    fn note_view(&self, hir: &mut Hir, id: NodeId) {
+        if !self.collecting {
+            return;
+        }
+        let view = match hir.local_views.get(&id) {
+            Some(inner) => Arc::new(LocalView {
+                prefix: format!("{}{}", self.prefix, inner.prefix),
+                params: inner.params.clone(),
+            }),
+            None => self.view.clone(),
+        };
+        hir.local_views.insert(id, view);
+    }
+
+    /// The view inside a block with `params`; the caller puts the answer back.
+    fn enter_block(&mut self, params: &Params) -> Arc<LocalView> {
+        let outer = self.view.clone();
+        let own = params.bound_names();
+        if self.collecting && !own.is_empty() {
+            let view = Arc::make_mut(&mut self.view);
+            view.params.extend(own);
+        }
+        outer
     }
 
     /// Suspends the intersection of `params`' bound names with the active
@@ -162,6 +196,9 @@ impl Walker {
         // separate arena slots, so recursion never aliases this node); the
         // placeholder is restored at the end.
         let mut node = std::mem::replace(&mut hir[id], HirNode::NilLit);
+        if matches!(node, HirNode::Lambda { .. }) {
+            self.note_view(hir, id);
+        }
         let mut descend = false;
         match &mut node {
             HirNode::LocalRead(name) => self.read(name),
@@ -218,13 +255,19 @@ impl Walker {
             | HirNode::Yield(_) => descend = true,
             HirNode::Call {
                 receiver,
-                name: _,
+                name,
                 args,
                 kwargs,
                 block,
                 block_arg,
                 safe: _,
             } => {
+                // `Proc#binding` answers for the call a block was written at.
+                if block.is_some()
+                    || matches!(name.as_str(), "binding" | "eval" | "send" | "__send__")
+                {
+                    self.note_view(hir, id);
+                }
                 self.visit_opt(hir, receiver);
                 for a in args.iter() {
                     let (ArrayElem::Single(n) | ArrayElem::Splat(n)) = a;
@@ -242,6 +285,7 @@ impl Walker {
                 body,
                 method_body: _,
             } => {
+                let outer = self.enter_block(params);
                 let suspended = self.suspend_params(params);
                 // The IMPLICIT block-locals are the one own-name list
                 // `bound_names` does not carry, so they are not suspended --
@@ -262,6 +306,7 @@ impl Walker {
                 }
                 self.visit_all(hir, &body.clone());
                 self.names.extend(suspended);
+                self.view = outer;
             }
             // Genuinely fresh Ruby scopes -- can't capture file-level
             // locals, never descended into (see module docs).
@@ -293,9 +338,11 @@ impl Walker {
             } => {
                 let params = params.clone();
                 let body = body.clone();
+                let outer = self.enter_block(&params);
                 let suspended = self.suspend_params(&params);
                 self.visit_all(hir, &body);
                 self.names.extend(suspended);
+                self.view = outer;
             }
             HirNode::For {
                 target,

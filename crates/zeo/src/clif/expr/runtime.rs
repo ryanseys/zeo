@@ -17,16 +17,21 @@ pub(crate) fn binding_value(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand
     let (file, line) = fx
         .location(site)
         .map_or((String::new(), 0), |(f, l)| (f.to_string(), l));
-    Ok(Some(binding_value_at(fx, &file, line)))
+    Ok(Some(binding_value_at(fx, Some(site), &file, line)))
 }
 
 /// [`binding_value`] with the location supplied rather than read from a site
 /// -- `TOPLEVEL_BINDING`, whose location CRuby reports as `["<main>", 0]`.
 /// A scope that reports no names yields the DEGRADED form (self, no locals),
 /// which is what a program that never asks for one gets.
-pub(crate) fn binding_value_at(fx: &mut Fx, file: &str, line: u32) -> Operand {
+pub(crate) fn binding_value_at(
+    fx: &mut Fx,
+    site: Option<NodeId>,
+    file: &str,
+    line: u32,
+) -> Operand {
     let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
-    binding_value_with_self(fx, self_ptr, file, line)
+    binding_value_with_self(fx, site, self_ptr, file, line)
 }
 
 /// [`binding_value_at`] with `self` supplied rather than taken from the
@@ -34,6 +39,7 @@ pub(crate) fn binding_value_at(fx: &mut Fx, file: &str, line: u32) -> Operand {
 /// the caller's frame but binds `self` to the receiver.
 pub(crate) fn binding_value_with_self(
     fx: &mut Fx,
+    site: Option<NodeId>,
     self_ptr: cranelift_codegen::ir::Value,
     file: &str,
     line: u32,
@@ -41,19 +47,21 @@ pub(crate) fn binding_value_with_self(
     let names = fx.binding_names.clone();
     // Only a CELL local can be shared with a binding; a name the scope
     // reports but keeps in a slot cannot be reached from one.
-    let shared: Vec<&str> = names
-        .iter()
-        .flat_map(|n| n.iter())
-        .filter(|n| {
-            matches!(
-                fx.locals.get(*n),
-                Some(crate::clif::ctx::Local::Cell { .. })
-            )
-        })
-        .map(String::as_str)
-        .collect();
-    let (names_ptr, n) = crate::clif::statics::str_array(fx, &shared);
-    let cells_ptr = crate::clif::statics::cell_array(fx, &shared);
+    let shared = names.iter().flat_map(|n| n.iter()).filter(|n| {
+        matches!(
+            fx.locals.get(*n),
+            Some(crate::clif::ctx::Local::Cell { .. })
+        )
+    });
+    // A required file's locals live in the scope it was spliced into, under
+    // names of their own.
+    let view = site.and_then(|id| fx.an.compiler.hir.local_views.get(&id));
+    let (written, stored): (Vec<&str>, Vec<&str>) =
+        crate::hir::visible_locals(view.map(|v| &**v), shared)
+            .into_iter()
+            .unzip();
+    let (names_ptr, n) = crate::clif::statics::str_array(fx, &written);
+    let cells_ptr = crate::clif::statics::cell_array(fx, &stored);
     let (fptr, flen) = rodata_name(fx, file);
     let line_v = fx.b.ins().iconst(types::I32, i64::from(line));
     // The binding carries THIS scope's box: a `box.eval(source)` with a
@@ -416,12 +424,9 @@ pub(super) fn runtime_eval(
             if op.owned() {
                 ownership::pool_owned(fx, p, op.tag());
             }
-            binding_value_with_self(fx, p, "(eval)", 0)
+            binding_value_with_self(fx, Some(id), p, "(eval)", 0)
         }
-        None => {
-            let _ = id;
-            binding_value_at(fx, "(eval)", 0)
-        }
+        None => binding_value_at(fx, Some(id), "(eval)", 0),
     };
     let scope_ptr = ownership::borrow_ptr(fx, &scope);
     ownership::pool_owned(fx, scope_ptr, scope.tag());
