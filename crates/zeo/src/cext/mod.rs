@@ -82,8 +82,29 @@ pub fn header_dirs() -> Result<(PathBuf, PathBuf), String> {
 /// not always the binary -- a test is the harness, and spawning that with an
 /// `extconf.rb` would run the test suite instead.
 pub fn configure(zeo: &Path, dir: &Path, extconf: &Path, args: &[String]) -> Result<(), String> {
+    configure_from_store(zeo, dir, extconf, args, None)
+}
+
+/// [`configure`] for a gem of the store at `gem_home`: its `extconf.rb` may
+/// activate another gem there, as nokogiri's does `mini_portile2`.
+fn configure_from_store(
+    zeo: &Path,
+    dir: &Path,
+    extconf: &Path,
+    args: &[String],
+    gem_home: Option<&Path>,
+) -> Result<(), String> {
     let (include, config) = header_dirs()?;
-    let out = std::process::Command::new(zeo)
+    let mut cmd = std::process::Command::new(zeo);
+    if let Some(home) = gem_home {
+        let inherited = std::env::var_os("GEM_PATH").unwrap_or_default();
+        let paths = std::iter::once(home.to_path_buf())
+            .chain(std::env::split_paths(&inherited).filter(|p| p != home));
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("GEM_PATH", joined);
+        }
+    }
+    let out = cmd
         .arg(extconf)
         .args(args)
         .current_dir(dir)
@@ -300,11 +321,17 @@ pub fn build_out_of_tree(
     let _ = std::fs::remove_dir_all(&scratch);
     stage(gem_dir, &scratch)
         .map_err(|e| format!("staging {gem} into {}: {e}", scratch.display()))?;
+    // `<store>/gems/<name>-<version>`, in a store RubyGems laid out.
+    let gem_home = gem_dir
+        .parent()
+        .filter(|gems| gems.ends_with("gems"))
+        .and_then(Path::parent)
+        .filter(|store| store.join("specifications").is_dir());
     for extconf in extconfs {
         let rel = Path::new(extconf);
         let ext_dir = scratch.join(rel.parent().unwrap_or_else(|| Path::new("")));
         let name = rel.file_name().unwrap_or_default();
-        configure(zeo, &ext_dir, Path::new(name), &[])?;
+        configure_from_store(zeo, &ext_dir, Path::new(name), &[], gem_home)?;
         build_extension(&ext_dir, jobs())?;
     }
     if std::fs::rename(&scratch, &dir).is_err() {

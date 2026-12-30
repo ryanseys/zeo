@@ -218,6 +218,47 @@ fn a_build_directory_without_its_product_is_replaced() {
     assert!(built[0].starts_with(&dir), "built into {}", built[0].display());
 }
 
+/// nokogiri's `extconf.rb` activates `mini_portile2`, a gem of the same store,
+/// so the store has to be on the child's gem path.
+#[test]
+fn an_extconf_finds_the_other_gems_of_its_store() {
+    if !have("cc") {
+        eprintln!("skipping: this machine has no C compiler");
+        return;
+    }
+    let source = format!(
+        "#include <ruby.h>\nvoid Init_needy(void) {{ rb_gv_set(\"$needy\", INT2FIX({})); }}\n",
+        std::process::id()
+    );
+    let made = extension_dir("needy", "needy", &source);
+    let store = made.with_extension("store");
+    let gem = store.join("gems").join("needy-1.0");
+    std::fs::create_dir_all(gem.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(store.join("specifications")).unwrap();
+    std::fs::rename(&made, &gem).unwrap();
+    let extconf = std::fs::read_to_string(gem.join("extconf.rb")).unwrap();
+    std::fs::write(
+        gem.join("extconf.rb"),
+        format!(
+            "first = ENV.fetch(\"GEM_PATH\").split(File::PATH_SEPARATOR).first\n\
+             abort \"looks in #{{first}}\" unless first == {:?}\n{extconf}",
+            store.display().to_string()
+        ),
+    )
+    .unwrap();
+
+    let dir = zeo::cext::build_dir("needy", &zeo::cext::build_key(&gem));
+    let built = zeo::cext::build_out_of_tree(
+        &zeo_bin(),
+        "needy",
+        &gem,
+        &["extconf.rb".to_string()],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&store);
+    built.unwrap_or_else(|e| panic!("{e}"));
+}
+
 /// A COMPUTED `require` reaches a compiled extension on `$LOAD_PATH`.
 ///
 /// The literal spelling is the compile-time loader's: it maps the feature
