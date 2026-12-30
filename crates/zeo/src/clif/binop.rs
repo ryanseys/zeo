@@ -205,7 +205,7 @@ pub(super) fn operator_fast_path(fx: &Fx, name: &str) -> bool {
 
 fn store_int(fx: &mut Fx, v: cranelift_codegen::ir::Value, dst: cranelift_codegen::ir::Value) {
     let fl = MemFlagsData::trusted();
-    let tag = fx.b.ins().iconst(types::I8, i64::from(ValueTag::Int as u8));
+    let tag = fx.b.ins().iconst(types::I64, i64::from(ValueTag::Int as u8));
     fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
     fx.b.ins().store(fl, v, dst, PAYLOAD_OFFSET as i32);
 }
@@ -214,8 +214,9 @@ fn store_bool_tag(fx: &mut Fx, v: cranelift_codegen::ir::Value, dst: cranelift_c
     let fl = MemFlagsData::trusted();
     let tag =
         fx.b.ins()
-            .iconst(types::I8, i64::from(ValueTag::Bool as u8));
+            .iconst(types::I64, i64::from(ValueTag::Bool as u8));
     fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
+    let v = fx.b.ins().uextend(types::I64, v);
     fx.b.ins().store(fl, v, dst, payload_off());
 }
 
@@ -401,7 +402,7 @@ fn float_arm(
             };
             let tag =
                 fx.b.ins()
-                    .iconst(types::I8, i64::from(ValueTag::Float as u8));
+                    .iconst(types::I64, i64::from(ValueTag::Float as u8));
             fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
             fx.b.ins().store(fl, v, dst, payload);
         }

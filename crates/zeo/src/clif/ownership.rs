@@ -11,6 +11,10 @@ use zeo_abi::abi::{FIRST_HEAP_TAG, PAYLOAD_OFFSET, TAG_OFFSET, ValueTag};
 
 /// Write `op`'s tag+payload to memory at `dst` (no ownership transfer --
 /// the raw store both `write_borrow` and `move_into` build on).
+/// Every write of a value is whole WORDS, the tag's included, though a tag is
+/// one byte: a value is copied by the word, and a load that spans a narrower
+/// store still in flight waits for it to reach the cache, some 12 cycles.
+/// [`copy_words`] is the reading half, for a tag the runtime wrote as a byte.
 pub(super) fn store_bits(fx: &mut Fx, op: &Operand, dst: ir::Value) {
     let fl = MemFlagsData::trusted();
     let payload = PAYLOAD_OFFSET as i32;
@@ -24,7 +28,7 @@ pub(super) fn store_bits(fx: &mut Fx, op: &Operand, dst: ir::Value) {
             }
         }
         Operand::Int(v) => {
-            let tag = fx.b.ins().iconst(types::I8, i64::from(ValueTag::Int as u8));
+            let tag = fx.b.ins().iconst(types::I64, i64::from(ValueTag::Int as u8));
             fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
             let v = *v;
             fx.b.ins().store(fl, v, dst, payload);
@@ -32,7 +36,7 @@ pub(super) fn store_bits(fx: &mut Fx, op: &Operand, dst: ir::Value) {
         Operand::Float(v) => {
             let tag =
                 fx.b.ins()
-                    .iconst(types::I8, i64::from(ValueTag::Float as u8));
+                    .iconst(types::I64, i64::from(ValueTag::Float as u8));
             fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
             let v = *v;
             fx.b.ins().store(fl, v, dst, payload);
@@ -40,18 +44,31 @@ pub(super) fn store_bits(fx: &mut Fx, op: &Operand, dst: ir::Value) {
         Operand::Bool(v) => {
             let tag =
                 fx.b.ins()
-                    .iconst(types::I8, i64::from(ValueTag::Bool as u8));
+                    .iconst(types::I64, i64::from(ValueTag::Bool as u8));
             fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
-            let v = *v;
+            let v = fx.b.ins().uextend(types::I64, *v);
             fx.b.ins().store(fl, v, dst, payload);
         }
         Operand::Slot { .. } | Operand::Ptr { .. } => {
             let src = addr_of(fx, op);
-            for off in [0, 8, 16] {
-                let w = fx.b.ins().load(types::I64, fl, src, off);
-                fx.b.ins().store(fl, w, dst, off);
-            }
+            copy_words(&mut fx.b, src, dst);
         }
+    }
+}
+
+/// Copy the value at `src` to `dst`, bits only. The tag is read as the byte
+/// it is and written as a word -- see [`store_bits`].
+pub(super) fn copy_words(
+    b: &mut cranelift_frontend::FunctionBuilder,
+    src: ir::Value,
+    dst: ir::Value,
+) {
+    let fl = MemFlagsData::trusted();
+    let tag = b.ins().uload8(types::I64, fl, src, TAG_OFFSET as i32);
+    b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
+    for off in [8, 16] {
+        let w = b.ins().load(types::I64, fl, src, off);
+        b.ins().store(fl, w, dst, off);
     }
 }
 

@@ -452,9 +452,9 @@ pub(super) fn nil_p_call(fx: &mut Fx, id: NodeId, recv: NodeId) -> CResult<Optio
     fx.b.switch_to_block(fast);
     let btag =
         fx.b.ins()
-            .iconst(types::I8, i64::from(ValueTag::Bool as u8));
+            .iconst(types::I64, i64::from(ValueTag::Bool as u8));
     fx.b.ins().store(fl, btag, dst, TAG_OFFSET as i32);
-    let one = fx.b.ins().iconst(types::I8, 1);
+    let one = fx.b.ins().iconst(types::I64, 1);
     fx.b.ins().store(fl, one, dst, PAYLOAD_OFFSET as i32);
     fx.b.ins().jump(join, &[]);
 

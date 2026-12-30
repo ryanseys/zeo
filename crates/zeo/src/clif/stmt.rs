@@ -2077,7 +2077,7 @@ fn class_body_site_run(
     }
     let tag =
         fx.b.ins()
-            .iconst(types::I8, i64::from(zeo_abi::abi::ValueTag::Class as u8));
+            .iconst(types::I64, i64::from(zeo_abi::abi::ValueTag::Class as u8));
     fx.b.ins()
         .store(fl, tag, self_addr, zeo_abi::abi::TAG_OFFSET as i32);
     let cid = fx.cid_value(call.class);
