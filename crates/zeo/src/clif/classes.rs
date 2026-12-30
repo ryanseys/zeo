@@ -520,6 +520,32 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
         }
     }
 
+    // Code this program compiles while it runs may require any library, and a
+    // class with no entry here has no name and nothing for the library's Ruby
+    // half to reopen: `eval 'require "zlib"; Zlib.name'` was nil. So the rest
+    // of the gated builtins register too, concealed like the ones above. A
+    // name the program defines itself stays the program's.
+    if compiler.compiles_at_runtime() && compiler.hir.pkg_build.is_none() {
+        let own: std::collections::HashSet<String> = (0..compiler.classes.len())
+            .map(|i| crate::compiler::ClassId(i as u32))
+            .filter(|&c| !compiler.class(c).is_builtin)
+            .map(|c| compiler.fq_name(c))
+            .collect();
+        for b in zeo_abi::BUILTINS {
+            let outer = b.name.split_once("::").map_or(b.name, |(outer, _)| outer);
+            let absent = b.feature.is_some_and(|f| {
+                !compiler.feature_active(b.id) && crate::lower::features::zeo_provides(f)
+            });
+            if !absent || own.contains(outer) || compiler.assigns_const_path(outer) {
+                continue;
+            }
+            let ancestors = zeo_abi::declared_ancestors(b.id);
+            let chain = ancestors.iter().map(|a| a.0).collect();
+            register_builtin.push((b.id.0, b.name.to_string(), b.is_module, chain));
+            conceal.push(b.id.0);
+        }
+    }
+
     // REOPENED builtins first: a
     // non-bootstrap builtin's user methods ride the VALUE channel on the
     // builtin's own id (they dispatch FIRST, before the native table); a

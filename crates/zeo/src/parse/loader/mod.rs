@@ -1565,6 +1565,7 @@ impl Loader {
                 // resolves the string the program actually builds
                 // (`zeo_rt::features`).
                 let Ok(feature) = crate::lower::autoload_feature(call) else {
+                    hir.loader.runtime_autoload = true;
                     continue;
                 };
                 // A target that is not on the load path is left ENTIRELY to
@@ -1576,6 +1577,7 @@ impl Loader {
                 // splicing it failed the whole compile of every gem that
                 // reaches action_dispatch without rack-test alongside.
                 if !self.require_resolvable(&feature) {
+                    hir.loader.runtime_autoload = true;
                     continue;
                 }
                 if let Ok(Some((path, package))) = self.resolve_require(&feature) {

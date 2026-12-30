@@ -442,7 +442,9 @@ fn mentioned_classes(hir: &Hir, set: &mut FSet<ClassId>) {
             | HirNode::Extend(n)
             | HirNode::Prepend(n)
             | HirNode::ClassMethodPrepend(n)
-            | HirNode::Using(n) => note(n, &mut names),
+            | HirNode::Using(n)
+            // A reopened `class Time` runs its body with that class as `self`.
+            | HirNode::ClassDef { name: n, .. } => note(n, &mut names),
             HirNode::QualifiedConstRead(scope, n) => {
                 note(scope, &mut names);
                 note(n, &mut names);

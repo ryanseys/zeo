@@ -519,6 +519,9 @@ pub struct LoaderState {
     /// The features those constants' targets name -- how `materialize_units`
     /// tells an autoload unit from any other single-file demand.
     pub autoload_features: std::collections::BTreeSet<String>,
+    /// Whether some `autoload` names a file this compile did not find, which
+    /// the program may still find on its run-time `$LOAD_PATH` and compile.
+    pub runtime_autoload: bool,
     /// Constants an autoload unit's body ASSIGNS. They do not exist until the
     /// unit runs, so `defined?` must ask at run time rather than answer from
     /// the write the compiler can see. A class the unit defines is a
