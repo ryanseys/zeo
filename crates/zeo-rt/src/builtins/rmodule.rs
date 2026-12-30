@@ -704,6 +704,24 @@ fn syms_to_array(names: Vec<crate::Symbol>) -> RubyValue {
     ))
 }
 
+/// The classes a class-variable lookup on `cid` tries, in order: its ancestors,
+/// except that the singleton class of a class or module goes on to the
+/// ancestors of THAT class (CRuby's `cvar_front_klass`), since a `@@x` written
+/// in `class << self` belongs to the class around it.
+fn cvar_chain(cid: crate::ClassId) -> impl Iterator<Item = crate::ClassId> {
+    let attached = crate::runtime_meta::singleton_class_owner(cid);
+    let front = attached.unwrap_or(cid);
+    attached
+        .map(|_| cid)
+        .into_iter()
+        .chain(crate::dispatch::ancestors_of_value(front).iter().copied())
+}
+
+/// Which class of [`cvar_chain`] holds `@@name`.
+fn cvar_owner(cid: crate::ClassId, name: &str) -> Option<crate::ClassId> {
+    cvar_chain(cid).find(|anc| crate::cvar_defined(anc.0, name))
+}
+
 ruby_class! {
     Module = zeo_abi::MODULE_CLASS < zeo_abi::OBJECT_CLASS;
 
@@ -1303,10 +1321,8 @@ ruby_class! {
     def "class_variable_get" (recv, arg) {
         let name = cvar_name_arg(arg)?;
         let cid = recv_cid(recv);
-        for &anc in crate::dispatch::ancestors_of_value(cid) {
-            if crate::cvar_defined(anc.0, &name) {
-                return Ok(crate::cvar_get(anc.0, &name));
-            }
+        if let Some(owner) = cvar_owner(cid, &name) {
+            return Ok(crate::cvar_get(owner.0, &name));
         }
         Err(name_error!("uninitialized class variable @@{name} in {}",
                 crate::dispatch::class_name(cid).unwrap_or_default()))
@@ -1316,20 +1332,13 @@ ruby_class! {
         let cid = recv_cid(recv);
         // Assign on the owning ancestor if one already exists, else on the
         // receiver itself (real Ruby's own rule).
-        let owner = crate::dispatch::ancestors_of_value(cid)
-            .iter()
-            .find(|&&anc| crate::cvar_defined(anc.0, &name))
-            .map_or(cid, |&anc| anc);
+        let owner = cvar_owner(cid, &name).unwrap_or(cid);
         crate::cvar_set(owner.0, &name, (*arg2).clone())?;
         Ok((*arg2).clone())
     }
     def "class_variable_defined?" (recv, arg) {
         let name = cvar_name_arg(arg)?;
-        Ok(RubyValue::Bool(
-            crate::dispatch::ancestors_of_value(recv_cid(recv))
-                .iter()
-                .any(|&anc| crate::cvar_defined(anc.0, &name)),
-        ))
+        Ok(RubyValue::Bool(cvar_owner(recv_cid(recv), &name).is_some()))
     }
     // `Module#class_variables([inherit=true])` -- the `@@name` symbols owned by
     // this class and (unless `inherit` is false) its ancestors, own first.
@@ -1345,16 +1354,15 @@ ruby_class! {
                 }
             }
         };
-        push_owner(cid, &mut out);
-        if inherit_flag(inherit) {
+        if !inherit_flag(inherit) {
+            push_owner(cid, &mut out);
+        } else {
             // No Object/BasicObject exclusion here, unlike `constants` -- a
             // `@@x` can only reach Object through an explicit `class Object`
             // body (a top-level one raises; see `Hir::cvar_is_toplevel`), and
             // CRuby does report that one from every descendant.
-            for anc in crate::dispatch::ancestors_of_value(cid) {
-                if *anc != cid {
-                    push_owner(*anc, &mut out);
-                }
+            for anc in cvar_chain(cid) {
+                push_owner(anc, &mut out);
             }
         }
         Ok(RubyValue::Array(crate::array_new(out)))
@@ -1366,8 +1374,11 @@ ruby_class! {
         let name = cvar_name_arg(arg)?;
         let cid = recv_cid(recv);
         crate::cvar_remove(cid.0, &name)?.ok_or_else(|| {
-            name_error!("class variable @@{name} not defined for {}",
-                crate::dispatch::class_name(cid).unwrap_or_default())
+            let class = crate::dispatch::class_name(cid).unwrap_or_default();
+            match cvar_owner(cid, &name) {
+                Some(_) => name_error!("cannot remove @@{name} for {class}"),
+                None => name_error!("class variable @@{name} not defined for {class}"),
+            }
         })
     }
 
