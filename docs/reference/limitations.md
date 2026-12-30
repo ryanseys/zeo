@@ -140,10 +140,6 @@ Deliberate answers, each with its reasoning recorded where it lives.
   (`test/divergences/json_message_bytes_are_lossy.rb`), and parser
   nesting is bounded by an explicit limit rather than the machine stack
   (`test/divergences/json_nesting_is_bounded_by_the_stack.rb`).
-- **The native StringIO copies its buffer** (a `Vec`, not the caller's
-  String), so mutating the original after `StringIO.new(s)` is invisible
-  to it; the pure-Ruby port (`crates/zeo-rt/gems/stringio/`) shares the
-  real object and is the reference for that behavior.
 - **`MonitorMixin` initializes lazily** on first use instead of imposing
   CRuby's `initialize`-chain contract on every including class; CRuby
   itself uses the lazy shape in `new_cond`.

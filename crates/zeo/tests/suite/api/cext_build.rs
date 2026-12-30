@@ -203,7 +203,7 @@ fn a_build_directory_without_its_product_is_replaced() {
         std::process::id()
     );
     let gem = extension_dir("hollow", "hollow", &source);
-    let dir = zeo::cext::build_dir("hollow", &zeo::cext::content_key(&gem));
+    let dir = zeo::cext::build_dir("hollow", &zeo::cext::build_key(&gem));
     std::fs::create_dir_all(dir.join("ext")).unwrap();
 
     let built = zeo::cext::build_out_of_tree(

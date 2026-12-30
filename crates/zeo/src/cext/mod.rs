@@ -181,7 +181,7 @@ fn stage(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// The cache key for one build: the gem's own bytes, the mkmf that configures
 /// it and the headers it compiles against. A zeo that corrects a probe or
 /// moves to newer headers must not be served the older zeo's shared object.
-fn build_key(gem_dir: &Path) -> String {
+pub fn build_key(gem_dir: &Path) -> String {
     let mut hash = Fnv::new();
     hash.write(content_key(gem_dir).as_bytes());
     hash.write(crate::parse::MKMF_SOURCE.as_bytes());

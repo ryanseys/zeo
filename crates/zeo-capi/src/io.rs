@@ -28,6 +28,7 @@ use super::layout as mri;
 use super::object::{args_of, cstr, send};
 use super::value::Value;
 use std::ffi::{c_char, c_int, c_long};
+use zeo_rt::builtins::io::modeenc::*;
 use zeo_rt::builtins::wrong_arg_type;
 use zeo_rt::{RubyValue, Signal, Symbol};
 
@@ -684,102 +685,6 @@ crate::cext_fn! {
     fn rb_io_check_writable(fptr: *mut mri::rb_io) -> () {
         io_check(fptr, Want::Writable)
     }
-}
-
-/// The `FMODE_*` bits, as `ruby/io.h` spells them. `fmode_bits` on the
-/// builtins side answers the same numbers for an IO's own mode word.
-pub(super) const FMODE_READABLE: c_int = 0x0001;
-const FMODE_WRITABLE: c_int = 0x0002;
-const FMODE_READWRITE: c_int = FMODE_READABLE | FMODE_WRITABLE;
-pub(super) const FMODE_BINMODE: c_int = 0x0004;
-const FMODE_SYNC: c_int = 0x0008;
-const FMODE_APPEND: c_int = 0x0040;
-const FMODE_CREATE: c_int = 0x0080;
-const FMODE_EXCL: c_int = 0x0400;
-const FMODE_TRUNC: c_int = 0x0800;
-pub(super) const FMODE_TEXTMODE: c_int = 0x1000;
-pub(super) const FMODE_SETENC_BY_BOM: c_int = 0x0010_0000;
-
-/// `rb_io_modestr_fmode`'s parse, shared with the oflags spelling.
-pub(super) fn modestr_fmode(text: &str) -> Result<c_int, Signal> {
-    let bad = || zeo_rt::builtins::arg_error!("invalid access mode {text}");
-    let mut chars = text.chars();
-    let mut fmode = match chars.next() {
-        Some('r') => FMODE_READABLE,
-        Some('w') => FMODE_WRITABLE | FMODE_TRUNC | FMODE_CREATE,
-        Some('a') => FMODE_WRITABLE | FMODE_APPEND | FMODE_CREATE,
-        _ => return Err(bad()),
-    };
-    let rest = chars.as_str();
-    for (i, c) in rest.char_indices() {
-        match c {
-            'b' => fmode |= FMODE_BINMODE,
-            't' => fmode |= FMODE_TEXTMODE,
-            '+' => fmode |= FMODE_READWRITE,
-            'x' => {
-                if !text.starts_with('w') {
-                    return Err(bad());
-                }
-                fmode |= FMODE_EXCL;
-            }
-            ':' => {
-                let name = rest[i + 1..].split(':').next().unwrap_or("");
-                if name.len() > 4 && name[..4].eq_ignore_ascii_case("bom|") {
-                    fmode |= FMODE_SETENC_BY_BOM;
-                }
-                break;
-            }
-            _ => return Err(bad()),
-        }
-    }
-    if fmode & FMODE_BINMODE != 0 && fmode & FMODE_TEXTMODE != 0 {
-        return Err(bad());
-    }
-    Ok(fmode)
-}
-
-pub(super) fn fmode_to_oflags(fmode: c_int) -> c_int {
-    let mut o = match fmode & FMODE_READWRITE {
-        FMODE_READABLE => libc::O_RDONLY,
-        FMODE_WRITABLE => libc::O_WRONLY,
-        FMODE_READWRITE => libc::O_RDWR,
-        _ => 0,
-    };
-    if fmode & FMODE_APPEND != 0 {
-        o |= libc::O_APPEND;
-    }
-    if fmode & FMODE_TRUNC != 0 {
-        o |= libc::O_TRUNC;
-    }
-    if fmode & FMODE_CREATE != 0 {
-        o |= libc::O_CREAT;
-    }
-    if fmode & FMODE_EXCL != 0 {
-        o |= libc::O_EXCL;
-    }
-    o
-}
-
-/// `rb_io_oflags_fmode`: the `FMODE_*` bits an `open(2)` flag word means.
-pub(super) fn oflags_fmode(oflags: c_int) -> c_int {
-    let mut fmode = match oflags & libc::O_ACCMODE {
-        libc::O_WRONLY => FMODE_WRITABLE,
-        libc::O_RDWR => FMODE_READWRITE,
-        _ => FMODE_READABLE,
-    };
-    if oflags & libc::O_APPEND != 0 {
-        fmode |= FMODE_APPEND;
-    }
-    if oflags & libc::O_TRUNC != 0 {
-        fmode |= FMODE_TRUNC;
-    }
-    if oflags & libc::O_CREAT != 0 {
-        fmode |= FMODE_CREATE;
-    }
-    if oflags & libc::O_EXCL != 0 {
-        fmode |= FMODE_EXCL;
-    }
-    fmode
 }
 
 /// The mode string `fdopen(3)`/`IO.new` want for a set of `FMODE_*` bits --

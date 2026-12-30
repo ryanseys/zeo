@@ -157,6 +157,12 @@ pub const ZEO_MODULE: ClassId = ClassId(179);
 pub const ZEO_EVAL_MODULE: ClassId = ClassId(180);
 /// `IO::Console` -- io-console's namespace: `VERSION` and `Mode`.
 pub const IO_CONSOLE_MODULE: ClassId = ClassId(181);
+
+/// `IO::generic_readable` and `IO::generic_writable` -- stringio's own two
+/// modules, which hold what it builds out of `read` and `write`. Ruby names
+/// them in lower case, so no constant lookup reaches them.
+pub const IO_GENERIC_READABLE_MODULE: ClassId = ClassId(182);
+pub const IO_GENERIC_WRITABLE_MODULE: ClassId = ClassId(183);
 /// `json`: the `JSON` module (parser/generator). Behind `ext-json`.
 pub const JSON_MODULE: ClassId = ClassId(55);
 /// `date`: `Date`/`DateTime`. Behind `ext-date`.

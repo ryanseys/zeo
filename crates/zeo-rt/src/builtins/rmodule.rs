@@ -855,6 +855,10 @@ ruby_class! {
                 if crate::constants::const_is_private(owner.0, &name) {
                     continue;
                 }
+                // `IO::generic_readable`: a module whose name is no constant.
+                if name.starts_with(|c: char| c.is_ascii_lowercase()) {
+                    continue;
+                }
                 if seen.insert(name.clone()) {
                     out.push(RubyValue::Symbol(crate::Symbol::intern(&name)));
                 }

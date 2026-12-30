@@ -1210,10 +1210,10 @@ block21:
     v90 = stack_addr.i64 ss5
     v91 = iconst.i64 0
     v92 = symbol_value.i64 gv4
-    v93 = iconst.i32 405
+    v93 = iconst.i32 407
     v94 = iconst.i64 1
     v95 = stack_addr.i64 ss6
-    v96 = call fn11(v92, v93, v90, v94, v91, v95)  ; v93 = 405, v94 = 1, v91 = 0
+    v96 = call fn11(v92, v93, v90, v94, v91, v95)  ; v93 = 407, v94 = 1, v91 = 0
     brif v96, block1, block23
 
 block23:
@@ -1304,15 +1304,15 @@ block37 cold:
     jump block38(v138)
 
 block38(v136: i32):
-    v139 = iconst.i32 405
-    v140 = icmp eq v136, v139  ; v139 = 405
+    v139 = iconst.i32 407
+    v140 = icmp eq v136, v139  ; v139 = 407
     brif v140, block39, block32
 
 block39:
     v141 = symbol_value.i64 gv5
     v142 = load.i64 notrap aligned v141+48
-    v143 = iconst.i64 0x0020_0000
-    v144 = band v142, v143  ; v143 = 0x0020_0000
+    v143 = iconst.i64 0x0080_0000
+    v144 = band v142, v143  ; v143 = 0x0080_0000
     brif v144, block32, block35
 
 block35:

@@ -300,6 +300,12 @@ pub fn global_set(box_id: u32, name: &str, value: RubyValue) {
     store(box_id, target, value);
 }
 
+/// `$_`: the line a `gets` just read, or nil at the end. CRuby keeps one for
+/// each method frame; this runtime has the one.
+pub(crate) fn set_last_line(line: &RubyValue) {
+    store(0, Cow::Borrowed("$_"), line.clone());
+}
+
 /// The stdio seeder's non-arming store: the initial `$stdout = <singleton>`
 /// must not flip [`STDIO_REDIRECTED`], or the fast path would never exist.
 pub(crate) fn seed_global(box_id: u32, name: &str, value: RubyValue) {

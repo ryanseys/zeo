@@ -531,7 +531,11 @@ pub const BUILTINS: &[BuiltinClass] = &[
         name: "StringIO",
         is_module: false,
         superclass: Some(OBJECT_CLASS),
-        includes: &[ENUMERABLE_CLASS],
+        includes: &[
+            ENUMERABLE_CLASS,
+            IO_GENERIC_READABLE_MODULE,
+            IO_GENERIC_WRITABLE_MODULE,
+        ],
         feature: Some("stringio"),
     },
     BuiltinClass {
@@ -1661,5 +1665,21 @@ pub const BUILTINS: &[BuiltinClass] = &[
         superclass: None,
         includes: &[],
         feature: Some("io/console"),
+    },
+    BuiltinClass {
+        id: IO_GENERIC_READABLE_MODULE,
+        name: "IO::generic_readable",
+        is_module: true,
+        superclass: None,
+        includes: &[],
+        feature: Some("stringio"),
+    },
+    BuiltinClass {
+        id: IO_GENERIC_WRITABLE_MODULE,
+        name: "IO::generic_writable",
+        is_module: true,
+        superclass: None,
+        includes: &[],
+        feature: Some("stringio"),
     },
 ];
