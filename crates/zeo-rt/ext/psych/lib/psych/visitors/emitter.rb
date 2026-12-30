@@ -208,12 +208,14 @@ module Psych
         if style == Psych::Nodes::Scalar::DOUBLE_QUOTED
           return quote_double(value)
         end
-        # LITERAL/FOLDED blocks and everything the plain form cannot carry
-        # take the double-quoted spelling: always valid, never ambiguous.
-        if node.plain && !node.quoted && plain_safe?(value)
+        # As in libyaml's `yaml_emitter_select_scalar_style`: what the plain
+        # form cannot carry is single-quoted, and what that cannot carry is
+        # double-quoted. LITERAL and FOLDED blocks take the last one here too.
+        block = style == Psych::Nodes::Scalar::LITERAL || style == Psych::Nodes::Scalar::FOLDED
+        if node.plain && !block && plain_safe?(value) && !(value.empty? && node.quoted)
           value
-        elsif value.empty? || node.quoted && style == Psych::Nodes::Scalar::ANY
-          value.include?("\n") ? quote_double(value) : "'#{value.gsub("'", "''")}'"
+        elsif !block && !value.match?(/[^[:print:]]/)
+          "'#{value.gsub("'", "''")}'"
         else
           quote_double(value)
         end
@@ -242,7 +244,7 @@ module Psych
       def plain_safe?(value)
         return true if value.empty?
         return false if value != value.strip
-        return false unless value =~ /\A[A-Za-z0-9_\-\.\/][A-Za-z0-9_\-\.\/ :=(),']*\z/
+        return false unless value =~ /\A:?[A-Za-z0-9_\-\.\/][A-Za-z0-9_\-\.\/ :=(),']*\z/
         return false if value.include?(": ") || value.include?(" #")
         return false if value.end_with?(":")
         true

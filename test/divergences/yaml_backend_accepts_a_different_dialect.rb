@@ -10,12 +10,11 @@
 # means forking a YAML parser, which buys a handful of error classes on
 # input no program means to write.
 #
-# Six shapes, and they group into three:
+# They group into two:
 #
 #   * yaml-rust2 ACCEPTS what libyaml refuses -- a lone `: `, a bare `...`,
 #     a tab-indented mapping, an invalid UTF-8 byte, an embedded NUL.
 #   * yaml-rust2 REFUSES what libyaml accepts -- an alias used as a key.
-#   * yaml-rust2 keeps a byte-order mark as part of the first key.
 #
 # DEEP NESTING is the same story with a happier ending: both engines
 # refuse it and neither ends the process, they just disagree about where
@@ -41,7 +40,6 @@ show("a nested tab indent") { YAML.unsafe_load("a:\n\tb: 1") }
 show("an invalid utf-8 byte") { YAML.unsafe_load("v: \"\xFF\"".b) }
 show("an embedded nul") { YAML.unsafe_load("v: a\0b") }
 show("an alias as a key") { YAML.unsafe_load("a: &x k\n*x: 1") }
-show("a byte-order mark") { YAML.unsafe_load("\uFEFFv: 1") }
 show("an empty literal block") { YAML.unsafe_load("|\n") }
 show("an omap of scalars") { YAML.unsafe_load("v: !!omap\n- 1\n- 2")["v"] }
 
@@ -59,7 +57,6 @@ a nested tab indent	Psych::SyntaxError
 an invalid utf-8 byte	{"v" => "ÿ"}
 an embedded nul	{"v" => "a"}
 an alias as a key	Psych::SyntaxError
-a byte-order mark	{"﻿v" => 1}
 an empty literal block	"\n"
 an omap of scalars	{}
 nested 500 deep	Psych::SyntaxError

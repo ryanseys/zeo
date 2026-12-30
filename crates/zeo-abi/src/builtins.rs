@@ -660,16 +660,13 @@ pub const BUILTINS: &[BuiltinClass] = &[
         includes: &[],
         feature: Some("openssl"),
     },
-    // `YAML` is `Psych` under Ruby's `yaml.rb` (`YAML = Psych`); it shares the
-    // `psych` feature so `require "yaml"` (canonicalized to `psych` by the
-    // loader) makes both constants resolve, and both dispatch to `ext::psych`.
     BuiltinClass {
-        id: YAML_MODULE,
-        name: "YAML",
+        id: IO_GENERIC_WRITABLE_MODULE,
+        name: "IO::generic_writable",
         is_module: true,
         superclass: None,
         includes: &[],
-        feature: Some("psych"),
+        feature: Some("stringio"),
     },
     BuiltinClass {
         id: RANDOM_CLASS,
@@ -1669,14 +1666,6 @@ pub const BUILTINS: &[BuiltinClass] = &[
     BuiltinClass {
         id: IO_GENERIC_READABLE_MODULE,
         name: "IO::generic_readable",
-        is_module: true,
-        superclass: None,
-        includes: &[],
-        feature: Some("stringio"),
-    },
-    BuiltinClass {
-        id: IO_GENERIC_WRITABLE_MODULE,
-        name: "IO::generic_writable",
         is_module: true,
         superclass: None,
         includes: &[],

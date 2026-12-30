@@ -162,7 +162,7 @@ pub const IO_CONSOLE_MODULE: ClassId = ClassId(181);
 /// modules, which hold what it builds out of `read` and `write`. Ruby names
 /// them in lower case, so no constant lookup reaches them.
 pub const IO_GENERIC_READABLE_MODULE: ClassId = ClassId(182);
-pub const IO_GENERIC_WRITABLE_MODULE: ClassId = ClassId(183);
+pub const IO_GENERIC_WRITABLE_MODULE: ClassId = ClassId(62);
 /// `json`: the `JSON` module (parser/generator). Behind `ext-json`.
 pub const JSON_MODULE: ClassId = ClassId(55);
 /// `date`: `Date`/`DateTime`. Behind `ext-date`.
@@ -176,9 +176,6 @@ pub const PSYCH_MODULE: ClassId = ClassId(59);
 pub const SOCKET_CLASS: ClassId = ClassId(60);
 /// `openssl`: the `OpenSSL` module. Behind `ext-openssl`.
 pub const OPENSSL_MODULE: ClassId = ClassId(61);
-/// `yaml`: the `YAML` module -- an alias for `Psych` (Ruby's `yaml.rb` does
-/// `YAML = Psych`), so it shares the `psych` feature and dispatch.
-pub const YAML_MODULE: ClassId = ClassId(62);
 /// `Random` -- a seedable PRNG. An ordinary always-on core class (not an
 /// ext), appended at the end of the builtin id block.
 pub const RANDOM_CLASS: ClassId = ClassId(63);

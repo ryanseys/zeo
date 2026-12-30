@@ -123,4 +123,6 @@ pub fn builtin_feature_names() -> impl Iterator<Item = &'static str> {
         .iter()
         .copied()
         .chain(zeo_abi::ext_feature_names())
+        // An alias spelling with a file of its own, `YAML = Psych`.
+        .chain(["yaml"])
 }
