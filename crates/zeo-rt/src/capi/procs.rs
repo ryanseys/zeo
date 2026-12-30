@@ -608,6 +608,22 @@ pub unsafe extern "C" fn zeo_rt_binding_new(
     unsafe { out.write(v) };
 }
 
+/// Marks the Binding at `binding` as one captured in a method of a
+/// `class << self` body, where a `def` lands on the singleton class.
+///
+/// # Safety
+///
+/// `binding` is a live value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_binding_defines_on_singleton(binding: *const RubyValue) {
+    // SAFETY: `binding` is live, by this function's contract.
+    let binding = unsafe { &*binding };
+    if let Some(b) = crate::builtins::binding::as_binding(binding) {
+        b.defines_on_singleton
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// `blk.call(..)` where `blk` is the scope's own `&block` parameter -- a
 /// value that is a Proc or nil, and nothing else.
 ///

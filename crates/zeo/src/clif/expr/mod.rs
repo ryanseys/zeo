@@ -462,7 +462,7 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                     &params,
                     &body,
                     frame,
-                    super::blocks::MethodBody::Def,
+                    super::blocks::MethodBody::ObjectDef,
                 )?;
                 return Ok(Operand::Slot {
                     ss,
@@ -1144,6 +1144,20 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                 *blk,
             );
             literal_block_call(fx, id, receiver, name, args, blk)
+        }
+        // `def obj.x` and `class << obj`, which ask `obj` for nothing.
+        HirNode::Call {
+            receiver: Some(recv),
+            ..
+        } if fx.an.compiler.hir.singleton_reads.contains(&id) => {
+            runtime::singleton_class_read(fx, *recv)
+        }
+        HirNode::Call {
+            receiver: Some(recv),
+            args,
+            ..
+        } if let Some((name, body)) = runtime::singleton_def(&fx.an.compiler.hir, args) => {
+            runtime::install_singleton_def(fx, *recv, &name, body)
         }
         HirNode::Call {
             receiver,

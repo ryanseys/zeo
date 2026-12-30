@@ -985,6 +985,9 @@ pub fn eval_value_in_scope(
             label: b.label,
             box_id: b.box_id,
             cref: b.cref,
+            defines_on_singleton: std::sync::atomic::AtomicBool::new(
+                b.defines_on_singleton.load(std::sync::atomic::Ordering::Relaxed),
+            ),
             frozen: std::sync::atomic::AtomicBool::new(false),
         };
         &implicit
@@ -1039,7 +1042,11 @@ pub fn eval_with_binding(
         binding: Some(b),
         cref_chain: &[],
     };
-    compiler()?.eval(&req)
+    let run = || compiler()?.eval(&req);
+    if b.defines_on_singleton.load(std::sync::atomic::Ordering::Relaxed) {
+        return crate::runtime_meta::with_singleton_definee(&b.self_val, run);
+    }
+    run()
 }
 
 /// `Zeo::Eval.prepare` -- the async twin of [`eval_with_binding`]: the

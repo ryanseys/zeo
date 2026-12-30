@@ -977,12 +977,9 @@ ruby_class! {
             _ => Ok(RubyValue::Nil),
         }
     }
-    // Named classes/modules are never singleton (metaclass) classes; zeo
-    // doesn't model per-object singleton classes as first-class ids, so this
-    // is `false` for every reachable `RubyValue::Class` receiver.
     def "singleton_class?" (recv) {
-        let _ = recv_cid(recv);
-        Ok(RubyValue::Bool(false))
+        let owner = crate::runtime_meta::singleton_owner_value(recv_cid(recv));
+        Ok(RubyValue::Bool(owner.is_some()))
     }
     // Reflection over a CLASS OBJECT's own ivars -- the `@x` a `def self.x`
     // or a class body writes (see `civars`' docs). Really `Kernel`'s

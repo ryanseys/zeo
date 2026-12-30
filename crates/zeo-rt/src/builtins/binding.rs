@@ -207,6 +207,9 @@ pub struct RBinding {
     /// makes `binding.eval("K")` inside `module M` find `M::K`. `None` at the
     /// top level.
     pub cref: Option<ClassId>,
+    /// Whether a `def` evaluated here lands on the singleton class of
+    /// `self_val`: the scope is a method written under `class << self`.
+    pub(crate) defines_on_singleton: AtomicBool,
     pub(crate) frozen: AtomicBool,
 }
 
@@ -241,6 +244,9 @@ impl RubyObject for RBinding {
             label: self.label,
             box_id: self.box_id,
             cref: self.cref,
+            defines_on_singleton: AtomicBool::new(
+                self.defines_on_singleton.load(Ordering::Relaxed),
+            ),
             frozen: AtomicBool::new(false),
         };
         if copy_frozen {
@@ -298,6 +304,7 @@ pub(crate) fn binding_value(
         label,
         box_id,
         cref,
+        defines_on_singleton: AtomicBool::new(false),
         frozen: AtomicBool::new(false),
     }))
 }

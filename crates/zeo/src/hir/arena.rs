@@ -261,6 +261,13 @@ pub struct Hir {
     /// The bare name, unqualified: that is what ruby prints for a PER-OBJECT
     /// singleton, where `def self.x` in a class body prints `C.x`.
     pub singleton_def_names: crate::compiler::FMap<NodeId, String>,
+    /// The `singleton_class` calls that stand for a `class << obj` the program
+    /// wrote. Ruby opens the singleton class itself there, so neither an
+    /// object without the method nor one that redefines it is asked.
+    pub singleton_reads: crate::compiler::FSet<NodeId>,
+    /// Each nested `def`, `eval` and `binding` written inside a method of a
+    /// `class << self` body, where a `def` lands on the singleton class.
+    pub singleton_homed: crate::compiler::FSet<NodeId>,
     /// Every `DefMethod` the `attr_*` fold generated, mapped to the macro that
     /// wrote it. A class can `extend` a module defining its own
     /// `attr_accessor`, and then the macro is an ordinary method call ruby

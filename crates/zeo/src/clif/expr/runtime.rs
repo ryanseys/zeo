@@ -85,6 +85,9 @@ pub(crate) fn binding_value_with_self(
             self_ptr, names_ptr, cells_ptr, n, fptr, flen, line_v, box_v, cref, out,
         ],
     );
+    if site.is_some_and(|id| fx.an.compiler.hir.singleton_homed.contains(&id)) {
+        fx.call("zeo_rt_binding_defines_on_singleton", &[out]);
+    }
     fx.owned_created += 1;
     Operand::Slot {
         ss,
@@ -183,13 +186,16 @@ pub(super) fn runtime_def(
             tag: TagInfo::Known(ValueTag::Symbol as u8),
         });
     }
-    if is_class_method || !is_def {
-        // Both are ordinary sends to `self`; the proc MOVES into the args.
-        let verb = if is_class_method {
-            "define_singleton_method"
-        } else {
-            "define_method"
+    if is_class_method {
+        let moved = Operand::Slot {
+            ss: proc_ss,
+            owned: true,
+            tag: TagInfo::Known(ValueTag::Proc as u8),
         };
+        return define_singleton(fx, self_ptr, name, moved);
+    }
+    if !is_def {
+        // An ordinary send to `self`; the proc MOVES into the args.
         let argv =
             fx.b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
                 cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
@@ -215,7 +221,7 @@ pub(super) fn runtime_def(
             owned: false,
             tag: TagInfo::Unknown,
         };
-        return crate::clif::call::dynamic_send_ptr(fx, recv, verb, a0, 2);
+        return crate::clif::call::dynamic_send_ptr(fx, recv, "define_method", a0, 2);
     }
 
     // The cref's definee -- where the `def` was WRITTEN, a compile-time
@@ -225,26 +231,21 @@ pub(super) fn runtime_def(
         .defining_class
         .or(fx.method_class)
         .unwrap_or(crate::compiler::OBJECT_CLASS);
-    let cref_ss = fx.temp_slot();
-    let cref = fx.slot_addr(cref_ss, 0);
+    if let Some(owner) = fx.method_class
+        && fx.an.compiler.hir.singleton_homed.contains(&id)
     {
-        use cranelift_codegen::ir::{InstBuilder, MemFlagsData};
-        let fl = MemFlagsData::trusted();
-        let z = fx.b.ins().iconst(types::I64, 0);
-        for off in [0, 8, 16] {
-            fx.b.ins().store(fl, z, cref, off);
-        }
-        let tag =
-            fx.b.ins()
-                .iconst(types::I64, i64::from(ValueTag::Class as u8));
-        fx.b.ins().store(fl, tag, cref, TAG_OFFSET as i32);
-        let cid = fx.cid_value(cref_cid.0);
-        fx.b.ins()
-            .store(fl, cid, cref, zeo_abi::abi::PAYLOAD_OFFSET as i32);
+        let owner = class_value(fx, owner);
+        let body = Operand::Slot {
+            ss: proc_ss,
+            owned: true,
+            tag: TagInfo::Known(ValueTag::Proc as u8),
+        };
+        return define_singleton(fx, owner, name, body);
     }
+    let cref = class_value(fx, cref_cid);
     // Written at the TOP LEVEL a `def` is a PRIVATE instance method of
     // Object, exactly as a bare top-level `def` is.
-    let top_level = fx.method_class.is_none();
+    let top_level = fx.method_class.is_none() && !fx.in_object_def;
     // One written in a method the run time installed goes, public, on the class
     // that method was installed on.
     let place = match (fx.in_runtime_def, top_level) {
@@ -277,6 +278,99 @@ pub(super) fn runtime_def(
         owned: true,
         tag: TagInfo::Known(ValueTag::Symbol as u8),
     })
+}
+
+/// The method name and body of a `def obj.x`, from the arguments of the call
+/// it was lowered to. `None` for a `define_singleton_method` the program wrote.
+pub(super) fn singleton_def(hir: &crate::hir::Hir, args: &[ArrayElem]) -> Option<(String, NodeId)> {
+    let [ArrayElem::Single(_), ArrayElem::Single(body)] = args else {
+        return None;
+    };
+    let name = hir.singleton_def_names.get(body)?;
+    Some((name.clone(), *body))
+}
+
+/// `def recv.name`, installed without a send: `recv` may have no
+/// `define_singleton_method`, or one of its own.
+pub(super) fn install_singleton_def(
+    fx: &mut Fx,
+    recv: NodeId,
+    name: &str,
+    body: NodeId,
+) -> CResult<Operand> {
+    let recv = pooled_ptr(fx, recv)?;
+    let body = super::lower_expr(fx, body)?;
+    define_singleton(fx, recv, name, body)
+}
+
+/// The address of a value that is class `cid`.
+fn class_value(fx: &mut Fx, cid: crate::compiler::ClassId) -> cranelift_codegen::ir::Value {
+    use cranelift_codegen::ir::{InstBuilder, MemFlagsData, types};
+    let ss = fx.temp_slot();
+    let at = fx.slot_addr(ss, 0);
+    let fl = MemFlagsData::trusted();
+    let z = fx.b.ins().iconst(types::I64, 0);
+    for off in [0, 8, 16] {
+        fx.b.ins().store(fl, z, at, off);
+    }
+    let tag =
+        fx.b.ins()
+            .iconst(types::I64, i64::from(ValueTag::Class as u8));
+    fx.b.ins().store(fl, tag, at, TAG_OFFSET as i32);
+    let cid = fx.cid_value(cid.0);
+    fx.b.ins()
+        .store(fl, cid, at, zeo_abi::abi::PAYLOAD_OFFSET as i32);
+    at
+}
+
+fn define_singleton(
+    fx: &mut Fx,
+    recv: cranelift_codegen::ir::Value,
+    name: &str,
+    body: Operand,
+) -> CResult<Operand> {
+    let sym = fx.sym_id(name);
+    let tag = body.tag();
+    let body_ptr = ownership::borrow_ptr(fx, &body);
+    if body.owned() {
+        ownership::pool_owned(fx, body_ptr, tag);
+    }
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let status = fx.call_status("zeo_rt_define_singleton", &[recv, sym, body_ptr, out]);
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Known(ValueTag::Symbol as u8),
+    })
+}
+
+/// The singleton class a `class << recv` opens.
+pub(super) fn singleton_class_read(fx: &mut Fx, recv: NodeId) -> CResult<Operand> {
+    let recv = pooled_ptr(fx, recv)?;
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let status = fx.call_status("zeo_rt_singleton_class", &[recv, out]);
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Known(ValueTag::Class as u8),
+    })
+}
+
+/// The value of `id`, which the frame's pool keeps while it is borrowed.
+fn pooled_ptr(fx: &mut Fx, id: NodeId) -> CResult<cranelift_codegen::ir::Value> {
+    let op = super::lower_expr(fx, id)?;
+    let tag = op.tag();
+    let ptr = ownership::borrow_ptr(fx, &op);
+    if op.owned() {
+        ownership::pool_owned(fx, ptr, tag);
+    }
+    Ok(ptr)
 }
 
 /// `Ractor.new(*args, name: ...) { |*p| }` / `Ractor.new(&proc)`. The

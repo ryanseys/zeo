@@ -295,6 +295,15 @@ pub(crate) fn method_frame_class() -> Option<ClassId> {
         .filter(|&class| class != SINGLETON_DEFINING)
 }
 
+/// Whether the running run-time `def` was installed on one object.
+pub(crate) fn method_frame_is_singleton() -> bool {
+    METHOD_FRAMES.with(|f| {
+        f.borrow()
+            .last()
+            .is_some_and(|&(class, _)| class == SINGLETON_DEFINING)
+    })
+}
+
 pub(super) fn pop_method_frame() {
     METHOD_FRAMES.with(|f| {
         f.borrow_mut().pop();

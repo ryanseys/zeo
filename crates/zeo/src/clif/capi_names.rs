@@ -118,6 +118,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: Some(I32),
     },
     CapiSig {
+        name: "zeo_rt_binding_defines_on_singleton",
+        params: &[Ptr],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_binding_new",
         params: &[Ptr, Ptr, Ptr, Usize, Ptr, Usize, U32, U32, U32, Ptr],
         ret: None,
@@ -335,6 +340,11 @@ pub const CAPI: &[CapiSig] = &[
     CapiSig {
         name: "zeo_rt_define_in_default_definee",
         params: &[Ptr, Ptr, U32, Ptr, U8, U8, Ptr],
+        ret: Some(I32),
+    },
+    CapiSig {
+        name: "zeo_rt_define_singleton",
+        params: &[Ptr, U32, Ptr, Ptr],
         ret: Some(I32),
     },
     CapiSig {
@@ -1228,6 +1238,11 @@ pub const CAPI: &[CapiSig] = &[
         name: "zeo_rt_signal_take",
         params: &[Ptr],
         ret: Some(U8),
+    },
+    CapiSig {
+        name: "zeo_rt_singleton_class",
+        params: &[Ptr, Ptr],
+        ret: Some(I32),
     },
     CapiSig {
         name: "zeo_rt_splat_any_truthy",

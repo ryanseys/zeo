@@ -185,6 +185,9 @@ pub(crate) struct Fx<'e, 'f> {
     /// This body belongs to a `def` the run time installed, itself or through
     /// blocks: a further `def` here goes on that method's class.
     pub in_runtime_def: bool,
+    /// This body is inside a `def obj.x`, so a `def` here is not a top-level
+    /// one, which would be private.
+    pub in_object_def: bool,
     /// ...and it came from a literal `define_method`, where ruby refuses
     /// a BARE `super` at dispatch: a block-shaped body has no parameter
     /// list to forward from, so ruby raises rather than guessing.
@@ -337,6 +340,7 @@ impl<'e, 'f> Fx<'e, 'f> {
             method_params: None,
             runtime_method_body: false,
             in_runtime_def: false,
+            in_object_def: false,
             define_method_body: false,
             entered_call: false,
             self_is_dynamic: false,

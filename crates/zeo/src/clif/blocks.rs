@@ -329,6 +329,8 @@ fn block_label(base: &str, depth: usize) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MethodBody {
     Def,
+    /// A `def obj.x`. A `def` inside it lands where one beside it would.
+    ObjectDef,
     DefineMethod,
 }
 
@@ -655,6 +657,7 @@ fn define_block_fn(
     bfx.method_class = method_class;
     bfx.dyn_ivars = dyn_ivars;
     bfx.in_runtime_def = method_body.map_or(fx.in_runtime_def, |kind| kind == MethodBody::Def);
+    bfx.in_object_def = fx.in_object_def || method_body == Some(MethodBody::ObjectDef);
     match method_body {
         // A RUNTIME-installed method is a scope of its own: its defining
         // class is minted at run time, so a `super` inside it reads the

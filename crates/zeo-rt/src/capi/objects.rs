@@ -1286,6 +1286,47 @@ pub unsafe extern "C" fn zeo_rt_eval_class_open(
     )
 }
 
+/// `def recv.name`: install `body` on `recv`'s singleton class. No send, so a
+/// `BasicObject` takes it, and a `define_singleton_method` of the program's
+/// own is not called.
+///
+/// # Safety
+///
+/// `recv` and `body` are live values the caller keeps, and `out` is a free
+/// value slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_define_singleton(
+    recv: *const RubyValue,
+    name: u32,
+    body: *const RubyValue,
+    out: *mut RubyValue,
+) -> i32 {
+    // SAFETY: both are live, by this function's contract.
+    let (recv, body) = unsafe { (&*recv, &*body) };
+    super::dispatch::status_out(
+        || {
+            let body = crate::runtime_meta::coerce_method_body(Some(body), &None)?;
+            crate::runtime_define_singleton_method(recv, crate::Symbol::from_u32(name), body)
+        },
+        out,
+    )
+}
+
+/// The singleton class a `class << recv` opens, with no send.
+///
+/// # Safety
+///
+/// `recv` is a live value, and `out` is a free value slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_singleton_class(
+    recv: *const RubyValue,
+    out: *mut RubyValue,
+) -> i32 {
+    // SAFETY: `recv` is live, by this function's contract.
+    let recv = unsafe { &*recv };
+    super::dispatch::status_out(|| crate::runtime_meta::runtime_singleton_class(recv), out)
+}
+
 /// Run a `class`/`module` BODY written inside a run-time `eval` -- one more
 /// `class_eval`, which is what a class body IS (see `eval::class_body`).
 #[unsafe(no_mangle)]

@@ -132,13 +132,14 @@ pub fn define_in_default_definee_vis(
 ) -> Result<RubyValue, Signal> {
     // `(definee, installer, the cref's own -- the only one the caller's
     // top-level verdict is about)`.
-    let (definee, installer, from_cref) = if crate::runtime_meta::singleton_definee(slf) {
+    let in_runtime_def = place == zeo_abi::abi::DEF_IN_RUNTIME_DEF;
+    let (definee, installer, from_cref) = if crate::runtime_meta::singleton_definee(slf)
+        || in_runtime_def && crate::runtime_meta::method_frame_is_singleton()
+    {
         (slf.clone(), "define_singleton_method", false)
     } else if let Some(cid) = crate::runtime_meta::module_definee(slf) {
         (RubyValue::Class(cid), "define_method", false)
-    } else if place == zeo_abi::abi::DEF_IN_RUNTIME_DEF
-        && let Some(cid) = crate::runtime_meta::method_frame_class()
-    {
+    } else if in_runtime_def && let Some(cid) = crate::runtime_meta::method_frame_class() {
         (RubyValue::Class(cid), "define_method", false)
     } else {
         (cref.clone(), "define_method", true)
