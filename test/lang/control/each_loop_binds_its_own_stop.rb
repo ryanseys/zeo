@@ -38,5 +38,3 @@ __END__
 2
 [1, 2]
 0
-#@ stderr
-lang/control/each_loop_binds_its_own_stop.rb:13: warning: Ractor API is experimental and may change in future versions of Ruby.

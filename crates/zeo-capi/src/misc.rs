@@ -14,7 +14,7 @@
 //! is the loud direction.
 
 use super::convert::{to_value, value_of};
-use super::data::{CData, DataFunc, DataType};
+use super::data::{CData, DataType};
 use super::value::Value;
 use std::ffi::{c_char, c_int, c_long, c_void};
 use zeo_rt::encoding::EncodingId;
@@ -69,36 +69,18 @@ crate::cext_fn! {
         to_value(&RubyValue::Object(CData::typed(cid, data, dtype)))
     }
 
-    fn rb_data_object_wrap(
-        klass: Value,
-        data: *mut c_void,
-        mark: DataFunc,
-        free: DataFunc,
-    ) -> Value {
-        let cid = unsafe { as_class(klass)? };
-        to_value(&RubyValue::Object(CData::untyped(cid, data, mark, free)))
-    }
-
-    fn rb_data_object_zalloc(
-        klass: Value,
-        size: usize,
-        mark: DataFunc,
-        free: DataFunc,
-    ) -> Value {
-        let cid = unsafe { as_class(klass)? };
-        let data = unsafe { super::alloc::xcalloc(1, size) };
-        to_value(&RubyValue::Object(CData::untyped(cid, data, mark, free)))
-    }
-
     /// `rb_check_typeddata`. The type check walks the `parent` chain, which
     /// is how a subclass's descriptor passes its parent's check.
     fn rb_check_typeddata(obj: Value, expected: *const DataType) -> *mut c_void {
         let v = unsafe { value_of(obj) };
-        let RubyValue::Object(o) = &v else {
-            return Err(zeo_rt::builtins::wrong_arg_type(&v, "TypedData"));
+        let data = match &v {
+            RubyValue::Object(o) => o.as_any().downcast_ref::<CData>(),
+            _ => None,
         };
-        let Some(d) = o.as_any().downcast_ref::<CData>() else {
-            return Err(zeo_rt::builtins::wrong_arg_type(&v, "TypedData"));
+        let Some(d) = data.filter(|d| !d.data_type().is_null()) else {
+            // SAFETY: a descriptor is a static that names itself.
+            let want = unsafe { super::object::cstr((*expected).wrap_struct_name) };
+            return Err(zeo_rt::builtins::wrong_arg_type(&v, &want));
         };
         let mut actual = d.data_type();
         while !actual.is_null() {
@@ -109,7 +91,37 @@ crate::cext_fn! {
             // SAFETY: a descriptor is a static in the extension's image.
             actual = unsafe { (*actual).parent };
         }
-        Err(zeo_rt::builtins::wrong_arg_type(&v, "the expected TypedData"))
+        // SAFETY: as above; both descriptors name themselves.
+        let (have, want) = unsafe {
+            (
+                super::object::cstr((*d.data_type()).wrap_struct_name),
+                super::object::cstr((*expected).wrap_struct_name),
+            )
+        };
+        Err(zeo_rt::builtins::type_error!(
+            "wrong argument type {have} (expected {want})"
+        ))
+    }
+
+    fn rb_unexpected_object_type(obj: Value, expected: *const std::ffi::c_char) -> () {
+        let v = unsafe { value_of(obj) };
+        let expected = unsafe { super::object::cstr(expected) };
+        Err(zeo_rt::builtins::wrong_arg_type(&v, &expected))
+    }
+
+    /// Both descriptors carry a name, and MRI's message is made of the two.
+    fn rb_unexpected_typeddata(actual: *const DataType, expected: *const DataType) -> () {
+        // SAFETY: a descriptor is a static in the extension's image, or the
+        // stand-in `rb_zeo_rtypeddata` minted, and both name themselves.
+        let (actual, expected) = unsafe {
+            (
+                super::object::cstr((*actual).wrap_struct_name),
+                super::object::cstr((*expected).wrap_struct_name),
+            )
+        };
+        Err(zeo_rt::builtins::type_error!(
+            "wrong argument type {actual} (expected {expected})"
+        ))
     }
 
     fn rb_utf8_encoding() -> Encoding {

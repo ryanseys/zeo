@@ -1,10 +1,10 @@
-//! `RubyVM`, `RubyVM::YJIT`, and `RubyVM::InstructionSequence` -- CRuby's VM
+//! `RubyVM`, `RubyVM::YJIT`, `RubyVM::ZJIT`, and `RubyVM::InstructionSequence` -- CRuby's VM
 //! introspection namespace mapped onto zeo's own machinery.
 //!
 //! `RubyVM.stat` answers zeo's REAL counters where a truthful equivalent
 //! exists (the constant epoch, constant-cache misses, the cvar write
 //! counter) and the truthful cardinality 0 where the concept has no zeo
-//! analog (shapes). `YJIT` is present and permanently disabled -- zeo is an
+//! analog (shapes). `YJIT` and `ZJIT` are present and permanently disabled -- zeo is an
 //! AOT compiler, so `enable` truthfully answers false (CRuby answers true;
 //! the one documented divergence in this family). `InstructionSequence`
 //! really compiles (a prism parse check) and really evaluates;
@@ -167,6 +167,41 @@ mod yjit {
         }
         def self."disasm" params "iseq"(_recv, _what) {
             Ok(RubyValue::Nil)
+        }
+    }
+}
+
+mod zjit {
+    use super::*;
+
+    static MAX_COMPILE_TIME_NS: std::sync::atomic::AtomicI64 =
+        std::sync::atomic::AtomicI64::new(0);
+
+    ruby_module! {
+        ZJIT = zeo_abi::RUBYVM_ZJIT_MODULE;
+
+        // What ruby answers in a process started without `--zjit`, except that
+        // `enable` cannot turn anything on.
+        def self."enabled?" | "enable" | "stats_enabled?" | "trace_exit_locations_enabled?" (_recv) {
+            Ok(RubyValue::Bool(false))
+        }
+        def self."stats" params "target_key = nil"(_recv, *_args) {
+            Ok(RubyValue::Nil)
+        }
+        def self."stats_string" | "reset_stats!" | "assert_compiles" | "induce_compile_failure!"
+            | "induce_side_exit!" | "induce_breakpoint!" (_recv) {
+            Ok(RubyValue::Nil)
+        }
+        def self."total_compile_time_ns"(_recv) {
+            Ok(RubyValue::Int(0))
+        }
+        def self."max_compile_time_ns"(_recv) {
+            Ok(RubyValue::Int(MAX_COMPILE_TIME_NS.load(Ordering::Relaxed)))
+        }
+        def self."max_compile_time_ns=" params "max_compile_time_ns"(_recv, value) {
+            let ns = crate::builtins::convert::to_index(value)?;
+            MAX_COMPILE_TIME_NS.store(ns, Ordering::Relaxed);
+            Ok(value.clone())
         }
     }
 }

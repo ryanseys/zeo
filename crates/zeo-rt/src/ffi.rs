@@ -74,8 +74,8 @@ fn float_range(f: f64, of: &str) -> Signal {
     )
 }
 
-/// `rb_num2long`: a Float truncates when it fits `[-2**63, 2**63)`, `nil`
-/// has its own wording, a Bignum never fits, anything else goes through
+/// `rb_num2long`: a Float truncates when it fits `[-2**63, 2**63)`, a
+/// Bignum never fits, anything else goes through
 /// `to_int` first.
 #[cfg(feature = "ext-ffi")]
 fn num2long(v: &RubyValue) -> Result<i64, Signal> {
@@ -85,7 +85,6 @@ fn num2long(v: &RubyValue) -> Result<i64, Signal> {
         RubyValue::Float(f) if f.is_finite() && (-TWO_63..TWO_63).contains(f) => Ok(*f as i64),
         RubyValue::Float(f) => Err(float_range(*f, "integer")),
         RubyValue::BigInt(_) => Err(bignum_too_big("long")),
-        RubyValue::Nil => Err(type_error!("no implicit conversion from nil to integer")),
         other => num2long(&crate::builtins::convert::to_int(other)?),
     }
 }
@@ -161,19 +160,15 @@ fn num2uint(v: &RubyValue) -> Result<u64, Signal> {
     Ok(bits)
 }
 
-/// `rb_num2ll`: as `rb_num2long`, with `long long` in every message and the
-/// terse type errors of its own it raises before `to_int`.
+/// `rb_num2ll`: as `rb_num2long`, with `long long` in every message.
 #[cfg(feature = "ext-ffi")]
 fn num2ll(v: &RubyValue) -> Result<i64, Signal> {
     const TWO_63: f64 = 9_223_372_036_854_775_808.0;
     match v {
-        RubyValue::Nil => Err(type_error!("no implicit conversion from nil")),
         RubyValue::Int(i) => Ok(*i),
         RubyValue::Float(f) if f.is_finite() && (-TWO_63..TWO_63).contains(f) => Ok(*f as i64),
         RubyValue::Float(f) => Err(float_range(*f, "long long")),
         RubyValue::BigInt(_) => Err(bignum_too_big("long long")),
-        RubyValue::Str(_) => Err(type_error!("no implicit conversion from string")),
-        RubyValue::Bool(_) => Err(type_error!("no implicit conversion from boolean")),
         other => num2ll(&crate::builtins::convert::to_int(other)?),
     }
 }

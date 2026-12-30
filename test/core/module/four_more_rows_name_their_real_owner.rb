@@ -11,8 +11,8 @@ p Dir.new(".").entries.include?(".")
 __END__
 false
 "Enumerable"
-[]
-["Enumerable", "Enumerable", "Enumerator"]
+[:each_with_index]
+["Enumerable", "Enumerable", "Enumerator::Lazy"]
 [[1, 2], [3, 4]]
 [[1, 2], [2, 3]]
 [[1, 0], [2, 1], [3, 2], [4, 3]]

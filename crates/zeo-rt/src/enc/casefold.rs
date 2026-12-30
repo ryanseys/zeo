@@ -1,4 +1,4 @@
-//! Full case folding, derived from the ruby 4.0.6 oracle. Do not edit by
+//! Full case folding, derived from the ruby 4.1.0 oracle. Do not edit by
 //! hand -- RE-DERIVE it: for every codepoint, keep `s.downcase(:fold)`
 //! wherever it differs from `s.downcase`.
 //!
@@ -306,4 +306,5 @@ pub(crate) const FOLD_EXCEPTIONS: &[(char, &str)] = &[
     ('\u{fb15}', "\u{574}\u{56b}"),
     ('\u{fb16}', "\u{57e}\u{576}"),
     ('\u{fb17}', "\u{574}\u{56d}"),
+    ('\u{1df95}', "\u{73}\u{73}"),
 ];

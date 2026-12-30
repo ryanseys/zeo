@@ -1634,21 +1634,14 @@ ruby_module! {
         if uniform != 0 {
             crate::builtins::sort::uniform_intro_sort(&mut decorated)?;
         } else {
-            // The OPERANDS are load-bearing: CRuby's `sort_by_cmp` names the
-            // pair it was handed, and reaching it through the same
-            // `ruby_qsort` call order is what makes `comparison of Float with
-            // NaN failed` name the same two values ruby does.
-            let mut failed: Option<(RubyValue, RubyValue)> = None;
-            crate::builtins::sort::ruby_qsort(&mut decorated, |a, b| match a.0.rb_cmp(&b.0) {
-                Some(c) => c.cmp(&0),
-                None => {
-                    failed.get_or_insert_with(|| (a.0.clone(), b.0.clone()));
-                    std::cmp::Ordering::Equal
+            // CRuby's `sort_by_cmp` names the pair it was handed, so the
+            // operands of a failure are the comparison it happened in.
+            crate::builtins::sort::merge_sort(&mut decorated, |a, b| {
+                match a.0.rb_cmp(&b.0) {
+                    Some(c) => Ok(c.cmp(&0)),
+                    None => Err(crate::value::cmp_error(&a.0, &b.0)),
                 }
-            });
-            if let Some((x, y)) = failed {
-                return Err(crate::value::cmp_error(&x, &y));
-            }
+            })?;
         }
         Ok(RubyValue::Array(array_new(
             decorated.into_iter().map(|(_, e)| e).collect(),

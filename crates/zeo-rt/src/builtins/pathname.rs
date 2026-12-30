@@ -630,17 +630,6 @@ fn yield_or_return(all: RubyValue, block: Option<RubyValue>) -> Result<RubyValue
     Ok(RubyValue::Nil)
 }
 
-/// `Pathname::SEPARATOR_PAT` -- ruby's own `/#{Regexp.quote(File::SEPARATOR)}/`.
-///
-/// A `const` row rather than a bootstrap seeder because a seeder runs in
-/// EVERY program: this compiled a regex before line 1 of `puts 1`, which put
-/// the whole regex engine in every binary.
-fn separator_pat() -> RubyValue {
-    let pat =
-        crate::regexp::regexp_new("/", false, false, false).expect("`/` is a valid regexp source");
-    RubyValue::Regexp(pat)
-}
-
 /// `Kernel#Pathname(str)` -- the private conversion function, present with no
 /// require for the same reason the class is.
 pub fn kernel_pathname(arg: &RubyValue) -> Result<RubyValue, Signal> {
@@ -703,7 +692,6 @@ ruby_class! {
     allocate pathname_allocate;
 
     const VERSION = str_val("0.4.0".to_string());
-    const SEPARATOR_PAT = separator_pat();
 
     def self."getwd" | "pwd"(_recv) {
         Ok(wrap(dir_call("pwd", &[], None)?))
@@ -811,7 +799,7 @@ ruby_class! {
     // ---- ruby's private path-algebra helpers (`pathname_builtin.rb`), as
     // real rows so `private_instance_methods` and a dynamic `send` agree
     // with CRuby. Each wraps the Rust fn the public rows already share.
-    private ruby def "chop_basename"(_recv, path) {
+    private def "chop_basename"(_recv, path) {
         let p = arg_path(path)?;
         Ok(match chop_basename(&p) {
             Some((pre, base)) => RubyValue::Array(crate::array_new(vec![
@@ -822,7 +810,7 @@ ruby_class! {
         })
     }
     // `[prefix, names]` -- the un-peelable head plus every component after it.
-    private ruby def "split_names"(_recv, path) {
+    private def "split_names"(_recv, path) {
         let p = arg_path(path)?;
         let mut pre = p.as_str();
         let mut names: Vec<RubyValue> = Vec::new();
@@ -838,17 +826,20 @@ ruby_class! {
     private ruby def "prepend_prefix"(_recv, prefix, relpath) {
         Ok(str_val(prepend_prefix(&arg_path(prefix)?, &arg_path(relpath)?)))
     }
-    private ruby def "has_trailing_separator?"(_recv, path) {
+    private def "has_trailing_separator?"(_recv, path) {
         Ok(RubyValue::Bool(has_trailing_separator(&arg_path(path)?)))
     }
-    private ruby def "add_trailing_separator"(_recv, path) {
+    private def "has_separator?"(_recv, path) {
+        Ok(RubyValue::Bool(arg_path(path)?.contains('/')))
+    }
+    private def "add_trailing_separator"(_recv, path) {
         Ok(str_val(add_trailing_separator(&arg_path(path)?)))
     }
-    private ruby def "del_trailing_separator"(_recv, path) {
+    private def "del_trailing_separator"(_recv, path) {
         Ok(str_val(del_trailing_separator(&arg_path(path)?).to_string()))
     }
     // Plain equality: ruby 4.0 compares verbatim even on macOS (oracle-pinned).
-    private ruby def "same_paths?"(_recv, a, b) {
+    private def "same_paths?"(_recv, a, b) {
         Ok(RubyValue::Bool(arg_path(a)? == arg_path(b)?))
     }
     private ruby def "plus"(_recv, path1, path2) {
@@ -860,7 +851,7 @@ ruby_class! {
     private def "cleanpath_conservative"(recv) {
         Ok(pathname_val(cleanpath_conservative(&recv_path(recv))))
     }
-    ruby def "sub_ext"(recv, repl) {
+    def "sub_ext"(recv, repl) {
         let newext = arg_path(repl)?;
         let path = recv_path(recv);
         let cur = extname_of(&path);
@@ -1121,7 +1112,7 @@ mod tests {
         ("#==", "[[:req, :other]]", 1),
         ("#===", "[[:req, :other]]", 1),
         ("#absolute?", "[]", 0),
-        ("#add_trailing_separator", "[[:req, :path]]", 1),
+        ("#add_trailing_separator", "[[:req]]", 1),
         ("#ascend", "[]", 0),
         ("#atime", "[]", 0),
         (
@@ -1144,13 +1135,13 @@ mod tests {
         ("#chardev?", "[]", 0),
         ("#children", "[[:opt, :with_directory]]", -1),
         ("#chmod", "[[:req, :mode]]", 1),
-        ("#chop_basename", "[[:req, :path]]", 1),
+        ("#chop_basename", "[[:req]]", 1),
         ("#chown", "[[:req, :owner], [:req, :group]]", 2),
         ("#cleanpath", "[[:opt, :consider_symlink]]", -1),
         ("#cleanpath_aggressive", "[]", 0),
         ("#cleanpath_conservative", "[]", 0),
         ("#ctime", "[]", 0),
-        ("#del_trailing_separator", "[[:req, :path]]", 1),
+        ("#del_trailing_separator", "[[:req]]", 1),
         ("#delete", "[]", 0),
         ("#descend", "[]", 0),
         ("#directory?", "[]", 0),
@@ -1191,7 +1182,8 @@ mod tests {
         ("#ftype", "[]", 0),
         ("#glob", "[[:rest, :args], [:keyrest, :kwargs]]", -1),
         ("#grpowned?", "[]", 0),
-        ("#has_trailing_separator?", "[[:req, :path]]", 1),
+        ("#has_separator?", "[[:req]]", 1),
+        ("#has_trailing_separator?", "[[:req]]", 1),
         ("#hash", "[]", 0),
         ("#initialize", "[[:req, :path]]", 1),
         ("#inspect", "[]", 0),
@@ -1243,18 +1235,18 @@ mod tests {
             -1,
         ),
         ("#root?", "[]", 0),
-        ("#same_paths?", "[[:req, :a], [:req, :b]]", 2),
+        ("#same_paths?", "[[:req], [:req]]", 2),
         ("#setgid?", "[]", 0),
         ("#setuid?", "[]", 0),
         ("#size", "[]", 0),
         ("#size?", "[]", 0),
         ("#socket?", "[]", 0),
         ("#split", "[]", 0),
-        ("#split_names", "[[:req, :path]]", 1),
+        ("#split_names", "[[:req]]", 1),
         ("#stat", "[]", 0),
         ("#sticky?", "[]", 0),
         ("#sub", "[[:rest]]", -1),
-        ("#sub_ext", "[[:req, :repl]]", 1),
+        ("#sub_ext", "[[:req]]", 1),
         ("#symlink?", "[]", 0),
         (
             "#sysopen",

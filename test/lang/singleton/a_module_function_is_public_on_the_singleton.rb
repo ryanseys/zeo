@@ -16,7 +16,7 @@ end
 try(:kernel_format)  { Kernel.public_send(:format, "%d", 7) }
 try(:kernel_send)    { Kernel.send(:format, "%d", 7) }
 try(:math_sqrt)      { Math.public_send(:sqrt, 4.0) }
-try(:class_allocate) { Class.public_send(:allocate).is_a?(Class) }
+try(:class_new) { Class.public_send(:new).is_a?(Class) }
 
 module MF
   module_function
@@ -47,7 +47,7 @@ __END__
 [:kernel_format, "7"]
 [:kernel_send, "7"]
 [:math_sqrt, 2.0]
-[:class_allocate, true]
+[:class_new, true]
 [:mf_public, :helped]
 [:mf_owner, MF]
 [:priv_cm, :raised, "private method 'hidden' called for class WithPriv"]

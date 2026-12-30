@@ -25,5 +25,5 @@ StandardError
 SocketError
 true
 Socket::ResolutionError
-"getaddrinfo: nodename nor servname provided, or not known"
+"getaddrinfo: nodename nor servname provided, or not known \"nope.invalid.example\""
 true

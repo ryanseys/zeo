@@ -80,23 +80,7 @@ crate::cext_fn! {
         unsafe { Ok(rb_block_call(recv, mid, argc, argv, f, arg)) }
     }
 
-    /// `rb_iterate(body, barg, block, barg2)`: run `body`, and any `rb_yield`
-    /// inside it reaches `block`. The older spelling of `rb_block_call`, and
-    /// it works the same way -- the block is installed on the frame rather
-    /// than passed as an argument.
-    fn rb_iterate(
-        body: unsafe extern "C-unwind" fn(Value) -> Value,
-        barg: Value,
-        block: Option<BlockFunc>,
-        arg: Value,
-    ) -> Value {
-        let installed = unsafe { as_block(block, arg) };
-        let _frame = super::call::BlockFrame::enter(installed);
-        super::unwind::protect(|| unsafe { body(barg) })
-    }
-
-    /// `rb_each(obj)`: `obj.each` with the current block, which is what
-    /// `rb_iterate(rb_each, ary, ...)` means.
+    /// `rb_each(obj)`: `obj.each` with the current block.
     fn rb_each(v: Value) -> Value {
         let recv = unsafe { value_of(v) };
         let block = super::call::current_block();

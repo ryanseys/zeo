@@ -117,36 +117,12 @@ pub fn rb_warn(msg: &str) {
         crate::builtins::io::write_bytes(&crate::builtins::io::current_stderr(), line.as_bytes());
 }
 
-/// One category-gated notice, at its FIRST reach and never again -- CRuby's
-/// own once-per-process `rb_category_warn` shape. `warned` is the caller's
-/// own cell, so each notice counts separately.
-fn warn_experimental_once(warned: &AtomicBool, msg: &str) {
-    if warned.swap(true, Ordering::Relaxed) || !EXPERIMENTAL.load(Ordering::Relaxed) {
-        return;
-    }
-    rb_warn(msg);
-}
-
-/// The `Ractor API is experimental` notice, at the FIRST `Ractor.new` and
-/// never again. Gated on `Warning[:experimental]`, so a program that turns the
-/// category off before its first Ractor sees nothing.
-pub(crate) fn warn_ractor_experimental() {
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    warn_experimental_once(
-        &WARNED,
-        "Ractor API is experimental and may change in future versions of Ruby.",
-    );
-}
-
-/// The same notice for `IO::Buffer`, which CRuby raises from its ALLOCATOR
-/// (`rb_io_buffer_type_allocate`) -- so every constructor spelling reaches it,
-/// `IO::Buffer.new`, `.for`, `.string` and `.map` alike.
-pub(crate) fn warn_io_buffer_experimental() {
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    warn_experimental_once(
-        &WARNED,
-        "IO::Buffer is experimental and both the Ruby and C interface may change in the future!",
-    );
+/// `String#crypt`'s removal notice, which CRuby writes whatever the
+/// `deprecated` category says: the method is gone in the next release.
+pub(crate) fn warn_removed_in(what: &str, version: &str, instead: &str) {
+    rb_warn(&format!(
+        "{what} is deprecated and will be removed in Ruby {version}; use {instead} instead"
+    ));
 }
 
 /// Ruby's PARSE-time warnings, which CRuby prints before the program's first

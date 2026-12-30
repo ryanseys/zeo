@@ -699,12 +699,11 @@ mod translate {
             RubyValue::Nil => empty_begin(&mut cx, 0),
             other => other,
         };
-        let loc = program.location();
-        let end = cx.through_spaced_terminator(loc.end_offset());
+        let end = cx.through_spaced_terminator(program.location().end_offset());
         Ok(node(
             &mut cx,
             "SCOPE",
-            loc.start_offset(),
+            0,
             end,
             vec![
                 RubyValue::Array(crate::array_new(locals)),
@@ -994,7 +993,7 @@ mod translate {
         let hi = conds
             .last()
             .map_or(loc.end_offset(), |c| c.location().end_offset());
-        let head = arg_list(&conds, lo, hi, cx, b).unwrap_or(RubyValue::Nil);
+        let head = element_list(&conds, lo, hi, cx, b, true).unwrap_or(RubyValue::Nil);
         let body = arm_body(w.statements(), loc.end_offset(), cx, b);
         let next = when_chain(arms, idx + 1, tail, cx, b);
         let (ws, we) = through(loc.start_offset(), loc.end_offset(), &next);
@@ -1427,7 +1426,8 @@ mod translate {
         List(Vec<RubyValue>),
         /// A lone splat: its VALUE, wrapped in `SPLAT` when built.
         Splat(RubyValue),
-        /// `ARGSCAT(head, value)` -- the splatted value verbatim.
+        /// `ARGSCAT(head, value)` -- the splatted value verbatim, except in a
+        /// `when`, which keeps the `SPLAT` around it.
         Cat(Box<Arg>, RubyValue),
         /// `ARGSCAT(head, LIST(elems))`, the fold an `ARGSPUSH` becomes.
         CatList(Box<Arg>, Vec<RubyValue>, usize, usize),
@@ -1545,13 +1545,29 @@ mod translate {
         cx: &mut Cx,
         b: bool,
     ) -> Option<RubyValue> {
+        element_list(els, start, end, cx, b, false)
+    }
+
+    /// [`arg_list`], and a `when`'s conditions with `keep_splat`: that list
+    /// alone wraps a splat that follows something in its `SPLAT`.
+    fn element_list(
+        els: &[P<'_>],
+        start: usize,
+        end: usize,
+        cx: &mut Cx,
+        b: bool,
+        keep_splat: bool,
+    ) -> Option<RubyValue> {
         let mut acc: Option<Arg> = None;
         for el in els {
             let loc = el.location();
             let (lo, hi) = (loc.start_offset(), loc.end_offset());
             acc = Some(match el.as_splat_node().and_then(|sp| sp.expression()) {
                 Some(v) => {
-                    let value = translate(&v, cx, b);
+                    let mut value = translate(&v, cx, b);
+                    if keep_splat && acc.is_some() {
+                        value = node(cx, "SPLAT", lo, hi, vec![value]);
+                    }
                     arg_concat(acc, value, lo, hi)
                 }
                 None => {
@@ -2041,11 +2057,10 @@ mod translate {
                 (l.start_offset(), l.end_offset())
             })
             .unwrap_or_else(|| {
-                let o = x.opening_loc().start_offset();
+                let o = x.operator_loc().end_offset();
                 (o, o)
             });
         let mut locals: Vec<RubyValue> = x.locals().iter().map(|l| sym_val(l.as_slice())).collect();
-        let has_params = params.is_some();
         let args = args_node(params, ps, pe, cx, true, &mut locals);
         let body = body_after(
             x.body().and_then(|b| b.as_statements_node()),
@@ -2058,16 +2073,10 @@ mod translate {
             RubyValue::Nil => empty_begin(cx, x.opening_loc().end_offset()),
             other => other,
         };
-        let start = if has_params {
-            x.operator_loc().end_offset()
-        } else {
-            x.opening_loc().start_offset()
-        };
-        let start = cx.skip_space(start);
         node(
             cx,
             "SCOPE",
-            start,
+            x.operator_loc().start_offset(),
             x.closing_loc().end_offset(),
             vec![RubyValue::Array(crate::array_new(locals)), args, body],
         )
@@ -2349,13 +2358,12 @@ mod translate {
                 let x = $x;
                 let nloc = x.name_loc();
                 let name = sym_val(x.name().as_slice());
-                let cur = node(
-                    cx,
-                    $read,
-                    nloc.start_offset(),
-                    nloc.end_offset(),
-                    vec![name.clone()],
-                );
+                // A constant's read spans the whole assignment.
+                let (from, to) = match $read {
+                    "CONST" => (s, e),
+                    _ => (nloc.start_offset(), nloc.end_offset()),
+                };
+                let cur = node(cx, $read, from, to, vec![name.clone()]);
                 let rhs = translate(&x.value(), cx, in_block);
                 let asgn = node(cx, $write, s, e, vec![name, rhs]);
                 node(cx, $kind, s, e, vec![cur, sym($op), asgn])
@@ -2629,24 +2637,17 @@ mod translate {
                 let mut locals: Vec<RubyValue> =
                     x.locals().iter().map(|l| sym_val(l.as_slice())).collect();
                 let params = x.parameters();
-                let (ps, pe) = match (&params, x.lparen_loc(), x.rparen_loc()) {
-                    (Some(p), _, _) => {
+                let (ps, pe) = match (&params, x.lparen_loc()) {
+                    (Some(p), _) => {
                         let l = p.location();
                         (l.start_offset(), l.end_offset())
                     }
-                    // An EMPTY parameter list still has a span, and it is the
-                    // opening paren alone.
-                    (None, Some(lp), Some(_)) => (lp.start_offset(), lp.end_offset()),
-                    // An endless `def m = 1` with no parens spans `def m`; a
-                    // `def m; end` puts the zero-width ARGS after the name.
-                    (None, None, _) => {
-                        let after = x.name_loc().end_offset();
-                        match x.equal_loc() {
-                            Some(_) => (dloc.start_offset(), after),
-                            None => (after, after),
-                        }
+                    // With no parameters the ARGS is empty, just inside the
+                    // opening paren or else just after the name.
+                    (None, lp) => {
+                        let at = lp.unwrap_or_else(|| x.name_loc()).end_offset();
+                        (at, at)
                     }
-                    (None, Some(lp), None) => (lp.start_offset(), lp.end_offset()),
                 };
                 let args = args_node(params, ps, pe, cx, false, &mut locals);
                 // A `def` with its own `rescue`/`ensure` has a `begin` for a body.

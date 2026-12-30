@@ -5,7 +5,7 @@ require "monitor"
 
 m = Monitor.new
 c = m.new_cond
-p c.class
+p c.class.equal?(MonitorMixin::ConditionVariable)
 
 begin
   c.signal
@@ -89,7 +89,7 @@ sleep 0.05
 box.put(:handoff)
 w.join
 __END__
-MonitorMixin::ConditionVariable
+true
 ThreadError
 ThreadError
 [0, 1, 2]

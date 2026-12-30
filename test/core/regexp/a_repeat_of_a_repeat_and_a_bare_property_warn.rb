@@ -138,7 +138,7 @@ core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:20: warning: regula
 == "(?:ab*)*"
 == "(?:|a*)*"
 == "(?:a*(?#c))*"
-core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:20: warning: regular expression has redundant nested repeat operator '*': /(?:a*)*/
+core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:20: warning: regular expression has redundant nested repeat operator '*': /(?:a*(?#))*/
 == "a\\K**"
 core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:20: warning: regular expression has redundant nested repeat operator '*': /a\K**/
 == "\\A**"
@@ -167,7 +167,7 @@ core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:20: warning: regula
 == "(?x) a * * "
 core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:20: warning: regular expression has redundant nested repeat operator '*': /(?x) a * * /
 == "(?x)a*#c\n*"
-core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:20: warning: regular expression has redundant nested repeat operator '*': /(?x)a**/
+core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:20: warning: regular expression has redundant nested repeat operator '*': /(?x)a*(?#)*/
 == "(?x)[#]**"
 core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:20: warning: regular expression has redundant nested repeat operator '*': /(?x)[#]**/
 == "(?x)(?-x:# )**"
@@ -181,7 +181,7 @@ core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:20: warning: invali
 == "\\paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:20: warning: invalid Unicode Property \p
 == extended flag
-core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:23: warning: regular expression has redundant nested repeat operator '*': /a*  */
+core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:23: warning: regular expression has redundant nested repeat operator '*': /a* (?#) */
 == interpolated
 core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:26: warning: regular expression has redundant nested repeat operator '*': /c**/
 core/regexp/a_repeat_of_a_repeat_and_a_bare_property_warn.rb:26: warning: regular expression has redundant nested repeat operator '*': /c**/

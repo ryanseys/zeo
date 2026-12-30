@@ -91,7 +91,9 @@ module Prism
           end
           src
         else
-          source.to_str
+          # zeo: CRuby's Ripper reads this through `StringValue`, whose refusal
+          # is a TypeError rather than a missing `to_str`.
+          String.new(source)
         end
       end
 

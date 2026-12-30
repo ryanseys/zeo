@@ -2,7 +2,7 @@
 # holding a byte past 0x7f is pinned to ASCII-8BIT: it reports that encoding
 # and FIXEDENCODING, keeps its bytes in #source and #to_s, and refuses a
 # non-ASCII UTF-8 subject. An ASCII-only one pins nothing, and a /n one warns
-# once when it meets a UTF-8 subject. A binary subject's high bytes are never
+# each time it meets a UTF-8 subject. A binary subject's high bytes are never
 # word characters, whatever the pattern.
 $stderr.sync = $stdout.sync = true
 def t(label)
@@ -40,7 +40,7 @@ t("sub gsub split") { ["\xE9".b.sub(/\xE9/n, "x"), "\xE1\xE1".b.gsub(Regexp.new(
 t("gsub block") { "a\xE9b\xE9".b.gsub(/\xE9/n) { $&.bytes.to_s } }
 t("utf8 =~ bin") { "é" =~ /\xC3/n }
 t("bin =~ utf8") { "\xE9".b =~ /é/ }
-t("/n warns once") { r = //n; 3.times.map { r =~ "é" } }
+t("/n warns each time") { r = //n; 3.times.map { r =~ "é" } }
 t("utf8 \\x escapes") { %w[\\xFF \\xE9\\x41 \\xE9 \\351].map { Regexp.new(_1) rescue $!.message } }
 t("utf8 \\x char") { Regexp.new("\\xC3\\xA9") =~ "é" }
 __END__
@@ -97,8 +97,11 @@ sub gsub split         ["x", "yy", ["a", "b"]]
 gsub block             "a[233]b[233]"
 utf8 =~ bin            Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
 bin =~ utf8            Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
-/n warns once          [0, 0, 0]
+/n warns each time     [0, 0, 0]
 utf8 \x escapes        ["invalid multibyte escape: /\\xFF/", "invalid multibyte escape: /\\xE9\\x41/", "too short escaped multibyte character: /\\xE9/", "too short escaped multibyte character: /\\351/"]
 utf8 \x char           0
 #@ stderr
+core/regexp/a_binary_pattern_reads_bytes.rb:28: warning: historical binary regexp match /.../n against UTF-8 string
+core/regexp/a_binary_pattern_reads_bytes.rb:43: warning: historical binary regexp match /.../n against UTF-8 string
+core/regexp/a_binary_pattern_reads_bytes.rb:43: warning: historical binary regexp match /.../n against UTF-8 string
 core/regexp/a_binary_pattern_reads_bytes.rb:43: warning: historical binary regexp match /.../n against UTF-8 string

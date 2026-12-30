@@ -179,7 +179,7 @@ frozen_mode_w: Errno::EACCES: Permission denied
 shared_read: "sh"
 shared_mutate: "ared"
 string_eq: [0, 0, "swapped"]
-paragraphs: ["one\n\n\n", "two\nstill two\n\n", "three\n"]
+paragraphs: ["one\n\n", "two\nstill two\n\n", "three\n"]
 gets_nil: "one\n\n\ntwo\nstill two\n\nthree\n"
 readpartial: "ab"
 readpartial_buf: "c"

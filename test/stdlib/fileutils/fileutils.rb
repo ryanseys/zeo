@@ -29,7 +29,7 @@ puts File.exist?("#{d}/a/t.txt")
 FileUtils.rm_rf(d)
 puts Dir.exist?(d)
 __END__
-1.8.0
+1.8.2
 true
 true
 hello

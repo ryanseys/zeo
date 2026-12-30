@@ -1,4 +1,4 @@
-//! Titlecase deltas, derived from the ruby 4.0.6 oracle. Do not edit by
+//! Titlecase deltas, derived from the ruby 4.1.0 oracle. Do not edit by
 //! hand -- RE-DERIVE it: `s.capitalize` on a ONE-character string IS its
 //! titlecase, so keep the rows where it differs from `s.upcase`; for
 //! swapcase keep the rows where `s.swapcase` differs from the plain
@@ -197,6 +197,7 @@ pub(crate) const TITLECASE: &[(char, &str)] = &[
     ('\u{fb15}', "\u{544}\u{56b}"),
     ('\u{fb16}', "\u{54e}\u{576}"),
     ('\u{fb17}', "\u{544}\u{56d}"),
+    ('\u{1df95}', "\u{53}\u{73}"),
 ];
 
 /// `(codepoint, swapped)` for the characters whose swap is not simply the

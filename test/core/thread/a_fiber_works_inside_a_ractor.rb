@@ -13,5 +13,3 @@ end
 puts r.value
 __END__
 3
-#@ stderr
-core/thread/a_fiber_works_inside_a_ractor.rb:4: warning: Ractor API is experimental and may change in future versions of Ruby.

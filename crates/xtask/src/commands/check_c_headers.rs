@@ -421,7 +421,7 @@ fn refused(name: &str) -> Option<&'static str> {
         "rb_big_new" | "rb_big_resize" | "rb_big_pack" | "rb_big_unpack" | "rb_big_2comp" => {
             BIGNUM_LAYOUT
         }
-        "rb_hash_tbl" | "rb_hash_bulk_insert_into_st_table" => HASH_TABLE,
+        "rb_hash_tbl" => HASH_TABLE,
         "rb_load_file" | "rb_load_file_str" => PARSE_TREE,
         "rb_add_event_hook" => {
             "the C-level TracePoint; zeo's TracePoint is Ruby-level and its event set does not \

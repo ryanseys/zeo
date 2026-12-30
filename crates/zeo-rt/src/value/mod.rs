@@ -1837,7 +1837,20 @@ pub(crate) fn cmp_int(result: &RubyValue) -> Result<Option<i64>, crate::Signal> 
 /// argument shows its `inspect` when it's an immediate (Integer/Float/
 /// Symbol/…) and its class otherwise (`comparison of String with 1 failed`
 /// vs `comparison of Integer with String failed`).
+///
+/// The `<=>` answered nil, which is the reason given; [`coerce_error`] is the
+/// other one.
 pub(crate) fn cmp_error(a: &RubyValue, b: &RubyValue) -> crate::Signal {
+    cmp_error_because(a, b, "comparator returned nil")
+}
+
+/// CRuby's `rb_num_coerce_relop` failing: `1 < "a"`, where the operand has no
+/// `coerce` to bring the two together.
+pub(crate) fn coerce_error(a: &RubyValue, b: &RubyValue) -> crate::Signal {
+    cmp_error_because(a, b, "coercion was not possible")
+}
+
+fn cmp_error_because(a: &RubyValue, b: &RubyValue, reason: &str) -> crate::Signal {
     let shown = match b {
         RubyValue::Nil
         | RubyValue::Bool(_)
@@ -1850,7 +1863,7 @@ pub(crate) fn cmp_error(a: &RubyValue, b: &RubyValue) -> crate::Signal {
         _ => crate::builtins::class_name_of(b),
     };
     arg_error!(
-        "comparison of {} with {} failed",
+        "comparison of {} with {} failed: {reason}",
         crate::builtins::class_name_of(a),
         shown
     )

@@ -25,4 +25,4 @@ no implicit conversion of Integer into String
 no implicit conversion of Symbol into String
 can't convert nil into Float
 can't convert true into Integer
-can't convert NilClass into an exact number
+can't convert nil into an exact number

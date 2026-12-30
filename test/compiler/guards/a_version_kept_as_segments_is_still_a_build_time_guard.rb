@@ -83,12 +83,12 @@ rescue NoMethodError => e
   p e.class
 end
 __END__
-[4, 0, 6]
+[4, 1, 0]
 [10, 2, 30]
 "ruby"
 false
 true
-6
+0
 :modern
 nil
 [3, 4, 0, 0]

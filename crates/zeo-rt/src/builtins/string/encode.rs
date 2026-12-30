@@ -843,8 +843,8 @@ pub(super) fn kw_encoding(
 
 /// `unpack`/`unpack1`'s `offset:` keyword: the byte index to start decoding
 /// from (default 0). CRuby allows `offset == bytesize` (an empty remainder ->
-/// nil), rejects a larger offset ("offset outside of string") and a negative
-/// one ("offset can't be negative").
+/// nil), counts a negative one from the end and rejects whatever lands outside
+/// ("offset outside of string").
 pub(super) fn kw_unpack_offset(opts: Option<&RubyValue>, len: usize) -> Result<usize, Signal> {
     let Some(RubyValue::Hash(h)) = opts else {
         return Ok(0);
@@ -854,12 +854,12 @@ pub(super) fn kw_unpack_offset(opts: Option<&RubyValue>, len: usize) -> Result<u
         RubyValue::Nil => return Ok(0),
         other => convert::to_index(&other)?,
     };
-    if off < 0 {
-        return Err(arg_error!("offset can't be negative"));
-    }
-    let off = off as usize;
-    if off > len {
-        return Err(arg_error!("offset outside of string"));
-    }
-    Ok(off)
+    let from_start = match off < 0 {
+        true => off + len as i64,
+        false => off,
+    };
+    usize::try_from(from_start)
+        .ok()
+        .filter(|at| *at <= len)
+        .ok_or_else(|| arg_error!("offset outside of string"))
 }

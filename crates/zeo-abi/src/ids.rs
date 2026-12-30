@@ -157,6 +157,8 @@ pub const ZEO_MODULE: ClassId = ClassId(179);
 pub const ZEO_EVAL_MODULE: ClassId = ClassId(180);
 /// `IO::Console` -- io-console's namespace: `VERSION` and `Mode`.
 pub const IO_CONSOLE_MODULE: ClassId = ClassId(181);
+/// `RubyVM::ZJIT` -- present, permanently disabled, like `RubyVM::YJIT`.
+pub const RUBYVM_ZJIT_MODULE: ClassId = ClassId(182);
 /// `json`: the `JSON` module (parser/generator). Behind `ext-json`.
 pub const JSON_MODULE: ClassId = ClassId(55);
 /// `date`: `Date`/`DateTime`. Behind `ext-date`.

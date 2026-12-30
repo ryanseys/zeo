@@ -178,7 +178,7 @@ EUCJP: #<Encoding:EUC-JP>
 EBCDIC_CP_US: #<Encoding:IBM037 (dummy)>
 Big5_HKSCS_2008: #<Encoding:Big5-HKSCS>
 no 646 constant: false
-UNICODE_VERSION: "17.0.0"
+UNICODE_VERSION: "18.0.0"
 default_external names: ["UTF-8", "CP65001", "locale", "external", "filesystem"]
 internal in name_list: true
 aliases has internal: false

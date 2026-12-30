@@ -65,8 +65,8 @@ const SPECIALIZED: &[(ClassId, &str)] = &[
     // `Foo.new` pushes NO frame in ruby: an ordinary class, a Struct
     // subclass and an exception subclass all report the CALLER directly.
     // Two shapes do frame, and each pushes its own rather than relying on
-    // this row -- `Class.new { }` MINTING a class (`Class#initialize` +
-    // `Class#new`), and a Data class, whose `new` is a distinct cfunc and
+    // this row -- `Class.new { }` MINTING a class (`Class.new`),
+    // and a Data class, whose `new` is a distinct cfunc and
     // reports as `D.new`. Both are oracle-verified.
     //
     // Suppressed here rather than at the call because the rule is about the

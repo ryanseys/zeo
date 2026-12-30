@@ -313,8 +313,8 @@ arg
 "a1b2c"
 [TypeError, "wrong argument type true (expected Regexp)"]
 [0, nil, [nil], 3]
-[TypeError, "can't convert TrueClass into time interval"]
+[TypeError, "can't convert true into time interval"]
 [TypeError, "can't convert Symbol into time interval"]
-[TypeError, "can't convert FalseClass into time"]
+[TypeError, "can't convert false into time"]
 "a\\.b"
 [NoMethodError, "undefined method 'rindex' for nil"]

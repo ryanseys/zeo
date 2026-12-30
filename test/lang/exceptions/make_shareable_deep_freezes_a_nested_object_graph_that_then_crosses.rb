@@ -26,5 +26,3 @@ true
 true
 true
 1
-#@ stderr
-lang/exceptions/make_shareable_deep_freezes_a_nested_object_graph_that_then_crosses.rb:18: warning: Ractor API is experimental and may change in future versions of Ruby.

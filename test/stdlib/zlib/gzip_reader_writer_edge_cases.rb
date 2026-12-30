@@ -217,11 +217,11 @@ gets encoding: "UTF-8"
 gets at eof keeps lineno: [nil, 0]
 readlines with a separator: ["ax", "bx", "c"]
 readlines with a limit: ["hél", "lo\n", "wör", "ld\n"]
-blockless each_line drops its arguments: ["héllo\n", "wörld\n"]
+blockless each_line drops its arguments: ["hé", "llo", "\n", "wö", "rld", "\n"]
 each_line block honours the limit: ["hé", "llo", "\n", "wö", "rld", "\n"]
 lineno=: 6
 read into a buffer keeps its encoding: [true, "hé", "UTF-8"]
-whole-member read ignores the buffer: [false, "seed"]
+whole-member read ignores the buffer: [true, "héllo\nwörld\n"]
 readpartial into a buffer: ["hél", "UTF-8"]
 negative read: ArgumentError: negative length -1 given
 empty member: [true, "", nil]

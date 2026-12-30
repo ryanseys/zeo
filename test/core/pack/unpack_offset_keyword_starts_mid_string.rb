@@ -12,4 +12,3 @@ __END__
 [2.25]
 [nil]
 offset outside of string
-offset can't be negative

@@ -31,4 +31,4 @@ true
 [false]
 RegexpError
 /ok/
-[1, 0]
+[1, 1]

@@ -39,9 +39,9 @@ p S9.new
 S8 = Struct.new(:a)
 p S8.new
 __END__
-#<struct >
-#<data >
-#<struct >
+#<struct>
+#<data>
+#<struct>
 []
 0
 #<struct a=nil>

@@ -99,24 +99,16 @@ pub fn guard_regexp_haystack(
     hay_ascii_only: bool,
 ) -> Result<(), crate::Signal> {
     let Some(pinned) = regexp_pinned_encoding(re) else {
-        if re.encoding != zeo_abi::RegexpEncoding::None {
-            return Ok(());
-        }
-        use std::sync::atomic::Ordering::Relaxed;
-        let prepared = match re.prepared_enc.load(Relaxed) {
-            u8::MAX => re.encoding_id(),
-            id => EncodingId(id),
-        };
-        if prepared == hay_enc || (hay_ascii_only && prepared == encoding::US_ASCII) {
-            return Ok(());
-        }
-        if !hay_ascii_only && hay_enc != encoding::ASCII_8BIT {
+        if re.encoding == zeo_abi::RegexpEncoding::None
+            && !hay_ascii_only
+            && hay_enc != encoding::ASCII_8BIT
+            && hay_enc != re.encoding_id()
+        {
             crate::builtins::warning::rb_warn(&format!(
                 "historical binary regexp match /.../n against {} string",
                 hay_enc.name()
             ));
         }
-        re.prepared_enc.store(hay_enc.0, Relaxed);
         return Ok(());
     };
     if pinned == hay_enc || hay_ascii_only {
@@ -414,7 +406,7 @@ pub fn seed_encoding_constants() {
     const_set(
         owner,
         "UNICODE_VERSION",
-        RubyValue::Str(crate::string_new("17.0.0".to_string())),
+        RubyValue::Str(crate::string_new("18.0.0".to_string())),
     );
     for id in encoding::all() {
         // `names()` also answers the runtime selectors (`locale`, `external`,

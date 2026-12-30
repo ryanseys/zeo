@@ -28,12 +28,12 @@ err { [1, 2].zip(1) }
 err { [1].pack(1) }
 err { "A".unpack(1) }
 __END__
-TypeError: no implicit conversion from nil to integer
-TypeError: no implicit conversion from nil to integer
-TypeError: no implicit conversion from nil to integer
-TypeError: no implicit conversion from nil to integer
-TypeError: no implicit conversion from nil to integer
-TypeError: no implicit conversion from nil to integer
+TypeError: no implicit conversion of nil into Integer
+TypeError: no implicit conversion of nil into Integer
+TypeError: no implicit conversion of nil into Integer
+TypeError: no implicit conversion of nil into Integer
+TypeError: no implicit conversion of nil into Integer
+TypeError: no implicit conversion of nil into Integer
 TypeError: no implicit conversion of nil into Array
 TypeError: no implicit conversion of Integer into Array
 TypeError: no implicit conversion of Symbol into Array

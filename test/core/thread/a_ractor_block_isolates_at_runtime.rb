@@ -1,34 +1,16 @@
-# `Ractor.new { ... }` -- isolation is CRuby's runtime verdict, not zeo's
-# compile-time one.
+# `Ractor.new { ... }` rebinds the block's `self` to the ractor, at run time.
 #
-# zeo used to refuse to compile a block that touched an outer local or the
-# enclosing object's ivars. Ruby compiles both, and answers differently for
-# each:
+# zeo used to refuse to compile a block that touched the enclosing object. Ruby
+# compiles it: a receiverless call to a method of the enclosing class is a
+# plain `NameError`, because `self` is a Ractor, which has no such method. It
+# surfaces as `Ractor::RemoteError` at `#value`.
 #
-#   - an OUTER LOCAL is an `ArgumentError` from `Ractor.new` itself, raised
-#     after the arguments have been evaluated;
-#   - an `@ivar` is not a Proc problem at all. Ruby isolates the Proc and
-#     rebinds its `self` to the RACTOR, so the read is an ivar of a shareable
-#     object and raises `Ractor::IsolationError` INSIDE the ractor, surfacing
-#     as `Ractor::RemoteError` at `#value`;
-#   - a receiverless call to an enclosing-class method is a plain `NameError`
-#     for the same reason: `self` is a Ractor, which has no such method.
+# What ruby 4.1 answers for an outer local or an `@ivar` is
+# `test/gaps/ractor_a_block_reads_outer_locals.rb`.
 Warning[:experimental] = false
 # A ractor that aborts also prints `#<Thread:0x...> terminated with exception`
-# on stderr, and the address makes that unpinnable in a golden. Silenced here
-# so the test compares the part that is deterministic; zeo does not print the
-# report at all, which is a separate (recorded) divergence.
+# on stderr, and the address makes that unpinnable in a golden.
 Thread.report_on_exception = false
-
-def arg = (puts "the argument still ran"; 1)
-
-outer = 5
-begin
-  Ractor.new(arg) { outer }
-rescue => e
-  p e.class
-  p e.message
-end
 
 class Holder
   def initialize
@@ -43,11 +25,6 @@ class Holder
   end
 
   def report
-    p cause_of { Ractor.new { @n } }
-    p cause_of { Ractor.new { @n = 3 } }
-    p cause_of { Ractor.new { defined?(@n) } }
-    p cause_of { Ractor.new { instance_variable_get(:@n) } }
-    p cause_of { Ractor.new { instance_variable_set(:@n, 1) } }
     p cause_of { Ractor.new { helper } }
   end
 
@@ -69,14 +46,6 @@ p Holder.new.instance_variable_get(:@n)
 FROZEN = Object.new.freeze
 p FROZEN.instance_variables
 __END__
-the argument still ran
-ArgumentError
-"can not isolate a Proc because it accesses outer variables (outer)."
-["Ractor::IsolationError", "can not access instance variables of shareable objects from non-main Ractors"]
-["Ractor::IsolationError", "can not access instance variables of shareable objects from non-main Ractors"]
-["Ractor::IsolationError", "can not access instance variables of shareable objects from non-main Ractors"]
-["Ractor::IsolationError", "can not access instance variables of shareable objects from non-main Ractors"]
-["Ractor::IsolationError", "can not access instance variables of shareable objects from non-main Ractors"]
 ["NameError", "undefined local variable or method 'helper' for an instance of Ractor"]
 ["Ractor", true, []]
 6

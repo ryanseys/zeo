@@ -178,11 +178,11 @@ impl RubygemsPin {
 
 /// Fetch the rubygems repo and lay its two trees out under `vendor/ruby/`.
 ///
-/// `lib/` is the RubyGems tree and `bundler/{lib,exe}` is bundler, exactly
-/// the split the two published gems have. Only what a `require` reaches is
-/// copied: the repo's `bundler/spec/` alone is 32 MB of tests nothing here
-/// loads. Each directory gets the stub gemspec that makes it a package zeo's
-/// loader can resolve.
+/// The repo keeps both under one `lib/` since 4.1, and this splits them back
+/// into the two published gems. Only what a `require` reaches is copied: the
+/// repo's `spec/` alone is tens of MB of tests nothing here loads. Each
+/// directory gets the stub gemspec that makes it a package zeo's loader can
+/// resolve.
 fn bootstrap(pin: &RubygemsPin, refresh: bool) -> Result<(), Error> {
     let dest = root_join(BOOTSTRAP);
     let stamp = dest.join(".zeo-rubygems-rev");
@@ -200,16 +200,24 @@ fn bootstrap(pin: &RubygemsPin, refresh: bool) -> Result<(), Error> {
 
     crate::vendor::remove_dir_all(&dest)?;
     for (from, to) in [
-        (checkout.join("lib"), dest.join("rubygems/lib")),
-        (checkout.join("bundler/lib"), dest.join("bundler/lib")),
-        (checkout.join("bundler/exe"), dest.join("bundler/exe")),
+        ("lib/rubygems", "rubygems/lib/rubygems"),
+        ("lib/bundler", "bundler/lib/bundler"),
     ] {
-        crate::vendor::copy_tree(&from, &to)?;
+        crate::vendor::copy_tree(&checkout.join(from), &dest.join(to))?;
     }
-    for (name, license) in [
-        ("rubygems", checkout.join("LICENSE.txt")),
-        ("bundler", checkout.join("bundler/LICENSE.md")),
+    std::fs::create_dir_all(dest.join("bundler/exe"))
+        .map_err(|e| Error::new(format!("creating bundler/exe: {e}")))?;
+    for (from, to) in [
+        ("lib/rubygems.rb", "rubygems/lib/rubygems.rb"),
+        ("lib/bundler.rb", "bundler/lib/bundler.rb"),
+        ("exe/bundle", "bundler/exe/bundle"),
+        ("exe/bundler", "bundler/exe/bundler"),
     ] {
+        std::fs::copy(checkout.join(from), dest.join(to))
+            .map_err(|e| Error::new(format!("copying {from}: {e}")))?;
+    }
+    let license = checkout.join("LICENSE.txt");
+    for name in ["rubygems", "bundler"] {
         let dir = dest.join(name);
         write_stub_gemspec(&dir, name, &pin.version)?;
         if license.is_file() {

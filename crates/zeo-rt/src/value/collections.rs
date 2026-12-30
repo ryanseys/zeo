@@ -1347,7 +1347,7 @@ pub fn array_splat_into(out: &mut Vec<RubyValue>, value: &RubyValue) -> Result<(
                     // "can't convert X to Array" TypeError.
                     bad => {
                         return Err(type_error!(
-                            "can't convert {} to Array ({}#to_a gives {})",
+                            "can't convert {} into Array ({}#to_a gives {})",
                             crate::builtins::class_name_of(other),
                             crate::builtins::class_name_of(other),
                             crate::builtins::class_name_of(&bad)

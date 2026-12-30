@@ -12,7 +12,7 @@ use crate::builtins::inherited_row;
 
 use crate::RubyValue;
 use crate::thread::{
-    queue_close, queue_closed, queue_len, queue_new, queue_pop, queue_pop_nonblock,
+    queue_close, queue_closed, queue_len, queue_pop, queue_pop_nonblock,
     queue_pop_timeout, queue_push,
 };
 use zeo_macros::ruby_class;
@@ -60,8 +60,8 @@ fn pop_with_options(
                 RubyValue::Float(f) => *f,
                 other => {
                     return Err(crate::builtins::type_error!(
-                        "can't convert {} into time interval",
-                        crate::builtins::class_name_of(other)
+                        "no implicit conversion of {} into Float",
+                        crate::builtins::convert_name_of(other)
                     ));
                 }
             };
@@ -105,7 +105,7 @@ ruby_class! {
         // The optional Enumerable seeds the queue, and its type check lives
         // in `initialize`. Taking no arguments here reported an arity error
         // for `Queue.new(1)` where ruby reports the conversion.
-        let q = queue_new();
+        let q = queue_allocate();
         crate::builtins::inherited_row!(queue, "initialize", &q, args, None)?;
         Ok(q)
     }
@@ -154,10 +154,13 @@ ruby_class! {
         crate::thread::queue_clear(&q);
         Ok(RubyValue::Queue(q))
     }
-    // Re-init EMPTIES the queue (oracle-pinned), then seeds from an
-    // optional enumerable like `Queue.new(items)`.
+    // Seeds from an optional enumerable like `Queue.new(items)`; a queue is
+    // initialized once.
     private def "initialize" cfunc (recv, *args) {
         let q = recv.as_queue_unchecked();
+        if crate::thread::queue_is_initialized(&q) {
+            return Err(crate::builtins::runtime_error!("cannot initialize twice"));
+        }
         crate::thread::queue_mark_initialized(&q);
         crate::thread::queue_clear(&q);
         if let Some(src) = args.first()

@@ -41,5 +41,3 @@ true
 true
 100
 200
-#@ stderr
-core/thread/ractors.rb:4: warning: Ractor API is experimental and may change in future versions of Ruby.

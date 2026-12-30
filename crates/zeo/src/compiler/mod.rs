@@ -833,6 +833,7 @@ impl Compiler {
             zeo_abi::RUBYVM_AST_LOCATION_CLASS,
             zeo_abi::RUBYVM_ISEQ_CLASS,
             zeo_abi::RUBYVM_YJIT_MODULE,
+            zeo_abi::RUBYVM_ZJIT_MODULE,
         ];
         !PRISM_BACKED.contains(&id) || self.needs_prism_runtime()
     }

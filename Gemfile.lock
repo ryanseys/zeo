@@ -122,7 +122,7 @@ GEM
     securerandom (0.4.1)
     shellwords (0.3.0)
     singleton (0.3.0)
-    stringio (3.2.0)
+    stringio (3.2.3)
     strscan (3.2.1)
     syntax_suggest (3.1.0)
     syslog (0.4.0)
@@ -225,6 +225,7 @@ DEPENDENCIES
   securerandom (= 0.4.1)
   shellwords (= 0.3.0)
   singleton (= 0.3.0)
+  stringio (= 3.2.3)
   strscan (= 3.2.1)
   syntax_suggest (= 3.1.0)
   syslog (= 0.4.0)
@@ -319,7 +320,7 @@ CHECKSUMS
   securerandom (0.4.1) sha256=cc5193d414a4341b6e225f0cb4446aceca8e50d5e1888743fac16987638ea0b1
   shellwords (0.3.0) sha256=9cbb51b198855433abfd98bcbe6f53ddecf0182fea437daf4965c2e9d3d6ec38
   singleton (0.3.0) sha256=83ea1bca5f4aa34d00305ab842a7862ea5a8a11c73d362cb52379d94e9615778
-  stringio (3.2.0) sha256=c37cb2e58b4ffbd33fe5cd948c05934af997b36e0b6ca6fdf43afa234cf222e1
+  stringio (3.2.3) sha256=a1efa290dd9230be713d21ea2108c34683e18b9a3e1a35c0dda62d9cda760be3
   strscan (3.2.1) sha256=4cc1ca69281dbf5d2c217ae3398757e6e9b85dc454dd123cbe06323d07d58895
   syntax_suggest (3.1.0) sha256=be8c7b22b00c4c7a81173d2a68bb830b8190534ba7f371c20a2f6495dc0f6dfb
   syslog (0.4.0) sha256=c4c38ae982fe72903ec41094b5e5f2dcbbc66f510d0225c9702e5e980d827472

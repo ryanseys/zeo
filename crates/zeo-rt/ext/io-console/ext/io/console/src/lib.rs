@@ -1076,7 +1076,7 @@ mod console_module {
     ruby_module! {
         Console = zeo_abi::IO_CONSOLE_MODULE;
 
-        const VERSION = RubyValue::Str(crate::string_new("0.9.2".to_string()));
+        const VERSION = RubyValue::Str(crate::string_new("0.9.6".to_string()));
     }
 }
 
@@ -1144,7 +1144,7 @@ ruby_class! {
     Mode = zeo_abi::CONSOLE_MODE_CLASS < zeo_abi::OBJECT_CLASS;
 
     // io-console keeps the version on the class as well, deprecated.
-    const VERSION = RubyValue::Str(crate::string_new("0.9.2".to_string()));
+    const VERSION = RubyValue::Str(crate::string_new("0.9.6".to_string()));
 
     // The three editors CRuby gives a saved mode, so a caller can restore a
     // MODIFIED version of what it captured.

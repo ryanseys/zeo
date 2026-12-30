@@ -355,11 +355,7 @@ fn guard_comparable_limit(recv: &RubyValue, limit: &RubyValue) -> Result<(), Sig
     if crate::builtins::numeric::num_cmp(recv, limit).is_some() {
         return Ok(());
     }
-    Err(arg_error!(
-        "comparison of {} with {} failed",
-        crate::builtins::class_name_of(recv),
-        crate::builtins::class_name_of(limit)
-    ))
+    Err(crate::value::coerce_error(recv, limit))
 }
 
 /// `Integer#[]`: extracts bit(s) from `recv`'s two's-complement (infinite for
@@ -760,16 +756,13 @@ ruby_class! {
     // for the byte encodings). Out-of-range is a RangeError.
     def "chr"(recv, arg?) {
         let RubyValue::Int(i) = recv else {
-            return Err(range_error!("{} out of char range", recv.to_display_string()));
+            return Err(range_error!("bignum out of char range"));
         };
         let i = *i;
-        let range_err = || {
-            range_error!("{i} out of char range")
-        };
         let (bytes, enc) = match arg {
             None => {
                 if !(0..=255).contains(&i) {
-                    return Err(range_err());
+                    return Err(range_error!("{i} out of char range"));
                 }
                 let enc = if i < 128 {
                     crate::encoding::US_ASCII
@@ -780,11 +773,23 @@ ruby_class! {
             }
             Some(enc_arg) => {
                 let enc = crate::builtins::encoding::arg_encoding(enc_arg)?;
+                // A one-byte encoding refuses a value it has no byte for by
+                // naming itself. The wide ones do that only for a value inside
+                // Unicode's range.
+                let one_byte = !matches!(
+                    enc.kind(),
+                    crate::encoding::EncKind::Utf8
+                        | crate::encoding::EncKind::Utf16 { .. }
+                        | crate::encoding::EncKind::Utf32 { .. }
+                        | crate::encoding::EncKind::MultiByte(_)
+                );
                 let bytes = encode_codepoint(i, enc).map_err(|e| match e {
-                    crate::encoding::MbCodepointError::OutOfRange => range_err(),
-                    crate::encoding::MbCodepointError::InvalidCodepoint => {
-                        range_error!("invalid codepoint 0x{i:X} in {}", enc.name())
+                    crate::encoding::MbCodepointError::OutOfRange
+                        if !one_byte || u32::try_from(i).is_err() =>
+                    {
+                        range_error!("{i} out of char range")
                     }
+                    _ => range_error!("invalid codepoint 0x{i:X} in {}", enc.name()),
                 })?;
                 (bytes, enc)
             }

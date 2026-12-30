@@ -19,8 +19,8 @@ show { JSON.generate([[[1]]], max_nesting: 2) }
 __END__
 "{\n  \"a\": [\n    1\n  ]\n}"
 true
-"{\"a\":1}"
+NoMethodError: undefined method 'fast_generate' for module JSON
 "{\"a\"_:1}"
 "{\"k\":\"\\u00e9\"}"
-"\"<\\/script>\""
-JSON::NestingError: nesting of 2 is too deep. Did you try to serialize objects with circular references?
+"\"\\u003c/script>\""
+JSON::NestingError: nesting of 3 is too deep. Did you try to serialize objects with circular references?

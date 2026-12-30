@@ -1,7 +1,6 @@
 # `allocate` -- a blank instance with no `initialize`. zeo raised
 # "allocator undefined" for `Object`, `BasicObject`, `Range` and every
-# exception class, and `Class.allocate` (ruby declares it on `Class`'s OWN
-# singleton) answered off the generic row.
+# exception class.
 
 def show(label)
   print label, ": "
@@ -12,18 +11,9 @@ end
 
 p Class.singleton_methods(false).sort
 
-# `Class.allocate` is a class with NO superclass -- not one whose superclass is
-# `BasicObject`. Nothing can come of it until `initialize` runs.
-c = Class.allocate
-show("class") { c.class }
-show("is_a") { [c.is_a?(Class), c.is_a?(Module)] }
-show("name") { c.name }
-show("ancestors") { c.ancestors == [c] }
-show("instance_methods") { c.instance_methods }
-show("superclass") { c.superclass }
-show("new") { c.new }
-show("allocate") { c.allocate }
-show("distinct") { Class.allocate.equal?(Class.allocate) }
+# A class is made by `Class.new` alone: since 4.1 there is no blank one to be
+# half initialized.
+show("Class") { Class.allocate }
 
 # The value classes answer their empty value.
 show("String") { String.allocate }
@@ -53,16 +43,8 @@ show("endless first") { (1..).first }
 show("bounded") { [(1..5).first, (1..5).last, (1...5).last] }
 show("n-form") { [(1..5).first(2), (1..5).last(2), (1..).first(2)] }
 __END__
-[:allocate]
-class: Class
-is_a: [true, true]
-name: nil
-ancestors: true
-instance_methods: []
-superclass: [TypeError, "uninitialized class"]
-new: [TypeError, "can't instantiate uninitialized class"]
-allocate: [TypeError, "can't instantiate uninitialized class"]
-distinct: false
+[:allocate, :new]
+Class: [TypeError, "allocator undefined for Class"]
 String: ""
 Array: []
 Hash: {}

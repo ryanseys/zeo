@@ -5,5 +5,5 @@ p [Array.method(:new).owner, String.method(:new).owner]
 __END__
 Class
 [:at, :gm, :local, :mktime, :now, :utc]
-[Class, Class, Class]
+[Class, #<Class:Hash>, Class]
 [#<Class:Array>, #<Class:String>]

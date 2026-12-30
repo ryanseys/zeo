@@ -1044,7 +1044,12 @@ impl Loader {
                 continue;
             };
             let relative = call.name().as_slice() == b"require_relative";
-            if !relative && self.builtin_wins(&feature) {
+            // A DUAL-HOMED one still needs its Ruby half: `prism`, which
+            // error_highlight requires under `if defined?(Ruby::Prism)`.
+            if !relative
+                && self.builtin_wins(&feature)
+                && !hir.loader.dual_homed_requires.contains(&feature)
+            {
                 continue;
             }
             let resolved = if relative {

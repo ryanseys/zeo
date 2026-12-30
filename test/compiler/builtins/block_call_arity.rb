@@ -195,6 +195,6 @@ __END__
 [ArgumentError, "wrong number of arguments (given 3, expected 0..2)"]
 "GET"
 7
-[ArgumentError, "comparison of Integer with String failed"]
-[ArgumentError, "comparison of Integer with String failed"]
+[ArgumentError, "comparison of Integer with String failed: coercion was not possible"]
+[ArgumentError, "comparison of Integer with String failed: comparator returned nil"]
 :unbounded

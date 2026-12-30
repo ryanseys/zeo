@@ -6,6 +6,7 @@
 //! from which this file borrows the shared `recv_cid`. Both are r-prefixed
 //! (like `rproc`/`rstruct`) because `class`/`module` are Rust keywords.
 
+use crate::builtins::inherited_row;
 use crate::RubyValue;
 use crate::builtins::rmodule::recv_cid;
 use crate::builtins::type_error;
@@ -287,12 +288,14 @@ ruby_class! {
         }
     }
 
-    // `Class.allocate` -- ruby declares it on `Class`'s OWN singleton, where it
-    // answers a class with no superclass at all rather than an instance of
-    // `Class`. Every other receiver falls through to the `Class#allocate` row
-    // below.
+    // `Class` keeps both constructors on its OWN singleton. A class is built
+    // whole by `Class.new`, so there is no uninitialized one to hand out.
+    // Every other receiver falls through to the instance rows.
+    def self."new" params "superclass = nil" cfunc (recv, *args, &block) {
+        inherited_row!(rclass, "new", recv, args, block)
+    }
     def self."allocate"(_recv) {
-        Ok(crate::runtime_meta::runtime_class_allocate())
+        Err(type_error!("allocator undefined for Class"))
     }
 
     // `Class#superclass` -- the first non-module entry after self in the
@@ -300,11 +303,6 @@ ruby_class! {
     // the real parent class); `nil` at the root (`BasicObject`). Declaring it
     // HERE is what makes `Enumerable.superclass` the NoMethodError CRuby
     // raises: a module receiver never reaches this table.
-    // Any Class a program can hold is initialized (CRuby raises even for
-    // `Class.allocate` + first initialize) -- the row IS the refusal.
-    private def "initialize" cfunc (_recv, *_args, &_block) {
-        Err(type_error!("already initialized class"))
-    }
     def "superclass" (recv) {
         let cid = recv_cid(recv);
         // "no superclass yet" is not "no superclass": `Class.allocate`'s

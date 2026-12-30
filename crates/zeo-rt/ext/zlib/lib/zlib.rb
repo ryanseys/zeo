@@ -437,8 +437,7 @@ module Zlib
         else
           data = __take(@gz_buf.bytesize).force_encoding(__external)
         end
-        # CRuby's whole-member read ignores the buffer argument.
-        return data
+        return outbuf ? outbuf.replace(data) : data
       end
       length = length.to_int
       raise ArgumentError, "negative length #{length} given" if length.negative?
@@ -468,6 +467,7 @@ module Zlib
 
     def readlines(*args)
       sep, limit = __line_args(args)
+      raise ArgumentError, "invalid limit: 0 for readlines" if limit == 0
       lines = []
       while (line = begin
         __check_open
@@ -479,8 +479,9 @@ module Zlib
     end
 
     def each(*args)
-      return enum_for(:each) unless block_given?
+      return enum_for(:each, *args) unless block_given?
       sep, limit = __line_args(args)
+      raise ArgumentError, "invalid limit: 0 for each_line" if limit == 0
       loop do
         __check_open
         line = __getline(sep, limit)

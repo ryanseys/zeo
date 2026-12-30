@@ -111,6 +111,6 @@ scan w cjk                   ["abc"]
 gsub W                       "___abc"
 split s                      ["a", "b　c"]
 b unicode gsub               "|日本語| |です|"
-union                        "(?-mix:\\w)|(?-mix:(?a)\\b)"
+union                        "(?-mix:\\w)|(?a-mix:\\b)"
 bare option then group       0
 nested option                0

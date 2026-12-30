@@ -76,5 +76,5 @@ nil
 nil
 nil
 nil
-can't convert Fibber to Array (Fibber#to_ary gives Symbol)
+can't convert Fibber into Array (Fibber#to_ary gives Symbol)
 nil

@@ -20,7 +20,7 @@ __END__
 ["Binding", :to_s, "Kernel"]
 ["Dir", :to_s, "Kernel"]
 ["Enumerator", :to_s, "Kernel"]
-["IO::Buffer", :==, "Comparable"]
+["IO::Buffer", :==, "IO::Buffer"]
 ["File::Stat", :to_s, "Kernel"]
 ["Dir", :inspect, "Dir"]
 ["Enumerator", :inspect, "Enumerator"]

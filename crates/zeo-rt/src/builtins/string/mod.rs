@@ -892,6 +892,11 @@ ruby_class! {
     // salt), delegated to libc so the output matches the host Ruby exactly.
     // The result is ASCII-8BIT.
     def "crypt" (recv, arg) {
+        crate::builtins::warning::warn_removed_in(
+            "String#crypt",
+            "4.2",
+            "the string-crypt gem",
+        );
         crypt_impl(recv, arg)
     }
     def "ascii_only?" (recv) {

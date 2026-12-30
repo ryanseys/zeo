@@ -590,7 +590,7 @@ fn io_behind(v: &RubyValue) -> Result<Option<RubyValue>, Signal> {
     let out = zeo_rt::dispatch::send_value(v, to_io, &[], None)?;
     if zeo_rt::builtins::io::as_rio(&out).is_none() {
         return Err(zeo_rt::builtins::type_error!(
-            "can't convert {} to IO ({}#to_io gives the wrong type)",
+            "can't convert {} into IO ({}#to_io gives the wrong type)",
             zeo_rt::dispatch::class_name(v.class_id()).unwrap_or("Object".into()),
             zeo_rt::dispatch::class_name(v.class_id()).unwrap_or("Object".into())
         ));

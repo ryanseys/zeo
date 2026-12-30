@@ -187,15 +187,11 @@ crate::cext_fn! {
     /// the C code raises before it can free it itself. MRI hangs it off the
     /// `VALUE` in `*store`; zeo hangs it off the current scope, which
     /// unwinds on the raising path too.
-    fn rb_alloc_tmp_buffer(store: *mut Value, len: isize) -> *mut c_void {
+    ///
+    /// `mark` asks MRI's collector to scan the buffer. zeo's handles pin what
+    /// a scope holds, so there is nothing to scan for.
+    fn rb_alloc_tmp_buffer(store: *mut Value, len: isize, _mark: bool) -> *mut c_void {
         tmp_buffer(store, len.max(0) as usize)
-    }
-
-    fn rb_alloc_tmp_buffer_with_count(store: *mut Value, size: usize, count: usize) -> *mut c_void {
-        let total = size.checked_mul(count).ok_or_else(|| {
-            zeo_rt::builtins::no_memory_error!("buffer size overflow")
-        })?;
-        tmp_buffer(store, total)
     }
 
     /// `rb_free_tmp_buffer(&store)`: free it early. The scope would free it

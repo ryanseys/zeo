@@ -23,4 +23,4 @@ end
 __END__
 TypeError: no implicit conversion of Integer into String
 TypeError: no implicit conversion of Symbol into Integer
-ArgumentError: comparison of Integer with String failed
+ArgumentError: comparison of Integer with String failed: coercion was not possible

@@ -163,10 +163,10 @@ ruby_module! {
     OpenSSL = zeo_abi::OPENSSL_MODULE;
 
     // `VERSION` is the bundled GEM's version (ruby 4.0.6 ships openssl
-    // 4.0.2), independent of the linked library. The library constants
+    // 4.1.0), independent of the linked library. The library constants
     // report the vendored OpenSSL this runtime actually carries; compiled
     // against == running against, so the two version strings agree.
-    const VERSION = RubyValue::Str(crate::string_new("4.0.2".to_string()));
+    const VERSION = RubyValue::Str(crate::string_new("4.1.0".to_string()));
     const OPENSSL_VERSION =
         RubyValue::Str(crate::string_new(openssl::version::version().to_string()));
     const OPENSSL_LIBRARY_VERSION =

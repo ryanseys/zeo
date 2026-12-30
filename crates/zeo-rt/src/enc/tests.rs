@@ -337,7 +337,7 @@ fn unmapped_vendor_bytes_are_valid_characters_that_refuse_transcode() {
         TranscodeError::UndefinedConversion(m, _) => {
             assert_eq!(
                 m,
-                "\"\\x81\" to UTF-8 in conversion from Windows-1252 to UTF-8"
+                "\"\\x81\" from WINDOWS-1252 to UTF-8"
             );
         }
         other => panic!("wrong error: {other:?}"),
@@ -347,7 +347,7 @@ fn unmapped_vendor_bytes_are_valid_characters_that_refuse_transcode() {
         TranscodeError::UndefinedConversion(m, _) => {
             assert_eq!(
                 m,
-                "\"\\x81\" to UTF-8 in conversion from Windows-1252 to UTF-8 to KOI8-R"
+                "\"\\x81\" to UTF-8 in conversion from WINDOWS-1252 to UTF-8 to KOI8-R"
             );
         }
         other => panic!("wrong error: {other:?}"),
@@ -355,7 +355,7 @@ fn unmapped_vendor_bytes_are_valid_characters_that_refuse_transcode() {
 }
 
 #[test]
-fn undefined_conversion_messages_match_crubys_three_shapes() {
+fn undefined_conversion_messages_match_crubys_shapes() {
     let msg = |bytes: &[u8], from, to| match transcode(bytes, from, to, &Default::default(), None)
         .unwrap_err()
     {
@@ -367,12 +367,12 @@ fn undefined_conversion_messages_match_crubys_three_shapes() {
         msg("\u{3042}".as_bytes(), UTF_8, KOI8_R),
         "U+3042 from UTF-8 to KOI8-R"
     );
-    // Direct from UTF-8, windows target: upcased long form.
+    // A windows target is named in capitals.
     assert_eq!(
         msg("\u{044B}".as_bytes(), UTF_8, WINDOWS_1250),
-        "U+044B to WINDOWS-1250 in conversion from UTF-8 to WINDOWS-1250"
+        "U+044B from UTF-8 to WINDOWS-1250"
     );
-    // Pivoted pair: long form, FROM side keeps its requested spelling.
+    // Pivoted pair: the long form.
     assert_eq!(
         msg(&[0xC1], KOI8_R, ISO_8859_2),
         "U+0430 to ISO-8859-2 in conversion from KOI8-R to UTF-8 to ISO-8859-2"

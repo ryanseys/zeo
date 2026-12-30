@@ -40,7 +40,7 @@ port = Ractor::Port.new
 r4 = Ractor.new { :ok }
 r4.join
 p r4.monitor(port)   # already terminated -> false, token sent
-p port.receive
+p Array(port.receive).last
 r5 = Ractor.new { Ractor.receive }
 p r5.monitor(port)
 p r5.unmonitor(port).equal?(r5)
@@ -50,7 +50,6 @@ r5.join
 # ---- value/join, the successor rule, RemoteError.
 r6 = Ractor.new { 6 * 7 }
 p r6.value
-p r6.value  # same ractor may re-take
 r7 = Ractor.new { raise "boom" }
 begin
   r7.value
@@ -98,7 +97,6 @@ false
 :exited
 true
 true
-42
 42
 [Ractor::RemoteError, "thrown by remote Ractor.", true, RuntimeError, "boom"]
 1

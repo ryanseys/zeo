@@ -50,7 +50,7 @@ __END__
 [1, 2]
 "no implicit conversion of Symbol into Integer"
 [1, 2]
-"no implicit conversion from nil to integer"
+"no implicit conversion of nil into Integer"
 [1, 2]
 "no implicit conversion of Array into Integer"
 "no implicit conversion of String into Integer"
@@ -61,6 +61,6 @@ __END__
 ["z"]
 "no implicit conversion of Symbol into Integer"
 ["z"]
-"no implicit conversion from nil to integer"
+"no implicit conversion of nil into Integer"
 ["z"]
 ["z"]

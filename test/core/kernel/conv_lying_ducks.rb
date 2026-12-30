@@ -32,10 +32,10 @@ err { [1] + LiarAry.new }
 err { [1].concat(LiarAry.new) }
 err { "ab" * LiarInt.new }
 __END__
-TypeError: can't convert LiarInt to Integer (LiarInt#to_int gives String)
-TypeError: can't convert LiarInt to Integer (LiarInt#to_int gives String)
-TypeError: can't convert LiarStr to String (LiarStr#to_str gives Integer)
-TypeError: can't convert LiarStr to String (LiarStr#to_str gives Integer)
-TypeError: can't convert LiarAry to Array (LiarAry#to_ary gives String)
-TypeError: can't convert LiarAry to Array (LiarAry#to_ary gives String)
-TypeError: can't convert LiarInt to Integer (LiarInt#to_int gives String)
+TypeError: can't convert LiarInt into Integer (LiarInt#to_int gives String)
+TypeError: can't convert LiarInt into Integer (LiarInt#to_int gives String)
+TypeError: can't convert LiarStr into String (LiarStr#to_str gives Integer)
+TypeError: can't convert LiarStr into String (LiarStr#to_str gives Integer)
+TypeError: can't convert LiarAry into Array (LiarAry#to_ary gives String)
+TypeError: can't convert LiarAry into Array (LiarAry#to_ary gives String)
+TypeError: can't convert LiarInt into Integer (LiarInt#to_int gives String)

@@ -2,7 +2,7 @@
 # `ext-psych` module in zeo-rt, beside it here.
 Gem::Specification.new do |s|
   s.name = "psych"
-  s.version = "5.4.0"
+  s.version = "5.5.4"
   s.summary = "Psych's Ruby-level surface: the error hierarchy."
   s.require_paths = ["lib"]
 end

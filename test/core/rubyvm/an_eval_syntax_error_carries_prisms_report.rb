@@ -46,8 +46,8 @@ F.rb:6: syntax errors found
   4 | a = 1
   5 | a = 1
 > 6 | b +
+    |   ^ unexpected end-of-input, expected a receiver for unary `+`
     |    ^ unexpected end-of-input, assuming it is closing the parent top level context
-    |    ^ unexpected end-of-input; expected an expression after the operator
 ----- "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n1 +"
 F.rb:123: syntax errors found
   121 | 

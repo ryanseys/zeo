@@ -196,8 +196,8 @@ ruby_class! {
             // converter names the interval instead. Probe-verified.
             Some(other) => {
                 return Err(type_error!(
-                    "can't convert {} into Float",
-                    crate::builtins::class_name_of(other)
+                    "no implicit conversion of {} into Float",
+                    crate::builtins::convert_name_of(other)
                 ));
             }
         };

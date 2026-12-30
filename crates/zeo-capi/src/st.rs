@@ -12,9 +12,8 @@
 //! [`StTable`] therefore has exactly those fields in exactly that order, and
 //! `layout.rs`'s test holds it to what a C compiler measured.
 //!
-//! What the header CANNOT promise is `entries` and `bins`: `struct
-//! st_table_entry` is declared and never defined ("defined in st.c"), so no
-//! extension can walk them. They stay null, and the real storage lives in a
+//! What the header CANNOT promise is `entries`: `struct st_table_entry` is declared and never defined ("defined in st.c"), so no
+//! extension can walk it. It stays null, and the real storage lives in a
 //! side table keyed by the header's address. `num_entries` and `type` are
 //! kept truthful because those two are readable.
 //!
@@ -46,11 +45,10 @@ pub struct StTable {
     pub entry_power: u8,
     pub bin_power: u8,
     pub size_ind: u8,
-    pub rebuilds_num: u32,
+    pub rebuilds_num: u8,
+    pub entries_start: u32,
     pub hash_type: *const StHashType,
     pub num_entries: StIndex,
-    pub bins: *mut StIndex,
-    pub entries_start: StIndex,
     pub entries_bound: StIndex,
     pub entries: *mut c_void,
 }
@@ -244,10 +242,9 @@ fn new_table(kind: Kind, ty: *const StHashType) -> *mut StTable {
         bin_power: 0,
         size_ind: 0,
         rebuilds_num: 0,
+        entries_start: 0,
         hash_type: ty,
         num_entries: 0,
-        bins: std::ptr::null_mut(),
-        entries_start: 0,
         entries_bound: 0,
         entries: std::ptr::null_mut(),
     }));

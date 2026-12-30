@@ -39,6 +39,6 @@ int min>max: ArgumentError: min argument must be less than or equal to max argum
 int range bad: ArgumentError: min argument must be less than or equal to max argument
 float ok: 3.5
 float min>max: ArgumentError: min argument must be less than or equal to max argument
-float recv nan: ArgumentError: comparison of Float with 1.0 failed
-float lo nan: ArgumentError: comparison of Float with 2.0 failed
-float hi nan: ArgumentError: comparison of Float with NaN failed
+float recv nan: ArgumentError: comparison of Float with 1.0 failed: comparator returned nil
+float lo nan: ArgumentError: comparison of Float with 2.0 failed: comparator returned nil
+float hi nan: ArgumentError: comparison of Float with NaN failed: comparator returned nil

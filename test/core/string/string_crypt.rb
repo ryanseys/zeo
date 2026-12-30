@@ -31,3 +31,10 @@ abMGUTItM1t0k
 true
 false
 salt too short
+#@ stderr
+core/string/string_crypt.rb:4: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead
+core/string/string_crypt.rb:10: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead
+core/string/string_crypt.rb:10: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead
+core/string/string_crypt.rb:13: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead
+core/string/string_crypt.rb:14: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead
+core/string/string_crypt.rb:21: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead

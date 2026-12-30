@@ -457,9 +457,9 @@ ruby_class! {
         if s.pos >= s.bytes.len() {
             return Ok(RubyValue::Nil);
         }
-        // An empty separator is PARAGRAPH mode: skip the newlines the last
-        // paragraph left behind, then read through the next blank line and
-        // every newline that follows it.
+        // An empty separator is PARAGRAPH mode: skip the newlines in front,
+        // then read through the next blank line. The newlines after it are
+        // consumed and are no part of the line.
         if matches!(&opts.sep, Some(sep) if sep.is_empty()) {
             while s.pos < s.bytes.len() && s.bytes[s.pos] == b'\n' {
                 s.pos += 1;
@@ -469,16 +469,14 @@ ruby_class! {
             }
         }
         let rest = &s.bytes[s.pos..];
+        let mut blank_line = false;
         let mut end = match &opts.sep {
             // A nil separator slurps the rest.
             None => s.bytes.len(),
             Some(sep) if sep.is_empty() => match find_sub(rest, b"\n\n") {
                 Some(i) => {
-                    let mut e = s.pos + i + 2;
-                    while e < s.bytes.len() && s.bytes[e] == b'\n' {
-                        e += 1;
-                    }
-                    e
+                    blank_line = true;
+                    s.pos + i + 2
                 }
                 None => s.bytes.len(),
             },
@@ -486,15 +484,29 @@ ruby_class! {
                 .map(|i| s.pos + i + sep.len())
                 .unwrap_or(s.bytes.len()),
         };
-        if let Some(limit) = opts.limit {
-            end = end.min(s.pos + limit);
+        if let Some(limit) = opts.limit
+            && s.pos + limit < end
+        {
+            end = s.pos + limit;
+            blank_line = false;
         }
         let mut line = s.bytes[s.pos..end].to_vec();
         s.pos = end;
+        while blank_line && s.bytes.get(s.pos) == Some(&b'\n') {
+            s.pos += 1;
+        }
         // Every line HANDED BACK advances the counter `lineno` reports --
         // including the ones `each_line`/`readlines` take through here.
         s.lineno += 1;
-        crate::builtins::io::chomp_line(&mut line, &opts);
+        match &opts.sep {
+            // A paragraph loses its blank line and nothing else.
+            Some(sep) if sep.is_empty() => {
+                if blank_line && opts.chomp {
+                    line.truncate(line.len() - 2);
+                }
+            }
+            _ => crate::builtins::io::chomp_line(&mut line, &opts),
+        }
         Ok(bytes_to_str(&line, s.enc))
     }
     def "each_line" | "each" cfunc (recv, _sep?, _limit?, **_opts, &block) {

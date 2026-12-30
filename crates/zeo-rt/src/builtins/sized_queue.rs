@@ -11,8 +11,7 @@ use crate::builtins::inherited_row;
 use crate::thread::{queue_max, queue_set_max, sized_queue_new};
 use zeo_macros::ruby_class;
 
-/// A blank `SizedQueue` -- bound zero, which is what ruby's `allocate`
-/// reports from `#max`, and UNSEEDED, so `push` refuses instead of blocking
+/// A blank `SizedQueue` -- UNSEEDED, so `push` refuses instead of blocking
 /// forever on room a bound of zero can never give.
 fn sized_queue_allocate() -> RubyValue {
     crate::thread::queue_uninit(true)
@@ -40,20 +39,24 @@ ruby_class! {
 
     // The bound. `Queue` shares the payload field but not these rows, so
     // `Queue.new.max` is the NoMethodError CRuby raises.
-    // Re-init resets the bound (oracle: `q.send(:initialize, 5)` -> max 5).
     private def "initialize"(recv, arg) {
-        crate::thread::queue_mark_initialized(&recv.as_queue_unchecked());
-        inherited_row!(sized_queue, "max=", recv, std::slice::from_ref(arg), None)?;
+        let q = recv.as_queue_unchecked();
+        let max = positive_size(arg_int!(arg))?;
+        if crate::thread::queue_is_initialized(&q) {
+            return Err(crate::builtins::runtime_error!("cannot initialize twice"));
+        }
+        crate::thread::queue_mark_initialized(&q);
+        queue_set_max(&q, max);
         Ok(recv.clone())
     }
     def "max"(recv) {
-        Ok(match queue_max(&recv.as_queue_unchecked()) {
+        Ok(match queue_max(&crate::builtins::queue::live_queue(recv)?) {
             Some(n) => RubyValue::Int(n),
             None => RubyValue::Nil,
         })
     }
     def "max="(recv, arg) {
-        queue_set_max(&recv.as_queue_unchecked(), positive_size(arg_int!(arg))?);
+        queue_set_max(&crate::builtins::queue::live_queue(recv)?, positive_size(arg_int!(arg))?);
         Ok((*arg).clone())
     }
     // CRuby defines `clear` and `num_waiting` on BOTH Queue and SizedQueue,

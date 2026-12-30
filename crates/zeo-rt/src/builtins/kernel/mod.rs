@@ -1390,7 +1390,7 @@ pub(crate) fn sleep_impl(args: &[RubyValue]) -> Result<RubyValue, Signal> {
         Some(other) => {
             return Err(type_error!(
                 "can't convert {} into time interval",
-                crate::builtins::class_name_of(other)
+                crate::builtins::convert_name_of(other)
             ));
         }
     };

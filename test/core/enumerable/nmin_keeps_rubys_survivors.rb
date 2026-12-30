@@ -58,8 +58,8 @@ distinct keys min        [1, 3]
 distinct keys max        [9, 5]
 all equal                [[0, 7], [0, 0], [0, 14], [0, 13]]
 strings                  ["fig", "date"]
-incomparable             ArgumentError: comparison of String with 1 failed
-nil from the block       ArgumentError: comparison of Array with Array failed
+incomparable             ArgumentError: comparison of String with 1 failed: comparator returned nil
+nil from the block       ArgumentError: comparison of Array with Array failed: comparator returned nil
 #@ linux stdout
 min_by(3)                [[0, 3], [0, 0], [0, 6]]
 max_by(3)                [[2, 11], [2, 2], [2, 5]]
@@ -78,5 +78,5 @@ distinct keys min        [1, 3]
 distinct keys max        [9, 5]
 all equal                [[0, 7], [0, 0], [0, 14], [0, 13]]
 strings                  ["fig", "date"]
-incomparable             ArgumentError: comparison of String with 1 failed
-nil from the block       ArgumentError: comparison of Array with Array failed
+incomparable             ArgumentError: comparison of String with 1 failed: comparator returned nil
+nil from the block       ArgumentError: comparison of Array with Array failed: comparator returned nil

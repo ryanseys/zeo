@@ -110,7 +110,7 @@ p Sub.instance_method(:greet).to_s == Sub.instance_method(:greet).inspect
 __END__
 "#<Method: Sub#greet()>"
 "#<Method: Quiet(Base)#greet()>"
-"#<Method: Base#greet()>"
+"#<Method: Sub(Base)#greet()>"
 "#<Method: Speaker(Loud)#shout()>"
 "#<Method: Sig#none()>"
 "#<Method: Sig#req(a, b)>"

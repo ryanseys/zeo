@@ -927,14 +927,14 @@ fn time_secs(v: &RubyValue) -> Result<libc::time_t, Signal> {
             let t = crate::builtins::convert::check_to_time(other)?.ok_or_else(|| {
                 type_error!(
                     "can't convert {} into time",
-                    crate::builtins::class_name_of(other)
+                    crate::builtins::convert_name_of(other)
                 )
             })?;
             match crate::dispatch::send_value(&t, crate::Symbol::intern("to_i"), &[], None)? {
                 RubyValue::Int(i) => Ok(i as libc::time_t),
                 _ => Err(type_error!(
                     "can't convert {} into time",
-                    crate::builtins::class_name_of(other)
+                    crate::builtins::convert_name_of(other)
                 )),
             }
         }
@@ -1333,15 +1333,10 @@ ruby_class! {
     // `File.truncate(path, len)` -- resize to `len` bytes; answers 0.
     def self."truncate" (_recv, arg1, arg2) {
         let path = path_arg(arg1, "truncate")?;
-        let len = &match arg2 {
-            RubyValue::Nil => {
-                return Err(type_error!("no implicit conversion from nil"));
-            }
-            v => crate::builtins::convert::to_index(v)?,
-        };
+        let len = crate::builtins::convert::to_index(arg2)?;
         let f = std::fs::OpenOptions::new().write(true).open(&path)
             .map_err(|e| raise_errno(&e, "rb_file_s_truncate", &path))?;
-        f.set_len((*len).max(0) as u64).map_err(|e| raise_errno(&e, "rb_file_s_truncate", &path))?;
+        f.set_len(len.max(0) as u64).map_err(|e| raise_errno(&e, "rb_file_s_truncate", &path))?;
         Ok(RubyValue::Int(0))
     }
     // `File.absolute_path(path [, base])` -- like `expand_path` but WITHOUT

@@ -388,24 +388,6 @@ crate::cext_fn! {
         to_value(&send(&sc, "clone", &[])?)
     }
 
-    /// `rb_class_descendants(klass)`: every class that inherits from it.
-    /// zeo has no subclass index, so the answer is built by asking each
-    /// known class -- which is what `ObjectSpace.each_object(Class)` does.
-    fn rb_class_descendants(klass: Value) -> Value {
-        let cid = unsafe { super::object::as_class(klass)? };
-        let mut out: Vec<RubyValue> = Vec::new();
-        for name in zeo_rt::dispatch::nested_class_names(zeo_abi::OBJECT_CLASS) {
-            if let Some(v @ RubyValue::Class(other)) =
-                zeo_rt::constants::const_get(zeo_abi::OBJECT_CLASS.0, &name)
-                && other != cid
-                && zeo_rt::dispatch::is_a(other, cid)
-            {
-                out.push(v);
-            }
-        }
-        to_value(&RubyValue::Array(zeo_rt::value::collections::array_new(out)))
-    }
-
     fn rb_define_finalizer(obj: Value, proc: Value) -> Value {
         objspace_call("define_finalizer", &[obj, proc])
     }
@@ -452,13 +434,9 @@ crate::cext_fn! {
         Ok(super::convert::boolean(send(&owner, "const_get", &[name]).is_ok()))
     }
 
-    /// `rb_clear_constant_cache`: MRI invalidates its inline constant cache.
-    /// zeo's constant reads go through a generation counter that every write
-    /// already bumps, so an extension has nothing to invalidate by hand.
-    fn rb_clear_constant_cache() -> () {
-        Ok(())
-    }
-
+    /// MRI invalidates its inline constant cache here. zeo's constant reads
+    /// go through a generation counter that every write already bumps, so an
+    /// extension has nothing to invalidate by hand.
     fn rb_clear_constant_cache_for_id(_id: Id) -> () {
         Ok(())
     }
@@ -508,6 +486,11 @@ crate::cext_fn! {
 
     fn rb_out_of_int(n: c_long) -> () {
         Err(zeo_rt::builtins::range_error!("integer {n} too big to convert to `int'"))
+    }
+
+    fn rb_out_of_long(n: c_long) -> () {
+        let side = if n < 0 { "small" } else { "big" };
+        Err(zeo_rt::builtins::range_error!("integer {n} too {side} to convert to 'long'"))
     }
 
     fn rb_unexpected_type(v: Value, want: c_int) -> () {

@@ -1,7 +1,5 @@
 # `Ractor.new(&proc)` -- a dynamic proc converts like any `&` block
-# argument, and its isolability is decided at Ractor.new TIME with CRuby's
-# plain ArgumentError (only a literal block gets zeo's earlier static
-# check). The proc carries its capture verdict from its creation site.
+# argument.
 pred = proc { |x| x * 2 }
 puts Ractor.new(21, &pred).value
 
@@ -32,16 +30,6 @@ puts Runner.new { |v| v * v }.run(7).value
 doubler = ->(x) { x + x }
 puts Ractor.new(4, &doubler).value
 
-# A proc that captures an outer variable refuses at Ractor.new time,
-# catchably -- never at the proc's creation.
-outer = 1
-bad = proc { outer + 1 }
-begin
-  Ractor.new(&bad)
-rescue ArgumentError => e
-  puts e.message
-end
-
 # `&nil` is "no block" -- the missing-block ArgumentError.
 begin
   Ractor.new(&nil)
@@ -54,7 +42,4 @@ __END__
 2
 49
 8
-can not isolate a Proc because it accesses outer variables (outer).
 must be called with a block
-#@ stderr
-core/thread/ractor_new_with_proc_arg.rb:6: warning: Ractor API is experimental and may change in future versions of Ruby.

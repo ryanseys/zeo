@@ -26,7 +26,7 @@ __END__
 {"v" => 3.0}
 {"v" => "hello"}
 Psych::DisallowedClass: Tried to load unspecified class: Psych::Set
-{"v" => {"a" => 1, "b" => 2}}
+Psych::DisallowedClass: Tried to load unspecified class: Psych::Omap
 Psych::DisallowedClass: Tried to load unspecified class: Symbol
 {"v" => :foo}
 Psych::DisallowedClass: Tried to load unspecified class: OpenStruct

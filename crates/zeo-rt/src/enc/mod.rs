@@ -52,7 +52,7 @@ pub use transcode::{
 };
 pub(crate) mod mb_encode_delta;
 pub(crate) mod titlecase;
-pub(crate) use transcode::{Unit, decode, decode_spans};
+pub(crate) use transcode::{Unit, decode, decode_spans, transcoder_name};
 
 #[cfg(test)]
 mod tests;

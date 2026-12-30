@@ -5,7 +5,7 @@
 # with module_eval on computed strings, which AOT compilation can't express.
 Gem::Specification.new do |s|
   s.name = "fiddle"
-  s.version = "1.1.8"
+  s.version = "1.1.9"
   s.summary = "A libffi wrapper: dlopen, Fiddle::Function, closures."
   s.require_paths = ["lib"]
 end

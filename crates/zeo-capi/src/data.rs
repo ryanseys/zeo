@@ -50,7 +50,8 @@ pub struct DataTypeFns {
     pub dfree: DataFunc,
     pub dsize: Option<unsafe extern "C-unwind" fn(*const c_void) -> usize>,
     pub dcompact: DataFunc,
-    pub reserved: [*mut c_void; 1],
+    pub handle_weak_references: Option<unsafe extern "C-unwind" fn(*mut c_void, *mut c_void)>,
+    pub reserved: [*mut c_void; 7],
 }
 
 #[repr(C)]
@@ -62,10 +63,9 @@ pub struct DataType {
     pub flags: usize,
 }
 
-/// The C-visible half of a [`CData`], laid out as MRI's `struct RTypedData`
-/// and `struct RData` both.
+/// The C-visible half of a [`CData`], laid out as MRI's `struct RTypedData`.
 ///
-/// `RTYPEDDATA(obj)` and `RDATA(obj)` answer a pointer to this, so C reads
+/// `RTYPEDDATA(obj)` answers a pointer to this, so C reads
 /// and writes the object's OWN cell rather than a copy beside it. That is
 /// what makes `RTYPEDDATA(o)->data = p` -- date's `d_lite_marshal_load` after
 /// a `ruby_xrealloc` -- land in the object, and it is why there is no
@@ -79,13 +79,8 @@ pub struct DataType {
 pub struct Cell {
     /// `RBasic`, refilled from the object's handle on every reach.
     basic: [AtomicUsize; 2],
-    /// `RTypedData::fields_obj`, or `RData::dmark`.
-    w1: AtomicUsize,
-    /// `RTypedData::type`, or `RData::dfree`.
-    w2: AtomicUsize,
-    /// `RTypedData::data` and `RData::data`. MRI puts the slot at one offset
-    /// in both structs -- it static-asserts as much -- which is why one cell
-    /// serves them both.
+    fields_obj: AtomicUsize,
+    dtype: AtomicUsize,
     data: AtomicUsize,
 }
 
@@ -95,25 +90,18 @@ impl Cell {
     fn new(data: *mut c_void) -> Cell {
         Cell {
             basic: [AtomicUsize::new(0), AtomicUsize::new(0)],
-            w1: AtomicUsize::new(0),
-            w2: AtomicUsize::new(0),
+            fields_obj: AtomicUsize::new(0),
+            dtype: AtomicUsize::new(0),
             data: AtomicUsize::new(data as usize),
         }
     }
 }
 
-/// A `dmark`/`dfree` as the word MRI's `struct RData` keeps it in. `None` is
-/// a null function pointer, which is what MRI stores for "nothing to do".
-fn fn_word(f: DataFunc) -> usize {
-    f.map_or(0, |p| p as usize)
-}
-
 const _: () = {
     use crate::layout as mri;
     assert!(size_of::<Cell>() == size_of::<mri::RTypedData>());
-    assert!(size_of::<Cell>() == size_of::<mri::RData>());
     assert!(std::mem::offset_of!(Cell, data) == std::mem::offset_of!(mri::RTypedData, data));
-    assert!(std::mem::offset_of!(Cell, data) == std::mem::offset_of!(mri::RData, data));
+    assert!(std::mem::offset_of!(Cell, dtype) == std::mem::offset_of!(mri::RTypedData, type_));
 };
 
 /// A Ruby object whose state is a C struct.
@@ -122,13 +110,7 @@ pub struct CData {
     /// The C-visible cell, which owns the `data` slot. `DATA_PTR(obj) = p` is
     /// a real idiom, and [`Self::slot`] is what C assigns through.
     cell: Cell,
-    /// Null for the untyped `Data_Wrap_Struct` form, which carries its own
-    /// `dmark`/`dfree` instead.
     dtype: *const DataType,
-    /// The untyped form's two functions. MRI deprecates that API and only one
-    /// gem in the census still reaches for it, but a deprecated API that
-    /// silently does nothing is worse than one that works.
-    untyped: (DataFunc, DataFunc),
     frozen: AtomicBool,
     /// Handles the write barrier pinned on this object's behalf -- a
     /// `RB_OBJ_WRITE(self, &p->field, v)` stored `v` in the C struct, where
@@ -148,26 +130,12 @@ unsafe impl Send for CData {}
 unsafe impl Sync for CData {}
 
 impl CData {
-    /// The `TypedData_Wrap_Struct` form.
+    /// What `TypedData_Wrap_Struct` makes. MRI 4.1 has no untyped form.
     pub fn typed(class: ClassId, data: *mut c_void, dtype: *const DataType) -> RObj {
         Self::build(CData {
             class,
             cell: Cell::new(data),
             dtype,
-            untyped: (None, None),
-            frozen: AtomicBool::new(false),
-            retained: parking_lot::Mutex::new(Vec::new()),
-            mark_pinned: parking_lot::Mutex::new(Vec::new()),
-        })
-    }
-
-    /// The untyped `Data_Wrap_Struct` form.
-    pub fn untyped(class: ClassId, data: *mut c_void, mark: DataFunc, free: DataFunc) -> RObj {
-        Self::build(CData {
-            class,
-            cell: Cell::new(data),
-            dtype: std::ptr::null(),
-            untyped: (mark, free),
             frozen: AtomicBool::new(false),
             retained: parking_lot::Mutex::new(Vec::new()),
             mark_pinned: parking_lot::Mutex::new(Vec::new()),
@@ -194,25 +162,17 @@ impl CData {
     /// Only `basic`, `fields_obj` and `type` are written: `data` is the
     /// object's own slot, and rewriting it here would throw away the store an
     /// extension made through `DATA_PTR` on the last reach.
-    ///
-    /// `RDATA(obj)` reads the same cell with `dmark` and `dfree` where the
-    /// typed form keeps `fields_obj` and `type`, which is why the untyped arm
-    /// writes the two function pointers into the same words. MRI's two
-    /// structs disagree about those words in exactly the same way.
     pub fn refill_cell(&self, basic: crate::layout::RBasic) -> *mut crate::layout::RTypedData {
         self.cell.basic[0].store(basic.flags as usize, Ordering::Relaxed);
         self.cell.basic[1].store(basic.klass as usize, Ordering::Relaxed);
-        let (w1, w2) = match self.dtype.is_null() {
-            // `Data_Wrap_Struct`: RData's `dmark` and `dfree`.
-            true => (fn_word(self.untyped.0), fn_word(self.untyped.1)),
-            // `TypedData_Wrap_Struct`: RTypedData's `fields_obj` and `type`.
-            // zeo keeps no ivar slot object, and the descriptor pointer is
-            // untagged because zeo never embeds a payload -- which is the
-            // same thing `RTYPEDDATA_EMBEDDED_P` reads to answer false.
-            false => (super::value::Q_NIL, self.dtype as usize),
-        };
-        self.cell.w1.store(w1, Ordering::Relaxed);
-        self.cell.w2.store(w2, Ordering::Relaxed);
+        // zeo keeps no ivar slot object, and the descriptor pointer is
+        // untagged because zeo never embeds a payload.
+        self.cell
+            .fields_obj
+            .store(super::value::Q_NIL, Ordering::Relaxed);
+        self.cell
+            .dtype
+            .store(self.dtype as usize, Ordering::Relaxed);
         std::ptr::from_ref(&self.cell).cast_mut().cast()
     }
 
@@ -220,26 +180,19 @@ impl CData {
         self.dtype
     }
 
-    pub fn is_typed(&self) -> bool {
-        !self.dtype.is_null()
+    /// The descriptor's functions. `None` where there is no descriptor.
+    fn functions(&self) -> Option<&DataTypeFns> {
+        // SAFETY: see the `unsafe impl Send` note -- the descriptor is a
+        // static in the extension's image.
+        unsafe { self.dtype.as_ref() }.map(|t| &t.function)
     }
 
     fn mark_fn(&self) -> DataFunc {
-        if self.dtype.is_null() {
-            self.untyped.0
-        } else {
-            // SAFETY: see the `unsafe impl Send` note -- the descriptor is a
-            // static in the extension's image.
-            unsafe { (*self.dtype).function.dmark }
-        }
+        self.functions().and_then(|f| f.dmark)
     }
 
     fn free_fn(&self) -> DataFunc {
-        if self.dtype.is_null() {
-            self.untyped.1
-        } else {
-            unsafe { (*self.dtype).function.dfree }
-        }
+        self.functions().and_then(|f| f.dfree)
     }
 
     /// The mark-driven retention half of [`retain_write`]: an OLD-STYLE
@@ -503,7 +456,6 @@ impl RubyObject for CData {
             class: self.class,
             cell: Cell::new(std::ptr::null_mut()),
             dtype: self.dtype,
-            untyped: (self.untyped.0, None),
             frozen: AtomicBool::new(copy_frozen && self.is_frozen()),
             retained: parking_lot::Mutex::new(Vec::new()),
             mark_pinned: parking_lot::Mutex::new(Vec::new()),
@@ -548,7 +500,8 @@ mod tests {
             dfree: Some(no_free),
             dsize: None,
             dcompact: None,
-            reserved: [std::ptr::null_mut()],
+            handle_weak_references: None,
+            reserved: [std::ptr::null_mut(); 7],
         },
         parent: std::ptr::null(),
         data: std::ptr::null_mut(),
@@ -611,7 +564,8 @@ mod tests {
                 dfree: Some(counting_free),
                 dsize: None,
                 dcompact: None,
-                reserved: [std::ptr::null_mut()],
+                handle_weak_references: None,
+                reserved: [std::ptr::null_mut(); 7],
             },
             parent: std::ptr::null(),
             data: std::ptr::null_mut(),

@@ -948,7 +948,7 @@ fn shift(t: &RTime, delta: &RubyValue, sign: i64) -> Result<RubyValue, Signal> {
             None => {
                 return Err(type_error!(
                     "can't convert {} into an exact number",
-                    crate::builtins::class_name_of(other)
+                    crate::builtins::convert_name_of(other)
                 ));
             }
         },
@@ -1006,7 +1006,7 @@ fn exact_seconds(v: &RubyValue) -> Result<(num_bigint::BigInt, num_bigint::BigIn
             Some(n) => exact_seconds(&n),
             None => Err(type_error!(
                 "can't convert {} into an exact number",
-                crate::builtins::class_name_of(other)
+                crate::builtins::convert_name_of(other)
             )),
         },
     }
@@ -1181,51 +1181,130 @@ fn build_civil_time(
     )
 }
 
-/// `Time.new`'s string form: `"YYYY-MM-DD HH:MM:SS[.frac] [offset]"`, where the
-/// offset is `+HH:MM` / `-HH:MM` / `UTC` / `Z`, or absent (local time). A
-/// missing time part is `no time information`; anything else unparseable is
-/// `can't parse: "..."` -- both CRuby's messages.
+/// `Time.new`'s string form, `"YYYY-MM-DD HH:MM:SS[.frac] [offset]"` with a
+/// `T` allowed for the space -- CRuby's `time_init_parse`, message for message.
+/// A lone year is that year's first instant; anything between that and a whole
+/// time is refused for what it lacks.
 fn parse_time_string(input: &str) -> Result<RubyValue, Signal> {
     use num_bigint::BigInt;
+    let b = input.as_bytes();
+    let at = |i: usize| b.get(i).copied().unwrap_or(0);
+    let digits = |from: usize| b[from.min(b.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
     let cant = || arg_error!("can't parse: {input:?}");
-    let mut tokens = input.split_whitespace();
-    let mut date = tokens.next().ok_or_else(cant)?.split('-');
-    let year: i64 = date.next().and_then(|x| x.parse().ok()).ok_or_else(cant)?;
-    let mon: i64 = date.next().and_then(|x| x.parse().ok()).ok_or_else(cant)?;
-    let day: i64 = date.next().and_then(|x| x.parse().ok()).ok_or_else(cant)?;
-    if date.next().is_some() {
+    let (first, last) = (at(0), b.last().copied().unwrap_or(0));
+    if first.is_ascii_whitespace() || last.is_ascii_whitespace() {
         return Err(cant());
     }
-    let Some(time) = tokens.next() else {
+    let sign = usize::from(matches!(first, b'+' | b'-'));
+    let n = digits(sign);
+    if n == 0 {
+        return Err(cant());
+    }
+    if n < 4 {
+        return Err(arg_error!(
+            "year must be 4 or more digits: {}",
+            &input[sign..sign + n]
+        ));
+    }
+    let mut i = sign + n;
+    let year: i64 = input[..i].parse().map_err(|_| cant())?;
+    // The two digits after the separator at `i`.
+    let two = |i: &mut usize, name: &str, max: i64| -> Result<i64, Signal> {
+        if digits(*i + 1) != 2 {
+            let from: String = input[*i + 1..].chars().take(10).collect();
+            let before = at(*i) as char;
+            let after = match before {
+                ':' | '-' => format!(" after '{before}'"),
+                _ => String::new(),
+            };
+            return Err(arg_error!(
+                "two digits {name} is expected{after}: {before}{from}"
+            ));
+        }
+        let v = i64::from(at(*i + 1) - b'0') * 10 + i64::from(at(*i + 2) - b'0');
+        *i += 3;
+        match v > max {
+            true => Err(arg_error!("{name} out of range")),
+            false => Ok(v),
+        }
+    };
+    let (mut mon, mut mday, mut hms) = (1, 1, None);
+    let mut frac = (BigInt::from(0), BigInt::from(1));
+    if i == b.len() {
+        return Ok(build_civil_time(&[year, 1, 1, 0, 0, 0], frac.0, frac.1, None));
+    }
+    if at(i) == b'-' {
+        mon = two(&mut i, "mon", 15)?;
+        if at(i) == b'-' {
+            mday = two(&mut i, "mday", 31)?;
+            if matches!(at(i), b' ' | b'T') && at(i + 1).is_ascii_digit() {
+                let from = i + 1;
+                let part = |i: usize, name: &str| -> Result<(), Signal> {
+                    let seen = &input[from..(i + 1).min(input.len())];
+                    match at(i) {
+                        b'.' => Err(arg_error!("fraction {name} is not supported: {seen}")),
+                        _ => Ok(()),
+                    }
+                };
+                let colon = |i: usize, name: &str| -> Result<(), Signal> {
+                    match at(i) {
+                        b':' => Ok(()),
+                        _ => Err(arg_error!(
+                            "missing {name} part: {}",
+                            input.get(from..i + 1).unwrap_or(&input[from..])
+                        )),
+                    }
+                };
+                let hour = two(&mut i, "hour", 31)?;
+                part(i, "hour")?;
+                colon(i, "min")?;
+                let min = two(&mut i, "min", 63)?;
+                part(i, "min")?;
+                colon(i, "sec")?;
+                let sec = two(&mut i, "sec", 63)?;
+                if at(i) == b'.' {
+                    let n = digits(i + 1);
+                    if n == 0 {
+                        let seen: String = input[i..].chars().take(2).collect();
+                        return Err(arg_error!(
+                            "subsecond expected after dot: {}{seen}",
+                            &input[from..i]
+                        ));
+                    }
+                    // `precision:` is nine digits unless given, and the rest
+                    // are dropped.
+                    let kept = n.min(9);
+                    let text = &input[i + 1..i + 1 + kept];
+                    frac = (
+                        text.parse().map_err(|_| cant())?,
+                        BigInt::from(10).pow(kept as u32),
+                    );
+                    i += 1 + n;
+                }
+                hms = Some((hour, min, sec));
+            }
+        }
+    }
+    let rest = input[i..].trim_ascii_start();
+    let zone = rest.split_ascii_whitespace().next().unwrap_or("");
+    let after = rest[zone.len()..].trim_ascii_start();
+    if !after.is_empty() {
+        return Err(arg_error!("can't parse at: {after}"));
+    }
+    if zone.is_empty() && hms.is_none() {
         return Err(arg_error!("no time information"));
+    }
+    let offset = match zone {
+        "" => None,
+        z => Some(parse_offset(z)?),
     };
-    let (hms, frac_str) = match time.split_once('.') {
-        Some((h, f)) => (h, Some(f)),
-        None => (time, None),
-    };
-    let mut hms = hms.split(':');
-    let hour: i64 = hms.next().and_then(|x| x.parse().ok()).ok_or_else(cant)?;
-    let min: i64 = hms.next().and_then(|x| x.parse().ok()).ok_or_else(cant)?;
-    let sec: i64 = hms.next().and_then(|x| x.parse().ok()).ok_or_else(cant)?;
-    let (frac_num, frac_den) = match frac_str {
-        Some(f) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => (
-            f.parse::<BigInt>().map_err(|_| cant())?,
-            BigInt::from(10).pow(f.len() as u32),
-        ),
-        Some(_) => return Err(cant()),
-        None => (BigInt::from(0), BigInt::from(1)),
-    };
-    let offset = match tokens.next() {
-        None => None,
-        // "UTC"/"Z" mark a UTC time (renders `UTC`); a numeric `+00:00` is a
-        // fixed offset (renders `+0000`) and flows through parse_offset.
-        Some("UTC") | Some("Z") => Some(RTime::UTC),
-        Some(z) => Some(parse_offset(z)?),
-    };
+    let (hour, min, sec) = hms.unwrap_or((0, 0, 0));
+    let whole_day = (hour, min, sec) == (24, 0, 0);
+    validate_civil_parts(&[year, mon, mday, if whole_day { 0 } else { hour }, min, sec])?;
     Ok(build_civil_time(
-        &[year, mon, day, hour, min, sec],
-        frac_num,
-        frac_den,
+        &[year, mon, mday, hour, min, sec],
+        frac.0,
+        frac.1,
         offset,
     ))
 }
@@ -1260,52 +1339,56 @@ fn check_offset(off: i64) -> Result<i32, Signal> {
     Ok(off as i32)
 }
 
-/// A `"+HH:MM"` / `"-HH:MM:SS"` / `"+HHMM"` / `"UTC"` / `"Z"` offset String,
+/// A `"+HH:MM"` / `"-HH:MM:SS"` / `"+HHMM"` / `"UTC"` / `"A"` offset String,
 /// as seconds east of UTC -- `Time.new`'s 7th argument may be spelled any of
-/// those ways. `"UTC"`/`"Z"` answer the [`RTime::UTC`] sentinel rather than a
-/// plain zero: they name UTC ITSELF, so `#utc?` is true and `#zone` is "UTC",
-/// where a `"+00:00"` Time is merely at offset zero.
+/// those ways, a military letter included. `"UTC"`, `"Z"` and a negative zero
+/// answer the [`RTime::UTC`] sentinel rather than a plain zero: they name UTC
+/// ITSELF, so `#utc?` is true and `#zone` is "UTC", where a `"+00:00"` Time is
+/// merely at offset zero.
 fn parse_offset(s: &str) -> Result<i32, Signal> {
     let bad = || {
         arg_error!(
             "\"+HH:MM\", \"-HH:MM\", \"UTC\" or \"A\"..\"I\",\"K\"..\"Z\" expected for utc_offset: {s}"
         )
     };
-    if s.eq_ignore_ascii_case("utc") || s == "Z" || s == "z" {
+    let b = s.as_bytes();
+    if s.eq_ignore_ascii_case("utc") || s == "Z" {
         return Ok(RTime::UTC);
     }
-    let sign = match s.as_bytes().first() {
-        Some(b'+') => 1,
-        Some(b'-') => -1,
+    if let [letter] = *b {
+        let hours = match letter {
+            b'A'..=b'I' => i64::from(letter - b'A') + 1,
+            b'K'..=b'M' => i64::from(letter - b'A'),
+            b'N'..=b'Y' => i64::from(b'M') - i64::from(letter),
+            _ => return Err(bad()),
+        };
+        return check_offset(hours * 3600);
+    }
+    let two = |i: usize, below: u8| match (b[i], b[i + 1]) {
+        (t @ b'0'..=b'9', u @ b'0'..=b'9') if t <= below => {
+            Ok(i64::from(t - b'0') * 10 + i64::from(u - b'0'))
+        }
+        _ => Err(bad()),
+    };
+    let (min, sec) = match b.len() {
+        3 => (None, None),
+        5 => (Some(3), None),
+        7 => (Some(3), Some(5)),
+        6 if b[3] == b':' => (Some(4), None),
+        9 if b[3] == b':' && b[6] == b':' => (Some(4), Some(7)),
         _ => return Err(bad()),
     };
-    let rest = &s[1..];
-    let (h, m, sec): (i64, i64, i64) = if rest.contains(':') {
-        let mut parts = rest.split(':');
-        let num = |p: Option<&str>, d: i64| -> Result<i64, Signal> {
-            match p {
-                None => Ok(d),
-                Some(t) => t.parse().map_err(|_| bad()),
-            }
-        };
-        (
-            num(parts.next(), 0)?,
-            num(parts.next(), 0)?,
-            num(parts.next(), 0)?,
-        )
-    } else {
-        // The COMPACT form: `+HH`, `+HHMM`, `+HHMMSS` (`Time.new(.., "+0900")`).
-        if !rest.bytes().all(|b| b.is_ascii_digit()) || !matches!(rest.len(), 2 | 4 | 6) {
-            return Err(bad());
-        }
-        let at = |i: usize| -> i64 { rest[i..i + 2].parse().unwrap_or(0) };
-        (
-            at(0),
-            if rest.len() >= 4 { at(2) } else { 0 },
-            if rest.len() == 6 { at(4) } else { 0 },
-        )
-    };
-    check_offset(sign * (h * 3600 + m * 60 + sec))
+    let sec = sec.map_or(Ok(0), |i| two(i, b'5'))?;
+    let min = min.map_or(Ok(0), |i| two(i, b'5'))?;
+    if !matches!(b[0], b'+' | b'-') {
+        return Err(bad());
+    }
+    let total = two(1, b'9')? * 3600 + min * 60 + sec;
+    match b[0] {
+        b'-' if total == 0 => Ok(RTime::UTC),
+        b'-' => check_offset(-total),
+        _ => check_offset(total),
+    }
 }
 
 /// A `Time.utc`/`Time.local` 7th argument: sub-second time in MICROSECONDS,
@@ -1331,11 +1414,11 @@ fn subsec_nsec_arg(v: Option<&RubyValue>) -> Result<u32, Signal> {
             Ok((usec * 1000.0) as u32)
         }
         // NOT the generic implicit-conversion shape: CRuby's time argument
-        // check says "can't convert X into an exact number" (class-named --
-        // `Time.at(0, nil)` spells NilClass; oracle-verified).
+        // check says "can't convert X into an exact number" 
+        // (`Time.at(0, nil)` spells nil).
         Some(other) => Err(type_error!(
             "can't convert {} into an exact number",
-            crate::builtins::class_name_of(other)
+            crate::builtins::convert_name_of(other)
         )),
     }
 }
@@ -1787,7 +1870,8 @@ ruby_class! {
             }
             Some(RubyValue::Str(s)) => {
                 let off = parse_offset(&s.lock().to_utf8_lossy())?;
-                Ok(time_value(as_utc - off as i64, 0, Some(off)))
+                let east = if off == RTime::UTC { 0 } else { i64::from(off) };
+                Ok(time_value(as_utc - east, 0, Some(off)))
             }
             Some(other) => Err(type_error!("can't convert {} into an exact number",
                     crate::builtins::convert_name_of(other))),

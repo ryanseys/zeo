@@ -3,7 +3,7 @@
 # CRuby makes between rubylibdir (.rb) and archdir (.so).
 Gem::Specification.new do |s|
   s.name = "zlib"
-  s.version = "3.2.3"
+  s.version = "3.3.3"
   s.summary = "Zlib's exception hierarchy."
   s.require_paths = ["lib"]
 end

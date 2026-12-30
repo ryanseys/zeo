@@ -14,4 +14,4 @@ show { JSON.parse("[1] // c") }
 __END__
 0
 [1]
-[1]
+JSON::ParserError: unexpected token '//' at line 1 column 5

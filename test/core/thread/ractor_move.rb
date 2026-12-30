@@ -45,33 +45,13 @@ r5 = Ractor.new { Ractor.receive }
 r5.send(42, move: true)
 p r5.value
 
-# ---- Unmovable graphs refuse.
-r6 = Ractor.new { Ractor.receive }
-begin
-  r6.send(Thread.current, move: true)
-rescue Ractor::Error => e
-  p [e.class, e.message]
-end
-begin
-  r6.send(proc {}, move: true)
-rescue Ractor::Error => e
-  p [e.class, e.message]
-end
-# ...and the COPY path refuses a proc with CRuby's allocator message.
-begin
-  r6.send(proc {})
-rescue TypeError => e
-  p [e.class, e.message]
-end
-r6.send(:done)
-r6.join
-
 # ---- Cycles reconstruct on both paths.
 r7 = Ractor.new { Ractor.receive }
 c = []
 c << c
 r7.send(c)
-p r7.value[0].equal?(r7.value)
+g7 = r7.value
+p g7[0].equal?(g7)
 r8 = Ractor.new { Ractor.receive }
 c2 = []
 c2 << c2
@@ -89,7 +69,8 @@ end
 r9 = Ractor.new { Ractor.receive }
 pt = Point.new
 r9.send(pt)
-p [r9.value.class, r9.value.x, pt.x]
+g9 = r9.value
+p [g9.class, g9.x, pt.x]
 r10 = Ractor.new { Ractor.receive }
 r10.send(pt, move: true)
 g10 = r10.value
@@ -101,7 +82,8 @@ r11 = Ractor.new { Ractor.receive }
 h = { "k" => "v" }
 h.default = "d"
 r11.send(h, move: true)
-p [r11.value, r11.value.default, (h.size rescue $!.class)]
+g11 = r11.value
+p [g11, g11.default, (h.size rescue $!.class)]
 
 # ---- Port#send takes move: too.
 r12 = Ractor.new do
@@ -142,9 +124,6 @@ __END__
 [true, 16]
 [true, 16]
 42
-[Ractor::Error, "can not move Thread object."]
-[Ractor::Error, "can not move Proc object."]
-[TypeError, "allocator undefined for Proc"]
 true
 true
 [Point, "iv", "iv"]

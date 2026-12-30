@@ -591,20 +591,14 @@ pub fn transcode_run(
                     push_replacement(&mut chunk, opts, state);
                 } else {
                     let escaped: String = raw.iter().map(|b| quote_byte(*b)).collect();
-                    let msg =
-                        if to == crate::enc::table::UTF_8 && transcoder_name(from) == from.name() {
-                            format!("\"{escaped}\" from {} to UTF-8", from.name())
-                        } else {
-                            let tail = if to == crate::enc::table::UTF_8 {
-                                String::new()
-                            } else {
-                                format!(" to {}", transcoder_name(to))
-                            };
-                            format!(
-                                "\"{escaped}\" to UTF-8 in conversion from {} to UTF-8{tail}",
-                                from.name()
-                            )
-                        };
+                    let source = transcoder_name(from);
+                    let msg = match to == crate::enc::table::UTF_8 {
+                        true => format!("\"{escaped}\" from {source} to UTF-8"),
+                        false => format!(
+                            "\"{escaped}\" to UTF-8 in conversion from {source} to UTF-8 to {}",
+                            transcoder_name(to)
+                        ),
+                    };
                     let mut detail = TranscodeDetail::new(from, to);
                     detail.error_bytes = raw;
                     consumed += span;
@@ -753,36 +747,28 @@ fn quote_byte(b: u8) -> String {
 /// windows-125x pages register under UPCASED entry names (`WINDOWS-1252`),
 /// everything else under its canonical name. The name mismatch is also what
 /// selects the long message form below -- both oracle-verified.
-fn transcoder_name(enc: EncodingId) -> String {
+pub(crate) fn transcoder_name(enc: EncodingId) -> String {
     let name = enc.name();
-    if name.starts_with("Windows-125") {
+    let shouted = name.starts_with("mac") || name.starts_with("Windows-") && name != "Windows-31J";
+    if shouted {
         name.to_ascii_uppercase()
     } else {
         name.to_string()
     }
 }
 
-/// The `Encoding::UndefinedConversionError` message, matching CRuby's three
-/// oracle-verified shapes:
-/// - direct from UTF-8, plainly-named target: `U+3042 from UTF-8 to KOI8-R`
-/// - direct from UTF-8, windows target: `U+044B to WINDOWS-1250 in
-///   conversion from UTF-8 to WINDOWS-1250`
-/// - any pivoted pair: `U+0430 to ISO-8859-2 in conversion from KOI8-R to
-///   UTF-8 to ISO-8859-2` (the FROM side keeps its requested spelling).
+/// The `Encoding::UndefinedConversionError` message: `U+3042 from UTF-8 to
+/// KOI8-R` for a direct conversion, and `U+0430 to ISO-8859-2 in conversion
+/// from KOI8-R to UTF-8 to ISO-8859-2` for one that goes through UTF-8.
 fn undef_message(c: char, from: EncodingId, to: EncodingId) -> String {
     let cp = c as u32;
     let to_disp = transcoder_name(to);
-    if from == crate::enc::table::UTF_8 {
-        if to_disp == to.name() {
-            format!("U+{cp:04X} from UTF-8 to {to_disp}")
-        } else {
-            format!("U+{cp:04X} to {to_disp} in conversion from UTF-8 to {to_disp}")
-        }
-    } else {
-        format!(
+    match from == crate::enc::table::UTF_8 {
+        true => format!("U+{cp:04X} from UTF-8 to {to_disp}"),
+        false => format!(
             "U+{cp:04X} to {to_disp} in conversion from {} to UTF-8 to {to_disp}",
-            from.name()
-        )
+            transcoder_name(from)
+        ),
     }
 }
 

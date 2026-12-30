@@ -33,17 +33,16 @@ impl RubyObject for RSslSocket {
         self.frozen.store(true, Ordering::Relaxed)
     }
     fn ivar_values(&self) -> Vec<RubyValue> {
-        self.ivar_pairs().into_iter().map(|(_, v)| v).collect()
+        let mut values: Vec<RubyValue> = self.ivar_pairs().into_iter().map(|(_, v)| v).collect();
+        values.push(self.st.lock().io.clone());
+        values
     }
-    // `@context` then `@io` -- CRuby's own order, and they read through to the
-    // native state rather than the map. Everything after is what `Buffering`
-    // or a subclass stored.
+    // `@context` reads through to the native state rather than the map.
+    // Everything after is what `Buffering` or a subclass stored. The wrapped
+    // IO is native state only: ruby keeps it out of `instance_variables`.
     fn ivar_pairs(&self) -> Vec<(String, RubyValue)> {
         let st = self.st.lock();
-        let mut pairs = vec![
-            ("@context".to_string(), st.ctx.clone()),
-            ("@io".to_string(), st.io.clone()),
-        ];
+        let mut pairs = vec![("@context".to_string(), st.ctx.clone())];
         pairs.extend(
             self.ivars
                 .lock()
@@ -54,7 +53,6 @@ impl RubyObject for RSslSocket {
     }
     fn ivar_get_named(&self, name: &str) -> Option<RubyValue> {
         match name {
-            "io" => Some(self.st.lock().io.clone()),
             "context" => Some(self.st.lock().ctx.clone()),
             _ => self
                 .ivars
@@ -310,8 +308,17 @@ ruby_class! {
         sock_of(recv).st.lock().sync_close = (*arg).clone();
         Ok((*arg).clone())
     }
+    // The buffering layer reads this while a subclass is still being built, so
+    // a receiver with no socket yet is an error rather than a broken promise.
     def "io" | "to_io" (recv) {
-        Ok(sock_of(recv).st.lock().io.clone())
+        let sock = match recv {
+            RubyValue::Object(o) => o.as_any().downcast_ref::<RSslSocket>(),
+            _ => None,
+        };
+        match sock {
+            Some(s) => Ok(s.st.lock().io.clone()),
+            None => Err(crate::builtins::type_error!("uninitialized SSLSocket")),
+        }
     }
 
     def "context" (recv) {

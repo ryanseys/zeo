@@ -912,7 +912,7 @@ fn try_convert(recv: &RubyValue, meth: &str) -> Option<RubyValue> {
 
 fn conversion_error(recv: &RubyValue, meth: &str, tname: &str) -> Signal {
     zeo_rt::builtins::type_error!(
-        "can't convert {} to {tname} ({}#{meth} gives the wrong type)",
+        "can't convert {} into {tname} ({}#{meth} gives the wrong type)",
         zeo_rt::dispatch::class_name(recv.class_id()).unwrap_or("Object".into()),
         zeo_rt::dispatch::class_name(recv.class_id()).unwrap_or("Object".into())
     )

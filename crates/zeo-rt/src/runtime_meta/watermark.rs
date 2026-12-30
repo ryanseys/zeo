@@ -1347,11 +1347,9 @@ pub fn runtime_class_new_with(
         None,
     )?;
     if let Some(b) = body {
-        // The body runs two C frames deep in CRuby (`Class.new` calls
-        // `Class#initialize`, which yields), and a raise from inside it shows
-        // both -- so a backtrace here has to as well.
-        let _new = crate::frames::synthetic_c_frame("Class#new");
-        let _init = crate::frames::synthetic_c_frame("Class#initialize");
+        // The body runs one C frame deep in CRuby, and a raise from inside it
+        // shows that frame.
+        let _new = crate::frames::synthetic_c_frame("Class.new");
         with_body_frame(new_id, || b.call_with_self(&class_val, &[]))?;
     }
     Ok(class_val)

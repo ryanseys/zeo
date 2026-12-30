@@ -73,11 +73,11 @@ __END__
 30
 10
 20
-comparison of Weight with String failed
-comparison of String with Weight failed
-comparison of Weight with String failed
-comparison of String with Weight failed
-comparison of Weight with String failed
+comparison of Weight with String failed: comparator returned nil
+comparison of String with Weight failed: comparator returned nil
+comparison of Weight with String failed: comparator returned nil
+comparison of String with Weight failed: comparator returned nil
+comparison of Weight with String failed: comparator returned nil
 [10, 30]
 [10, 20]
 [30, 20]
@@ -91,11 +91,11 @@ comparison of Weight with String failed
 30
 10
 20
-comparison of String with Weight failed
-comparison of String with Weight failed
-comparison of Weight with String failed
-comparison of String with Weight failed
-comparison of Weight with String failed
+comparison of Weight with String failed: comparator returned nil
+comparison of String with Weight failed: comparator returned nil
+comparison of Weight with String failed: comparator returned nil
+comparison of String with Weight failed: comparator returned nil
+comparison of Weight with String failed: comparator returned nil
 [10, 30]
 [10, 20]
 [30, 20]
