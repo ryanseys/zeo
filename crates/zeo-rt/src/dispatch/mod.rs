@@ -55,6 +55,7 @@ pub use define::{
     eval_define, eval_definee, validate_alias_source, value_class,
 };
 use define::{builtin_class_row, builtin_row, builtin_row_in_chain};
+pub(crate) use errors::{MethodNameError, method_name_error};
 pub use errors::{
     MissingReason, arity_error, coerce_raise_arg, coerce_raise_arg_with_message,
     construct_exception_value, describe_receiver, make_name_error, raise_error,
@@ -92,11 +93,12 @@ pub use reflect::{
     class_method_owner_after, class_method_owner_reported, guard_public_class_method,
     has_notimplement_row, instance_method_names, instance_method_visibility, method_defined,
     method_defined_inherit, method_owner, method_owner_after, object_singleton_visibility,
+    owns_method,
     public_class_method_names, responds_to, responds_to_or_missing, responds_to_value,
     singleton_chain_index_of, undefined_method_names,
 };
 pub(crate) use reflect::{
-    class_method_fn, frozen_ancestors, is_universal_tail, obj_dig, reachable_chain,
+    body_owner, class_method_fn, frozen_ancestors, is_universal_tail, obj_dig, reachable_chain,
 };
 use reflect::{class_receiver_responds, extended_class_method_body};
 pub(crate) use registry::has_display_reopen;

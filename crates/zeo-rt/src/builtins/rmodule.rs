@@ -51,6 +51,7 @@ fn constant_visibility(
 fn method_defined_with_vis(
     recv: &RubyValue,
     arg: &RubyValue,
+    inherit: bool,
     want: crate::dispatch::MethodVisibility,
 ) -> Result<bool, crate::Signal> {
     let name = name_arg(arg)?;
@@ -62,8 +63,9 @@ fn method_defined_with_vis(
     if crate::dispatch::has_notimplement_row(recv, sym) {
         return Ok(false);
     }
-    let vis = crate::dispatch::instance_method_visibility(recv_cid(recv), sym);
-    Ok(vis == Some(want))
+    let cid = recv_cid(recv);
+    let vis = crate::dispatch::instance_method_visibility(cid, sym);
+    Ok(vis == Some(want) && (inherit || crate::dispatch::owns_method(cid, sym)))
 }
 
 /// A Symbol-or-String constant name; TypeError on anything else.
@@ -951,17 +953,17 @@ ruby_class! {
     // `protected_method_defined?` -- true when `name` is an instance method of
     // this exact visibility. A non-method (or a name of another visibility)
     // answers false.
-    def "public_method_defined?" cfunc (recv, arg1, _arg2?) {
+    def "public_method_defined?" cfunc (recv, arg1, arg2?) {
         Ok(RubyValue::Bool(method_defined_with_vis(
-            recv, arg1, crate::dispatch::MethodVisibility::Public)?))
+            recv, arg1, inherit_flag(arg2), crate::dispatch::MethodVisibility::Public)?))
     }
-    def "private_method_defined?" cfunc (recv, arg1, _arg2?) {
+    def "private_method_defined?" cfunc (recv, arg1, arg2?) {
         Ok(RubyValue::Bool(method_defined_with_vis(
-            recv, arg1, crate::dispatch::MethodVisibility::Private)?))
+            recv, arg1, inherit_flag(arg2), crate::dispatch::MethodVisibility::Private)?))
     }
-    def "protected_method_defined?" cfunc (recv, arg1, _arg2?) {
+    def "protected_method_defined?" cfunc (recv, arg1, arg2?) {
         Ok(RubyValue::Bool(method_defined_with_vis(
-            recv, arg1, crate::dispatch::MethodVisibility::Protected)?))
+            recv, arg1, inherit_flag(arg2), crate::dispatch::MethodVisibility::Protected)?))
     }
     // `Module#instance_method(:name)` -> an UnboundMethod for the module/class.
     def "instance_method" (recv, arg) {
@@ -1359,19 +1361,8 @@ ruby_class! {
     def "public_instance_method" (recv, arg) {
         let cid = recv_cid(recv);
         let name = crate::Symbol::intern(&name_arg(arg)?);
-        if crate::dispatch::instance_method_visibility(cid, name)
-            == Some(crate::dispatch::MethodVisibility::Private)
-        {
-            let kind = if crate::dispatch::class_is_module(cid).unwrap_or(false) {
-                "module"
-            } else {
-                "class"
-            };
-            return Err(name_error!(
-                "method '{}' for {kind} '{}' is private",
-                name.name(),
-                crate::dispatch::class_name(cid).unwrap_or_default()
-            ));
+        if let Some(refusal) = crate::builtins::method::not_public(cid, name) {
+            return Err(crate::dispatch::method_name_error(cid, name, refusal));
         }
         crate::builtins::unbound_method::unbound_method_new(cid, arg)
     }
