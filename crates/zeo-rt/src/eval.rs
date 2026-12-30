@@ -762,19 +762,26 @@ struct FileScope {
 
 impl FileScope {
     fn enter() -> FileScope {
-        FileScope {
-            homes: swap_eval_homes(Vec::new()),
-            crefs: swap_cref_stack(Vec::new()),
-            methods: crate::signal::swap_home_stack(Vec::new()),
-        }
+        let mut scope = FileScope {
+            homes: Vec::new(),
+            crefs: Vec::new(),
+            methods: Vec::new(),
+        };
+        scope.swap();
+        scope
+    }
+
+    /// Exchange what is held here with what is current.
+    fn swap(&mut self) {
+        swap_eval_homes(&mut self.homes);
+        swap_cref_stack(&mut self.crefs);
+        crate::signal::swap_home_stack(&mut self.methods);
     }
 }
 
 impl Drop for FileScope {
     fn drop(&mut self) {
-        swap_eval_homes(std::mem::take(&mut self.homes));
-        swap_cref_stack(std::mem::take(&mut self.crefs));
-        crate::signal::swap_home_stack(std::mem::take(&mut self.methods));
+        self.swap();
     }
 }
 
