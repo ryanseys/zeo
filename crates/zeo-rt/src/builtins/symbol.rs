@@ -205,6 +205,30 @@ macro_rules! two_names_row {
 /// (`emit_block_option` routes every `&expr` through
 /// `block_arg_to_proc`).
 pub(crate) fn symbol_to_proc(name: Symbol) -> RubyValue {
+    symbol_proc(name, move |recv, rest, block| {
+        crate::dispatch::send_value(recv, name, rest, block)
+    })
+}
+
+/// [`symbol_to_proc`] for a `&:name` written where a `using` is active: the
+/// proc calls with the refinements of the site that wrote it.
+pub(crate) fn refined_symbol_to_proc(
+    name: Symbol,
+    box_id: u32,
+    candidates: Vec<(crate::ClassId, crate::ClassId, bool)>,
+) -> RubyValue {
+    symbol_proc(name, move |recv, rest, block| {
+        crate::dispatch::refined_send_dynamic(box_id, recv, name, rest, block, &candidates, false)
+    })
+}
+
+fn symbol_proc(
+    name: Symbol,
+    call: impl Fn(&RubyValue, &[RubyValue], Option<RubyValue>) -> Result<RubyValue, crate::Signal>
+    + Send
+    + Sync
+    + 'static,
+) -> RubyValue {
     // CRuby reports `:name.to_proc.arity` as -2 (one required receiver plus
     // optional trailing args), and `:name.to_proc.lambda?` as true.
     // Built with the BLOCK-aware constructor: a symbol proc forwards whatever
@@ -216,7 +240,7 @@ pub(crate) fn symbol_to_proc(name: Symbol) -> RubyValue {
             let Some((recv, rest)) = args.split_first() else {
                 return Err(arg_error!("no receiver given"));
             };
-            crate::dispatch::send_value(recv, name, rest, block)
+            call(recv, rest, block)
         },
         RubyValue::Nil,
         -2,

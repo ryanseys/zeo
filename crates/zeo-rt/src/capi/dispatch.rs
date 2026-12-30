@@ -1179,14 +1179,7 @@ pub unsafe extern "C" fn zeo_rt_reflect_dispatch_in(
     n_ids: usize,
     out: *mut RubyValue,
 ) -> i32 {
-    use crate::dispatch::Reflect;
-    let entry = match entry {
-        zeo_abi::abi::REFLECT_SEND => Reflect::Send,
-        zeo_abi::abi::REFLECT_PUBLIC_SEND => Reflect::PublicSend,
-        zeo_abi::abi::REFLECT_RESPOND_TO => Reflect::RespondTo,
-        zeo_abi::abi::REFLECT_METHOD => Reflect::Method,
-        other => panic!("reflect_dispatch_in: unknown entry {other}"),
-    };
+    let entry = crate::dispatch::Reflect::from_abi(entry);
     let cands = unsafe { refine_candidates(ids, n_ids) };
     let (args, block) = unsafe { call_views(argv, argc, blk) };
     let r = ||
@@ -1215,14 +1208,7 @@ pub unsafe extern "C" fn zeo_rt_eval_reflect_dispatch(
     n_slots: usize,
     out: *mut RubyValue,
 ) -> i32 {
-    use crate::dispatch::Reflect;
-    let entry = match entry {
-        zeo_abi::abi::REFLECT_SEND => Reflect::Send,
-        zeo_abi::abi::REFLECT_PUBLIC_SEND => Reflect::PublicSend,
-        zeo_abi::abi::REFLECT_RESPOND_TO => Reflect::RespondTo,
-        zeo_abi::abi::REFLECT_METHOD => Reflect::Method,
-        other => panic!("reflect_dispatch_in: unknown entry {other}"),
-    };
+    let entry = crate::dispatch::Reflect::from_abi(entry);
     let slots = if n_slots == 0 {
         &[][..]
     } else {

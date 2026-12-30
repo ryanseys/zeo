@@ -828,6 +828,9 @@ ruby_class! {
             (class_name(m.home), '.', owner.filter(|&o| o != m.home))
         } else if let RubyValue::Class(cid) = m.recv {
             (format!("#<Class:{}>", class_name(cid)), '#', owner)
+        } else if crate::dispatch::refinement_of(m.home).is_some() {
+            // `method` seats a refined name on the refinement itself.
+            (class_name(m.recv.class_id()), '#', Some(m.home))
         } else {
             (class_name(m.home), '#', owner.filter(|&o| o != m.home))
         };

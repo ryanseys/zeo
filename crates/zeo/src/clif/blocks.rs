@@ -1199,7 +1199,10 @@ pub(crate) fn block_arg_ptr(fx: &mut Fx, block_arg: NodeId) -> CResult<ir::Value
     }
     let conv_ss = fx.temp_slot();
     let conv = fx.slot_addr(conv_ss, 0);
-    let status = fx.call_status("zeo_rt_block_arg_to_proc", &[vp, conv]);
+    let status = match super::refine::block_arg_status(fx, block_arg, vp, conv) {
+        Some(status) => status,
+        None => fx.call_status("zeo_rt_block_arg_to_proc", &[vp, conv]),
+    };
     fx.fallible(status);
     let fl = MemFlagsData::trusted();
     let tag =

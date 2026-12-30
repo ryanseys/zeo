@@ -141,37 +141,54 @@ pub fn refinement_home(
     };
     // A singleton entry is nearer than every instance one: a class's own
     // methods are looked up before `Class`'s.
-    let mut nearest: Option<((bool, usize), ClassId, ClassId)> = None;
-    for &(target, holder, singleton) in candidates {
-        let chain = if singleton { class } else { Some(instance) };
-        let Some(at) = chain.and_then(|c| c.iter().position(|&a| a == target)) else {
-            continue;
-        };
-        let at = (!singleton, at);
-        if nearest.is_none_or(|(best, ..)| at < best) && holder_defines(holder, name) {
-            nearest = Some((at, target, holder));
-        }
-    }
-    let ((plain, at), target, holder) = nearest?;
-    // The refined class itself is asked after its refinement, and so is a
-    // module it prepends, which is what `prepended` steps over.
-    let below = |chain: &[ClassId], owner: ClassId| {
-        let prepended = ancestors_of_value(target)
-            .iter()
-            .take_while(|&&a| a != target);
-        chain[..at].contains(&owner) && !prepended.into_iter().any(|&p| p == owner)
-    };
+    let ((plain, at), target, holder) =
+        nearest_refinement(name, candidates, |target, singleton| {
+            let chain = if singleton { class? } else { instance };
+            let at = chain.iter().position(|&a| a == target)?;
+            Some((!singleton, at))
+        })?;
     let shadowed = if plain {
         object_singleton_visibility(recv, name).is_some()
             || matches!(recv, RubyValue::Class(c) if class_method_owner(*c, name).is_some())
-            || (at > 0 && method_owner(recv.class_id(), name).is_some_and(|o| below(instance, o)))
+            || method_owner(recv.class_id(), name)
+                .is_some_and(|o| stands_below(instance, at, target, o))
     } else {
         let (RubyValue::Class(c), Some(chain)) = (recv, class) else {
             return None;
         };
-        at > 0 && class_method_owner(*c, name).is_some_and(|o| below(chain, o))
+        class_method_owner(*c, name).is_some_and(|o| stands_below(chain, at, target, o))
     };
     (!shadowed).then_some((target, holder))
+}
+
+/// The candidate defining `name` whose refined class `seat` places nearest,
+/// with that place and the class. Candidates tie in activation order.
+fn nearest_refinement<P: Ord + Copy>(
+    name: Symbol,
+    candidates: &[(ClassId, ClassId, bool)],
+    seat: impl Fn(ClassId, bool) -> Option<P>,
+) -> Option<(P, ClassId, ClassId)> {
+    let mut nearest: Option<(P, ClassId, ClassId)> = None;
+    for &(target, holder, singleton) in candidates {
+        let Some(at) = seat(target, singleton) else {
+            continue;
+        };
+        if nearest.is_none_or(|(best, ..)| at < best) && holder_defines(holder, name) {
+            nearest = Some((at, target, holder));
+        }
+    }
+    nearest
+}
+
+/// Whether `owner` comes before the refined class `target`, which sits at
+/// `chain[at]`. A module `target` PREPENDS does not count although `chain`
+/// lists it first: ruby asks the refinement before the prepended module.
+fn stands_below(chain: &[ClassId], at: usize, target: ClassId, owner: ClassId) -> bool {
+    chain[..at].contains(&owner)
+        && !ancestors_of_value(target)
+            .iter()
+            .take_while(|&&a| a != target)
+            .any(|&prepended| prepended == owner)
 }
 
 /// Whether refinement holder `holder` supplies `name` -- its compiled rows, or
@@ -369,6 +386,40 @@ pub fn refined_method(
             crate::MethodKind::Instance,
         )),
         None => crate::builtins::method::method_new(recv, &RubyValue::Symbol(name)),
+    }
+}
+
+/// `Mod.instance_method(name)` at a site some `using` covers, by
+/// [`refinement_home`]'s rule with the module's own ancestry for the chain.
+pub(super) fn refined_instance_method(
+    recv: &RubyValue,
+    entry: Reflect,
+    args: &[RubyValue],
+    name: Symbol,
+    candidates: &[(ClassId, ClassId, bool)],
+) -> Result<RubyValue, Signal> {
+    let RubyValue::Class(cid) = recv else {
+        unreachable!("`Reflect::is_builtin_for` admits only a class here")
+    };
+    let chain = ancestors_of_value(*cid);
+    let nearest = nearest_refinement(name, candidates, |target, singleton| {
+        (!singleton).then(|| chain.iter().position(|&a| a == target))?
+    });
+    let refined = nearest.filter(|&(at, target, _)| {
+        !method_owner(*cid, name).is_some_and(|o| stands_below(chain, at, target, o))
+    });
+    let public = entry == Reflect::PublicInstanceMethod;
+    let hidden = |holder| {
+        matches!(
+            instance_method_visibility(holder, name),
+            Some(MethodVisibility::Private | MethodVisibility::Protected)
+        )
+    };
+    match refined {
+        Some((_, _, holder)) if !(public && hidden(holder)) => {
+            crate::builtins::unbound_method::unbound_method_new(holder, &RubyValue::Symbol(name))
+        }
+        _ => send_value_in(0, recv, entry.symbol(), args, None),
     }
 }
 

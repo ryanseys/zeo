@@ -220,6 +220,9 @@ fn definition(um: &RUnboundMethod) -> crate::method_meta::Definition {
 /// reaches the same test through a singleton `methclass`.
 fn bind_target(um: &RUnboundMethod, obj: &RubyValue) -> Result<RubyValue, Signal> {
     let owner = um.owner().unwrap_or(um.class_id);
+    // A refinement is a module too, but its method still wants a receiver of
+    // the class it refines.
+    let owner = crate::dispatch::refinement_of(owner).map_or(owner, |(_, refined)| refined);
     let ok = crate::dispatch::class_is_module(owner).unwrap_or(false)
         || match um.kind {
             // `is_a_value`, not `is_a`: reaching a class method through

@@ -18,17 +18,73 @@ pub enum Reflect {
     PublicSend,
     RespondTo,
     Method,
+    InstanceMethod,
+    PublicInstanceMethod,
+    UsedModules,
+    UsedRefinements,
+    BlockArg,
 }
 
 impl Reflect {
+    /// The entry a compiled site passes as `zeo_abi::abi::REFLECT_*`.
+    pub(crate) fn from_abi(entry: u8) -> Reflect {
+        use zeo_abi::abi;
+        match entry {
+            abi::REFLECT_SEND => Reflect::Send,
+            abi::REFLECT_PUBLIC_SEND => Reflect::PublicSend,
+            abi::REFLECT_RESPOND_TO => Reflect::RespondTo,
+            abi::REFLECT_METHOD => Reflect::Method,
+            abi::REFLECT_INSTANCE_METHOD => Reflect::InstanceMethod,
+            abi::REFLECT_PUBLIC_INSTANCE_METHOD => Reflect::PublicInstanceMethod,
+            abi::REFLECT_USED_MODULES => Reflect::UsedModules,
+            abi::REFLECT_USED_REFINEMENTS => Reflect::UsedRefinements,
+            abi::REFLECT_BLOCK_ARG => Reflect::BlockArg,
+            other => panic!("reflect_dispatch_in: unknown entry {other}"),
+        }
+    }
+
     /// The name as WRITTEN, which is both what the MRO is asked about and
     /// what an ordinary call dispatches when the answer is "shadowed".
-    fn symbol(self) -> Symbol {
+    pub(super) fn symbol(self) -> Symbol {
         match self {
             Reflect::Send => crate::symbol::wk::send(),
             Reflect::PublicSend => crate::symbol::wk::public_send(),
             Reflect::RespondTo => crate::symbol::wk::respond_to(),
             Reflect::Method => crate::symbol::wk::method(),
+            Reflect::InstanceMethod => Symbol::intern("instance_method"),
+            Reflect::PublicInstanceMethod => Symbol::intern("public_instance_method"),
+            Reflect::UsedModules => Symbol::intern("used_modules"),
+            Reflect::UsedRefinements => Symbol::intern("used_refinements"),
+            Reflect::BlockArg => Symbol::intern("to_proc"),
+        }
+    }
+
+    /// Whether `recv` resolves the written name to the builtin this entry
+    /// stands for, rather than to a definition of its own.
+    fn is_builtin_for(self, recv: &RubyValue) -> bool {
+        let written = self.symbol();
+        let instance = || method_owner(recv.class_id(), written);
+        match self {
+            Reflect::Send | Reflect::PublicSend | Reflect::RespondTo | Reflect::Method => {
+                matches!(
+                    instance(),
+                    Some(KERNEL_CLASS) | Some(BASIC_OBJECT_CLASS) | None
+                )
+            }
+            Reflect::InstanceMethod | Reflect::PublicInstanceMethod => {
+                matches!(recv, RubyValue::Class(c) if class_method_owner(*c, written).is_none())
+                    && instance() == Some(zeo_abi::MODULE_CLASS)
+            }
+            Reflect::UsedModules | Reflect::UsedRefinements => {
+                matches!(recv, RubyValue::Class(c)
+                    if class_method_owner(*c, written) == Some(zeo_abi::MODULE_CLASS))
+            }
+            // Only the Symbol conversion looks at refinements, and only
+            // while `Symbol#to_proc` is ruby's own.
+            Reflect::BlockArg => {
+                matches!(recv, RubyValue::Symbol(_))
+                    && value_method(zeo_abi::SYMBOL_CLASS, 0, written).is_none()
+            }
         }
     }
 }
@@ -45,7 +101,7 @@ impl Reflect {
 /// calls for.
 ///
 /// `candidates` are the refinements active at the site, empty where there are
-/// none. All three entries honour a refinement in real Ruby, and a receiver
+/// none. Every entry honours a refinement in real Ruby, and a receiver
 /// whose class is only known at run time is exactly where the compiler cannot
 /// fold that away.
 pub fn reflect_dispatch_in(
@@ -56,13 +112,38 @@ pub fn reflect_dispatch_in(
     block: Option<RubyValue>,
     candidates: &[(ClassId, ClassId, bool)],
 ) -> Result<RubyValue, Signal> {
-    let written = entry.symbol();
-    let shadowed = !matches!(
-        method_owner(recv.class_id(), written),
-        Some(KERNEL_CLASS) | Some(BASIC_OBJECT_CLASS) | None
-    );
-    if shadowed {
-        return send_value_in(box_id, recv, written, args, block);
+    if !entry.is_builtin_for(recv) {
+        if entry == Reflect::BlockArg {
+            return Ok(crate::rproc::block_arg_to_proc(recv.clone())?.unwrap_or(RubyValue::Nil));
+        }
+        return send_value_in(box_id, recv, entry.symbol(), args, block);
+    }
+    let classes = |ids: Vec<ClassId>| {
+        let values = ids.into_iter().map(RubyValue::Class).collect();
+        Ok(RubyValue::Array(crate::array_new(values)))
+    };
+    let holders = || candidates.iter().map(|&(_, holder, _)| holder);
+    match (entry, recv) {
+        (Reflect::UsedRefinements, _) => return classes(holders().collect()),
+        // A module that refines nothing leaves no candidate behind, and ruby
+        // does not list it either.
+        (Reflect::UsedModules, _) => {
+            let mut modules: Vec<ClassId> = Vec::new();
+            for (module, _) in holders().filter_map(refinement_of) {
+                if !modules.contains(&module) {
+                    modules.push(module);
+                }
+            }
+            return classes(modules);
+        }
+        (Reflect::BlockArg, RubyValue::Symbol(name)) => {
+            return Ok(crate::builtins::symbol::refined_symbol_to_proc(
+                *name,
+                box_id,
+                candidates.to_vec(),
+            ));
+        }
+        _ => {}
     }
     let Some((target, rest)) = args.split_first() else {
         return Err(match entry {
@@ -99,6 +180,12 @@ pub fn reflect_dispatch_in(
             candidates,
         )?)),
         Reflect::Method => refined_method(recv, target, candidates),
+        Reflect::InstanceMethod | Reflect::PublicInstanceMethod => {
+            send_value::refined_instance_method(recv, entry, args, target, candidates)
+        }
+        Reflect::UsedModules | Reflect::UsedRefinements | Reflect::BlockArg => {
+            unreachable!("answered above: none of the three takes a method name")
+        }
     }
 }
 

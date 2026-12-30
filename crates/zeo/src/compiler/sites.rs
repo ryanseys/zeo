@@ -239,6 +239,15 @@ impl Compiler {
                     .map(|r| (r.target, r.holder, r.singleton)),
             );
         }
+        // A module already in use keeps its place when a second `using` names
+        // it, so the EARLIEST activation of each refinement counts.
+        let mut at = 0;
+        while at < out.len() {
+            match out[at + 1..].contains(&out[at]) {
+                true => drop(out.remove(at)),
+                false => at += 1,
+            }
+        }
         out
     }
 

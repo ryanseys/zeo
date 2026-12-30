@@ -322,22 +322,67 @@ fn reflect_entry(
     block: Option<NodeId>,
     block_arg: Option<NodeId>,
 ) -> Option<u8> {
-    use zeo_abi::abi::{REFLECT_METHOD, REFLECT_PUBLIC_SEND, REFLECT_RESPOND_TO, REFLECT_SEND};
+    use zeo_abi::abi::*;
     if !kwargs.is_empty()
         || block_arg.is_some()
-        || args.is_empty()
         || args.iter().any(|a| matches!(a, ArrayElem::Splat(_)))
     {
         return None;
     }
     let no_block = block.is_none();
     Some(match name {
+        "used_modules" if args.is_empty() && no_block => REFLECT_USED_MODULES,
+        "used_refinements" if args.is_empty() && no_block => REFLECT_USED_REFINEMENTS,
+        _ if args.is_empty() => return None,
         "send" | "__send__" => REFLECT_SEND,
         "public_send" => REFLECT_PUBLIC_SEND,
         "respond_to?" if args.len() <= 2 && no_block => REFLECT_RESPOND_TO,
         "method" if args.len() == 1 && no_block => REFLECT_METHOD,
+        "instance_method" if args.len() == 1 && no_block => REFLECT_INSTANCE_METHOD,
+        "public_instance_method" if args.len() == 1 && no_block => {
+            REFLECT_PUBLIC_INSTANCE_METHOD
+        }
         _ => return None,
     })
+}
+
+/// The Proc (or nil) a `&expr` argument at `site` converts to where a `using`
+/// covers it, written to `out`: a Symbol calls with the refinements active
+/// here. `None` leaves an unrefined site on the ordinary conversion, and a
+/// literal `&:name` nothing refines is one.
+pub(crate) fn block_arg_status(
+    fx: &mut Fx,
+    site: NodeId,
+    value: cranelift_codegen::ir::Value,
+    out: cranelift_codegen::ir::Value,
+) -> Option<cranelift_codegen::ir::Value> {
+    let slots = fx.an.compiler.eval_activations_at(site);
+    let active = match &fx.an.compiler.hir[site] {
+        HirNode::SymbolLit(name) => {
+            let name = name.clone();
+            candidates(fx, site, &name)
+        }
+        _ => fx.an.compiler.refinements_active_at(site),
+    };
+    let set = match (slots.is_empty(), active.is_empty()) {
+        (false, _) => Cands::Slots(&slots),
+        (true, false) => Cands::Static(&active),
+        (true, true) => return None,
+    };
+    let (ids_ptr, n_ids) = set.table(fx);
+    let zero_box = fx.box_v();
+    let entry = fx.b.ins().iconst(
+        types::I8,
+        i64::from(zeo_abi::abi::REFLECT_BLOCK_ARG),
+    );
+    let null = fx.b.ins().iconst(fx.em.ptr, 0);
+    let argc = fx.b.ins().iconst(fx.em.ptr, 0);
+    Some(fx.call_status(
+        set.reflect_entry(),
+        &[
+            zero_box, value, entry, null, argc, null, ids_ptr, n_ids, out,
+        ],
+    ))
 }
 
 fn lower_reflect(
