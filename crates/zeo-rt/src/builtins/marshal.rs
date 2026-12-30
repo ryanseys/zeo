@@ -1437,10 +1437,21 @@ fn enc_from_ivar(name: &str, val: &RubyValue) -> Option<EncodingId> {
 /// A class's name for the stream, or a TypeError. A dump names the class so
 /// `Marshal.load` can find it again -- which an ANONYMOUS class (an unassigned
 /// `Class.new`/`Struct.new`, a singleton class) has no way to be, so CRuby
-/// refuses to write one rather than emit a reference nothing can resolve.
+/// refuses to write one rather than emit a reference nothing can resolve. A name
+/// from `set_temporary_name`, or from a constant of an anonymous module, is no
+/// better.
 fn nameable(cid: crate::ClassId) -> Result<String, Signal> {
-    if let Some(name) = crate::dispatch::class_real_name(cid) {
-        return Ok(name);
+    let temporary = crate::runtime_meta::temporary_class_name(cid);
+    match temporary {
+        Some(name) if !name.starts_with('#') => {
+            return Err(crate::builtins::arg_error!("undefined class/module {name}"));
+        }
+        Some(_) => {}
+        None => {
+            if let Some(name) = crate::dispatch::class_real_name(cid) {
+                return Ok(name);
+            }
+        }
     }
     let rendered = class_name(cid).unwrap_or_default();
     // A SINGLETON class gets its own wording, and no rendering at all -- CRuby
