@@ -74,15 +74,18 @@ jobs:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.os || 'macos-15' }}
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/rust
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.143
+      # The runner's own ruby is another version, and the pure-gem tests run
+      # their ports under the pinned one. The action reads `.ruby-version`.
+      - uses: ruby/setup-ruby@v1
       - uses: ./.github/actions/deps
       - run: cargo build --workspace
       - run: cargo nextest run -P full --no-fail-fast
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: junit-macos
@@ -100,7 +103,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/rust
       - uses: ./.github/actions/deps
 

@@ -309,10 +309,10 @@ fn current_thread_opt() -> Option<RThread> {
 }
 
 /// Marks the calling Ruby thread blocked for as long as it lives -- see
-/// [`ThreadData::blocking`]. Taken by [`crate::gvl::without_gvl`], which is
-/// the wrapper every potentially blocking primitive goes through, so one
-/// site covers Queue, SizedQueue, Mutex, `sleep`, `#join`,
-/// ConditionVariable, the Ractor ports and the IO syscalls alike.
+/// [`ThreadData::blocking`]. Taken by [`crate::gvl::without_gvl`], the wrapper
+/// a primitive that is about to block goes through, so one site covers
+/// `sleep`, `#join`, ConditionVariable, the Ractor ports and the IO syscalls.
+/// Mutex and the queues take it themselves, and only once they have to wait.
 pub struct BlockGuard(Option<RThread>);
 
 pub fn block_guard() -> BlockGuard {
@@ -1075,7 +1075,7 @@ pub fn mutex_lock(m: &RMutex) -> Result<(), WaitFailure> {
     // released (free otherwise) -- a waiter holding the scheduling lock
     // would starve the very owner it waits on. The recursive-lock check
     // lives inside so the read and the park see one consistent owner.
-    crate::gvl::without_gvl(|| {
+    crate::gvl::without_gvl_awake(|| {
         let mut owner = m.owner.lock();
         if *owner == Some(me) {
             return Err(WaitFailure::Thread("deadlock; recursive locking"));
@@ -1087,6 +1087,7 @@ pub fn mutex_lock(m: &RMutex) -> Result<(), WaitFailure> {
             return Ok(());
         }
         let wait = crate::gvl::deadlock::SupervisedWait::enter();
+        let _asleep = block_guard();
         while owner.is_some() {
             if !wait.slice(&m.freed, &mut owner) {
                 return Err(WaitFailure::Deadlock);
@@ -1247,7 +1248,7 @@ pub fn queue_push(q: &RQueue, value: RubyValue) -> Result<(), WaitFailure> {
     // still holding the queue guard inverts lock order against a holder
     // trying to lock this same queue -- the armed-mode gate found exactly
     // that deadlock on the SizedQueue back-pressure tests.
-    crate::gvl::without_gvl(|| queue_push_locked(q, value))
+    crate::gvl::without_gvl_awake(|| queue_push_locked(q, value))
 }
 
 fn queue_push_locked(q: &RQueue, value: RubyValue) -> Result<(), WaitFailure> {
@@ -1255,6 +1256,7 @@ fn queue_push_locked(q: &RQueue, value: RubyValue) -> Result<(), WaitFailure> {
     // Built lazily: an unbounded queue, or one with room, never blocks and
     // must not pay for the registration.
     let mut wait: Option<crate::gvl::deadlock::SupervisedWait> = None;
+    let mut asleep: Option<BlockGuard> = None;
     loop {
         if inner.closed {
             return Err(WaitFailure::Closed);
@@ -1264,6 +1266,7 @@ fn queue_push_locked(q: &RQueue, value: RubyValue) -> Result<(), WaitFailure> {
         match inner.max {
             Some(m) if inner.items.len() >= m => {
                 let w = wait.get_or_insert_with(crate::gvl::deadlock::SupervisedWait::enter);
+                asleep.get_or_insert_with(block_guard);
                 q.waiting.fetch_add(1, Ordering::Relaxed);
                 // Supervised: with every other thread blocked, no pop can
                 // free the slot this push waits for, and CRuby raises
@@ -1293,7 +1296,7 @@ pub fn queue_pop(q: &RQueue) -> Result<RubyValue, Signal> {
     // Whole lock-wait-take section under one armed-Gvl release -- see
     // `queue_push` for the lock-order rationale (the Gvl must never be
     // re-acquired while the queue's own guard is held).
-    crate::gvl::without_gvl(|| queue_pop_locked(q))
+    crate::gvl::without_gvl_awake(|| queue_pop_locked(q))
 }
 
 /// `Queue#pop(true)` -- take a queued value or raise, never wait.
@@ -1318,8 +1321,9 @@ pub fn queue_pop_nonblock(q: &RQueue) -> Result<RubyValue, WaitFailure> {
 pub fn queue_pop_timeout(q: &RQueue, limit: Duration) -> Result<Option<RubyValue>, Signal> {
     check_interrupt()?;
     let deadline = std::time::Instant::now() + limit;
-    crate::gvl::without_gvl(|| {
+    crate::gvl::without_gvl_awake(|| {
         let mut inner = q.inner.lock();
+        let mut asleep: Option<BlockGuard> = None;
         loop {
             if let Some(v) = inner.items.pop_front() {
                 crate::gvl::deadlock::note_progress();
@@ -1333,6 +1337,7 @@ pub fn queue_pop_timeout(q: &RQueue, limit: Duration) -> Result<Option<RubyValue
             if now >= deadline {
                 return Ok(None);
             }
+            asleep.get_or_insert_with(block_guard);
             q.waiting.fetch_add(1, Ordering::Relaxed);
             let slice = Duration::from_millis(2).min(deadline - now);
             let _ = q.not_empty.wait_for(&mut inner, slice);
@@ -1351,6 +1356,7 @@ fn queue_pop_locked(q: &RQueue) -> Result<RubyValue, Signal> {
     // deadlock verdict for as long as it lasts.
     let _waiting = crate::gvl::deadlock::Waiting::enter();
     let mut inner = q.inner.lock();
+    let mut asleep: Option<BlockGuard> = None;
     loop {
         if let Some(v) = inner.items.pop_front() {
             // A freed slot may unblock a `SizedQueue` pusher.
@@ -1361,6 +1367,7 @@ fn queue_pop_locked(q: &RQueue) -> Result<RubyValue, Signal> {
         if inner.closed {
             return Ok(RubyValue::Nil);
         }
+        asleep.get_or_insert_with(block_guard);
         q.waiting.fetch_add(1, Ordering::Relaxed);
         let _ = q.not_empty.wait_for(&mut inner, Duration::from_millis(2));
         q.waiting.fetch_sub(1, Ordering::Relaxed);

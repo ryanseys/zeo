@@ -59,7 +59,7 @@ pub fn zeo_command(
         .env("ZEO_GC", "1")
         .env("ZEO_RT_GCCHECK", "1");
     if suite.whole_graph {
-        for root in oracle_store_rspec_libs(&crate::common::workspace_root()) {
+        for root in rspec_libs(&crate::common::workspace_root()) {
             cmd.arg("-I").arg(root);
         }
     }
@@ -79,21 +79,15 @@ pub fn zeo_command(
     Ok(cmd)
 }
 
-/// The oracle store's rspec trees, for the zeo side of the milestone that
-/// runs a real suite. The oracle reaches them through bundler; zeo needs `-I`
-/// on each `lib/`. Scoped to rspec rather than the whole store, which would
-/// put upstream copies of gems zeo ships ahead of its own.
-pub fn oracle_store_rspec_libs(repo: &Path) -> Vec<PathBuf> {
-    let gems = repo.join("vendor").join("bundle").join("ruby");
-    let mut libs: Vec<PathBuf> = std::fs::read_dir(&gems)
+/// The rspec trees, for the zeo side of the milestone that runs a real suite,
+/// out of the store `cargo xtask deps` unpacks the lock into. The oracle
+/// reaches the same release through bundler; zeo needs `-I` on each `lib/`,
+/// because the payload leaves rspec out. Scoped to rspec rather than the whole
+/// store, which would put upstream copies of gems zeo ships ahead of its own.
+pub fn rspec_libs(repo: &Path) -> Vec<PathBuf> {
+    let mut libs: Vec<PathBuf> = std::fs::read_dir(repo.join("vendor/gems/gems"))
         .into_iter()
         .flatten()
-        .flatten()
-        .flat_map(|abi| {
-            std::fs::read_dir(abi.path().join("gems"))
-                .into_iter()
-                .flatten()
-        })
         .flatten()
         .map(|e| e.path())
         .filter(|p| {

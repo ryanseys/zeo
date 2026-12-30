@@ -245,7 +245,7 @@ fn parse_ast(text: &str) -> Result<Vec<Decl>, Error> {
         seen.entry(name.clone()).or_insert(Decl {
             name,
             kind,
-            sig: caps[2].to_string(),
+            sig: portable_sig(&caps[2]),
             status: "",
         });
     }
@@ -266,6 +266,15 @@ fn parse_ast(text: &str) -> Result<Vec<Decl>, Error> {
         };
     }
     Ok(decls)
+}
+
+/// The signature as the census records it, spelled the same on every host.
+///
+/// `va_list` is an array type on the x86_64 System V ABI, so clang prints the
+/// parameter there after its decay to a pointer, while arm64 macOS keeps the
+/// typedef. The headers say `va_list` either way.
+fn portable_sig(sig: &str) -> String {
+    sig.replace("struct __va_list_tag *", "va_list")
 }
 
 /// Symbols the runtime already exports, read off its own `#[no_mangle]`

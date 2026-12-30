@@ -4,7 +4,7 @@ puts File.expand_path("test", "/tmp")
 puts File.expand_path("/a/b/c")
 puts File.expand_path("../x", "/a/b")
 puts File.expand_path("./y", "/a/b")
-puts File.expand_path("a/../b/./c", "/root")
+puts File.expand_path("a/../b/./c", "/home")
 puts File.expand_path("", "/tmp")
 puts File.expand_path("/")
 puts File.expand_path("p/q/../../r", "/base")
@@ -13,7 +13,7 @@ __END__
 /a/b/c
 /a/x
 /a/b/y
-/root/b/c
+/home/b/c
 /tmp
 /
 /base/r

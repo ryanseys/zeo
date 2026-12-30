@@ -14,6 +14,11 @@ updates:
       # compiled program deserves review as a set, not one PR at a time.
       cargo-minor-patch:
         update-types: [minor, patch]
+    ignore:
+      # These two are held to the versions the pinned `cranelift-object` uses
+      # (see Cargo.toml), so they move with a Cranelift bump and never alone.
+      - dependency-name: object
+      - dependency-name: gimli
 
   - package-ecosystem: github-actions
     directory: "/"

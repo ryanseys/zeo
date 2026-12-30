@@ -72,12 +72,17 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Object-file/executable reader. The link-ledger tests read a LINKED
 # program's sections and symbols to assert what the link step kept (the
 # linkme `BUILTIN_TABLES` elements) and what it dropped (the compiler).
-object = "0.39"
+#
+# Held to the version `cranelift-object` uses, because `clif/debuginfo.rs`
+# hands it this crate's types: a bump moves with Cranelift's. Default features
+# stay off because they turn on `compression`, which pulls in a zstd decoder
+# nothing here calls.
+object = { version = "0.39", default-features = false, features = ["read", "write", "std"] }
 # DWARF `.debug_line` for `-g` compiles (`clif/debuginfo.rs`). The version
 # is the one `cranelift-object` already resolves to, so this adds a feature
 # rather than a crate. A second, older `gimli` and `object` still reach the
 # graph under miette's `backtrace`, which `deny.toml` lists by name.
-gimli = "0.34"
+gimli = "0.33"
 
 # Data-driven tests: one `cargo test`/nextest case per golden `.rb` file
 # (conformance corpus, examples, gaps). By nextest-rs, same ecosystem as the
@@ -105,7 +110,7 @@ libc = "0.2"
 # SipHash's DoS resistance buys nothing for process-internal keys, and these
 # maps sit on the dynamic-dispatch hot path. Ruby-VISIBLE hashing
 # (`Object#hash`) stays on DefaultHasher -- see collections.rs.
-foldhash = "0.1"
+foldhash = "0.2"
 
 # The global allocator STATICALLY-linked generated binaries opt into (the
 # `zeo_static_alloc` cfg the backend passes for `-o` builds): Ruby workloads
@@ -119,7 +124,7 @@ mimalloc = "0.1"
 # method/constant table into a `BUILTIN_TABLES` distributed slice the runtime
 # collects, replacing the hand-written `ClassId`->lookup match tables.
 linkme = "0.3"
-getrandom = "0.3"
+getrandom = "0.4"
 corosensei = "0.3"
 
 # The multibyte CJK mapping backend (zeo-enc): Shift_JIS/EUC-JP/GBK/Big5
@@ -156,7 +161,7 @@ tar = "0.4"
 
 # ext/ backends (feature-gated in zeo-rt).
 md-5 = "0.11"
-sha1 = "0.10"
+sha1 = "0.11"
 sha2 = "0.11"
 digest = "0.11"
 flate2 = "1"

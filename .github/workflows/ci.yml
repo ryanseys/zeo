@@ -9,8 +9,9 @@ name: CI
 # and the only place the `#@ only: macos` programs run, answers every commit
 # that lands on main; the weekly `-P full` macOS run is in nightly.yml.
 #
-# Nothing here installs Ruby. Ruby records a program's answer under its
-# `__END__`; running one needs only the committed trailer.
+# The corpus needs no Ruby: Ruby records a program's answer under its
+# `__END__`, and running one needs only the committed trailer. The test jobs
+# install the pinned one for the few tests that run a port under it.
 
 on:
   push:
@@ -39,7 +40,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/rust
       # Pinned. `@latest` here and whatever `cargo install` left on a dev box
       # is two versions of the same meter.
@@ -60,11 +61,14 @@ jobs:
       matrix:
         partition: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/rust
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.143
+      # The runner's own ruby is another version, and the pure-gem tests run
+      # their ports under the pinned one. The action reads `.ruby-version`.
+      - uses: ruby/setup-ruby@v1
       - uses: ./.github/actions/deps
 
       # Build first: `zeo` is a BINARY target, and nothing gives a test target
@@ -81,7 +85,7 @@ jobs:
       - run: cargo nextest run -P full --no-fail-fast --partition hash:${{ matrix.partition }}/4
 
       # One file to triage a red run from, instead of a 20,000-line log.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: junit-${{ matrix.partition }}
@@ -99,11 +103,14 @@ jobs:
     if: github.event_name == 'push'
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/rust
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.143
+      # The runner's own ruby is another version, and the pure-gem tests run
+      # their ports under the pinned one. The action reads `.ruby-version`.
+      - uses: ruby/setup-ruby@v1
       - uses: ./.github/actions/deps
       - run: cargo build --workspace
       - run: cargo nextest run --no-fail-fast
@@ -113,7 +120,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # Deliberately OVERRIDES rust-toolchain.toml (the action exports
       # RUSTUP_TOOLCHAIN): this job checks the `rust-version` floor, not the
       # pin. So it does not use the shared rust action, which installs the pin.

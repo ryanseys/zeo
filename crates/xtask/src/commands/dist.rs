@@ -544,7 +544,10 @@ fn tarball(out_dir: &Path, dist_name: &str) -> Result<(), Error> {
 
     let bytes =
         std::fs::read(&path).map_err(|e| Error::new(format!("reading {}: {e}", path.display())))?;
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     write(
         &path.with_extension("gz.sha256"),
         format!("{digest}  {dist_name}.tar.gz\n").as_bytes(),

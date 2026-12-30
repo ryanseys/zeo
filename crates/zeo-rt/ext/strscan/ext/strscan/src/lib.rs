@@ -601,7 +601,7 @@ ruby_class! {
     def "beginning_of_line?" | "bol?" (recv) {
         let st = live_sc(recv)?.state.lock();
         Ok(RubyValue::Bool(
-            st.pos == 0 || st.string[..st.pos].chars().next_back() == Some('\n'),
+            st.pos == 0 || st.string[..st.pos].ends_with('\n'),
         ))
     }
     def "string" (recv) {
