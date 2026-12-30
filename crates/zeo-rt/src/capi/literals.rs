@@ -391,7 +391,11 @@ pub unsafe extern "C" fn zeo_rt_str_append_bytes(s: *const RubyValue, ptr: *cons
 /// answers goes in as the String it is. Anything but a String falls back to
 /// the default `#<C:0x...>`, as `rb_obj_as_string_result` has it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn zeo_rt_str_append_value(s: *const RubyValue, v: *const RubyValue) -> i32 {
+pub unsafe extern "C" fn zeo_rt_str_append_value(
+    site: &'static crate::dispatch::CallSite,
+    s: *const RubyValue,
+    v: *const RubyValue,
+) -> i32 {
     use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
     let RubyValue::Str(rs) = (unsafe { &*s }) else {
         panic!("str_append_value on a non-string")
@@ -402,7 +406,7 @@ pub unsafe extern "C" fn zeo_rt_str_append_value(s: *const RubyValue, v: *const 
     };
     // SAFETY: `v` is a live value slot, by the caller's contract.
     let v = unsafe { &*v };
-    let asked = match crate::value::own_to_s(v) {
+    let asked = match crate::value::own_to_s(site, v) {
         Ok(asked) => asked,
         Err(sig) => return fail(sig),
     };

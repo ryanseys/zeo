@@ -250,7 +250,8 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                         if op.owned() {
                             ownership::pool_owned(fx, p, op.tag());
                         }
-                        let status = fx.call_status("zeo_rt_str_append_value", &[dst, p]);
+                        let site = fx.callsite_ptr(super::call::FCALL);
+                        let status = fx.call_status("zeo_rt_str_append_value", &[site, dst, p]);
                         fx.fallible(status);
                     }
                 }

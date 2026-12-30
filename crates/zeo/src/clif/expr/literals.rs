@@ -178,7 +178,8 @@ fn interpolated_regexp(
                 if op.owned() {
                     ownership::pool_owned(fx, p, op.tag());
                 }
-                let status = fx.call_status("zeo_rt_str_append_value", &[pat, p]);
+                let site = fx.callsite_ptr(super::super::call::FCALL);
+                let status = fx.call_status("zeo_rt_str_append_value", &[site, pat, p]);
                 fx.fallible(status);
             }
         }

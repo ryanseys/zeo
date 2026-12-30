@@ -405,7 +405,10 @@ fn ivars_to_inspect_filter(
 /// What `v` interpolates as, where that is `v`'s own `to_s` to say: the String
 /// it answered, or the default rendering when it answered something else.
 /// `None` for a value whose class alone settles how it renders.
-pub(crate) fn own_to_s(v: &RubyValue) -> Result<Option<RubyValue>, crate::Signal> {
+pub(crate) fn own_to_s(
+    site: &'static crate::dispatch::CallSite,
+    v: &RubyValue,
+) -> Result<Option<RubyValue>, crate::Signal> {
     match v {
         // A String subclass IS a String, whatever its `to_s` says.
         RubyValue::Object(o) if matches!(o.builtin_payload(), Some(RubyValue::Str(_))) => {
@@ -417,7 +420,7 @@ pub(crate) fn own_to_s(v: &RubyValue) -> Result<Option<RubyValue>, crate::Signal
             || crate::dispatch::has_display_reopen(v.class_id()) => {}
         _ => return Ok(None),
     }
-    let answer = crate::dispatch::send_value(v, crate::symbol::wk::to_s(), &[], None)?;
+    let answer = crate::dispatch::send_value_cached(site, 0, v, crate::symbol::wk::to_s(), &[], None)?;
     Ok(Some(match answer {
         RubyValue::Str(_) => answer,
         _ => RubyValue::Str(crate::string_new(any_to_s(v))),

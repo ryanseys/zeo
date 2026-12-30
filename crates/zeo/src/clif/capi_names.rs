@@ -1236,7 +1236,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_str_append_value",
-        params: &[Ptr, Ptr],
+        params: &[Ptr, Ptr, Ptr],
         ret: Some(I32),
     },
     CapiSig {
