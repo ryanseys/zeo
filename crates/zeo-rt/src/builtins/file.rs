@@ -1311,6 +1311,7 @@ ruby_class! {
     def "flock" (recv, operation, &_blk) {
         use std::os::fd::AsRawFd;
         let op = crate::builtins::convert::to_index(operation)?;
+        crate::builtins::io::flush_io(recv)?;
         crate::builtins::io::with_file(recv, |f, path| {
             // SAFETY: `f` owns a valid fd for the call's duration.
             if unsafe { libc::flock(f.as_raw_fd(), op as libc::c_int) } != 0 {
@@ -1366,6 +1367,7 @@ ruby_class! {
     def "truncate" (recv, length, &_blk) {
         let len = crate::builtins::io::offset_of(length)?;
         crate::builtins::io::check_writable(recv)?;
+        crate::builtins::io::flush_io(recv)?;
         crate::builtins::io::with_file(recv, |f, path| {
             f.set_len(len.max(0) as u64)
                 .map_err(|e| raise_errno(&e, "rb_file_truncate", path))?;
@@ -1389,6 +1391,7 @@ ruby_class! {
         stat_field(recv, "birthtime")
     }
     def "size" (recv, &_blk) {
+        crate::builtins::io::flush_io(recv)?;
         stat_field(recv, "size")
     }
 }

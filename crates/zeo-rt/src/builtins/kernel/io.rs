@@ -108,6 +108,9 @@ pub fn kernel_pp(args: &[RubyValue]) -> Result<RubyValue, Signal> {
 /// for both. Ruby resolves them at the CALL, never at stream creation, so
 /// every reader asks here.
 pub(crate) fn output_separator(name: &str) -> Option<crate::enc::StrBuf> {
+    if !crate::globals::separators_changed() {
+        return None;
+    }
     match crate::globals::global_get(0, name) {
         RubyValue::Str(s) => Some(s.lock().clone()),
         _ => None,

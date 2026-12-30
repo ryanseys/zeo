@@ -79,6 +79,7 @@ impl IoBackend {
 
 impl Drop for RIo {
     fn drop(&mut self) {
+        self.end_output();
         let mut backend = self.backend.lock();
         use std::os::fd::AsRawFd;
         let fd = match &*backend {
@@ -125,10 +126,9 @@ pub struct RIo {
     /// `#autoclose?` -- whether closing this IO closes its fd. Defaults to
     /// true; a program may clear it (`autoclose = false`) to keep the fd open.
     pub(super) autoclose: std::sync::atomic::AtomicBool,
-    /// `#sync` -- whether a write reaches the descriptor at once. Every write
-    /// here already does, so this only RECORDS what CRuby would report: true
-    /// for STDERR, a socket, a popen handle, and a pipe's write end; false for
-    /// a file, STDOUT, STDIN, and a pipe's read end.
+    /// `#sync` -- whether a write reaches the descriptor at once: true for
+    /// STDERR, a socket, a popen handle, and a pipe's write end; false for a
+    /// file, STDOUT, STDIN, and a pipe's read end.
     pub(super) sync: std::sync::atomic::AtomicBool,
     /// `Kernel#freeze`'s own flag. It gates nothing -- what a handle holds
     /// is a descriptor, not a Ruby-visible field -- but `frozen?` answers
@@ -137,6 +137,8 @@ pub struct RIo {
     /// Bytes read AHEAD of what Ruby has consumed -- see [`ReadBuf`].
     /// Reached through [`RIo::input`], never locked directly.
     rbuf: parking_lot::Mutex<ReadBuf>,
+    /// What was written and the descriptor has not been given yet.
+    pub(super) output: Output,
     /// A socket reports `TCPSocket`/`TCPServer` (not `IO`) for `#class`, while
     /// still using a `Pipe`-shaped fd for read/write, and a handle built by a
     /// SUBCLASS receiver (`Class.new(File).open`) reports that subclass. `0`
@@ -314,8 +316,21 @@ impl RIo {
         }
     }
 
-    /// Give read-ahead back to the descriptor, before something else uses it.
-    pub(super) fn settle(&self, fd: libc::c_int) {
+    /// The read buffer, if nobody has it.
+    pub(super) fn rbuf_now(&self) -> Option<parking_lot::MutexGuard<'_, ReadBuf>> {
+        self.rbuf.try_lock()
+    }
+
+    /// Leave the descriptor as the program believes it to be, before something
+    /// else uses it: what is held for it written, and read-ahead given back.
+    pub(super) fn settle(&self, fd: libc::c_int) -> Result<(), Signal> {
+        self.flush()?;
+        self.unread(fd);
+        Ok(())
+    }
+
+    /// Give read-ahead back to the descriptor.
+    pub(super) fn unread(&self, fd: libc::c_int) {
         let mut rb = self.input();
         if rb.pending() > 0 {
             rb.unread(fd);
@@ -368,6 +383,7 @@ impl RIo {
             return Err(self.os_error(&std::io::Error::last_os_error(), "rb_io_reopen"));
         }
         *self.input() = ReadBuf::default();
+        self.ask_terminal_again();
         Ok(())
     }
 
@@ -388,6 +404,7 @@ impl RIo {
             autoclose: std::sync::atomic::AtomicBool::new(true),
             frozen: std::sync::atomic::AtomicBool::new(false),
             rbuf: parking_lot::Mutex::new(ReadBuf::default()),
+            output: Output::default(),
             class_override: std::sync::atomic::AtomicU32::new(0),
             child_pid: std::sync::atomic::AtomicI64::new(0),
             encodings: parking_lot::Mutex::new(Encodings::default()),
@@ -398,11 +415,19 @@ impl RIo {
     /// Close the descriptor, or hand it back when `autoclose` is off. The
     /// standard three are never closed: a program that closed `$stdout` still
     /// starts children with one.
-    pub(super) fn shut(&self) -> std::io::Result<()> {
+    ///
+    /// What is held is written first, and the descriptor is closed whether or
+    /// not that worked. Another thread that is stuck writing it is stopped.
+    pub(super) fn shut(&self) -> Result<(), Signal> {
         let Some(fd) = self.raw_fd() else {
             return Ok(());
         };
-        self.settle(fd);
+        let flushed = match self.flushed_elsewhere() {
+            true => Ok(()),
+            false => self.flush_for("fptr_finalize_flush"),
+        };
+        self.drop_output();
+        self.unread(fd);
         let old = {
             let mut backend = self.backend.lock();
             let closed = match &*backend {
@@ -421,13 +446,15 @@ impl RIo {
         self.waiting.evict();
         *self.input() = ReadBuf::default();
         let mut old = old;
-        match self.autoclose.load(Relaxed) && fd > 2 {
+        let closed = match self.autoclose.load(Relaxed) && fd > 2 {
             true => old.close_file(),
             false => {
                 old.release_file();
                 Ok(())
             }
-        }
+        };
+        flushed?;
+        closed.map_err(|e| crate::builtins::file::raise_bare_errno(&e))
     }
 
     /// Everything back to [`RIo::new`]'s defaults, after a re-init swapped the
@@ -438,6 +465,7 @@ impl RIo {
         self.autoclose.store(true, Relaxed);
         self.sync.store(false, Relaxed);
         self.set_access(None);
+        self.ask_terminal_again();
         *self.flags.lock() = None;
         *self.input() = ReadBuf::default();
         self.child_pid.store(0, Relaxed);
@@ -646,8 +674,8 @@ pub(crate) fn stream_of(recv: &RubyValue) -> Option<StdStream> {
     }
 }
 
-/// Run `f` over the receiver's descriptor, positioned where Ruby believes it
-/// is, or raise the `IOError` a closed receiver deserves. Runs without the
+/// Run `f` over the receiver's descriptor, or raise the `IOError` a closed
+/// receiver deserves. Runs without the
 /// GVL: some of what callers do here (`flock`) can block.
 ///
 /// `f` is handed the path for its error messages.
@@ -660,12 +688,17 @@ pub(crate) fn with_file<T>(
         return Err(io_error!("not a file"));
     };
     let fd = io.fd()?;
-    io.settle(fd);
     let path = io.label().unwrap_or_default();
     // SAFETY: the descriptor is the handle's; `ManuallyDrop` keeps this second
     // owner from closing it.
     let mut file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
     crate::gvl::without_gvl(|| f(&mut file, &path))
+}
+
+/// `rb_io_flush_raw(io, 0)`: what the receiver holds is written, before the
+/// file behind it is asked about.
+pub(crate) fn flush_io(recv: &RubyValue) -> Result<(), Signal> {
+    as_rio(recv).map_or(Ok(()), RIo::flush)
 }
 
 /// CRuby checks the mode BEFORE touching the descriptor, so a write to a

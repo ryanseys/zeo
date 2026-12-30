@@ -668,7 +668,11 @@ fn read_rest(io: &RIo, rb: &mut Input<'_>) -> Result<Vec<u8>, Signal> {
         out.try_reserve_exact(step).map_err(|_| no_memory())?;
     }
     while read_more(io, rb, Some(&mut out), step, "io_fread")? {
-        step = step.clamp(READ_BUF, 1 << 20);
+        // Whatever room is left first: the next read mostly finds the end.
+        step = match out.capacity() - out.len() {
+            0 => step.clamp(READ_BUF, 1 << 20),
+            room => room.min(1 << 20),
+        };
     }
     Ok(out)
 }
@@ -680,7 +684,7 @@ fn readable(recv: &RubyValue) -> Result<&RIo, Signal> {
     };
     io.fd()?;
     match io.access().0 {
-        true => Ok(io),
+        true => io.flush().map(|()| io),
         false => Err(io_error!("not opened for reading")),
     }
 }
@@ -803,9 +807,28 @@ pub(super) fn read_now(recv: &RubyValue, n: usize) -> Result<std::io::Result<Vec
     })
 }
 
+/// A byte that was read ahead. Nothing else need be asked for one: only an
+/// open, readable stream holds any.
+#[inline]
+pub(super) fn byte_ahead(io: &RIo) -> Option<u8> {
+    let mut rb = io.rbuf_now()?;
+    if rb.conv.is_some() {
+        return None;
+    }
+    let b = *rb.data.get(rb.pos)?;
+    rb.consume(1);
+    Some(b)
+}
+
 pub(super) fn getbyte(recv: &RubyValue) -> Result<Option<u8>, Signal> {
-    let io = byte_readable(recv, "operation")?;
+    if let Some(b) = as_rio(recv).and_then(byte_ahead) {
+        return Ok(Some(b));
+    }
+    let io = readable(recv)?;
     let mut rb = Input::of(io);
+    if rb.chars_pending() {
+        return Err(io_error!("byte oriented operation for character buffered IO"));
+    }
     if rb.pending() == 0 && !fill(io, &mut rb)? {
         return Ok(None);
     }
@@ -1000,7 +1023,21 @@ pub(crate) fn chomp_line(bytes: &mut Vec<u8>, opts: &LineOpts) {
 
 /// One line, counted. `None` at the end of the stream.
 pub(super) fn next_line(recv: &RubyValue, how: &LineOpts) -> Result<Option<RubyValue>, Signal> {
+    count_line(&mut Source::open(recv)?, how)
+}
+
+/// Every line that is left. No Ruby code runs between two of them, so the
+/// buffer is taken once.
+pub(super) fn all_lines(recv: &RubyValue, how: &LineOpts) -> Result<RubyValue, Signal> {
     let mut src = Source::open(recv)?;
+    let mut lines = Vec::new();
+    while let Some(line) = count_line(&mut src, how)? {
+        lines.push(line);
+    }
+    Ok(RubyValue::Array(crate::array_new(lines)))
+}
+
+fn count_line(src: &mut Source<'_>, how: &LineOpts) -> Result<Option<RubyValue>, Signal> {
     let Some((line, whole)) = src.line(how)? else {
         return Ok(None);
     };

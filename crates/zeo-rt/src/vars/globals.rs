@@ -31,9 +31,19 @@ pub(crate) fn stdio_redirected() -> bool {
     STDIO_REDIRECTED.load(Ordering::Acquire)
 }
 
-fn arm_if_stdio(target: &str) {
-    if matches!(target, "$stdout" | "$stderr" | "$stdin") {
-        STDIO_REDIRECTED.store(true, Ordering::Release);
+/// The same for the separators `$/`, `$,` and `$\\`, which are a newline and
+/// two nils until a program says otherwise.
+static SEPARATORS_CHANGED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn separators_changed() -> bool {
+    SEPARATORS_CHANGED.load(Ordering::Acquire)
+}
+
+fn arm_for(target: &str) {
+    match target {
+        "$stdout" | "$stderr" | "$stdin" => STDIO_REDIRECTED.store(true, Ordering::Release),
+        "$/" | "$," | "$\\" | "$-0" => SEPARATORS_CHANGED.store(true, Ordering::Release),
+        _ => {}
     }
 }
 
@@ -318,7 +328,7 @@ pub fn global_get(box_id: u32, name: &str) -> RubyValue {
 /// spelling. Ruby-level assignment goes through [`global_assign`].
 pub fn global_set(box_id: u32, name: &str, value: RubyValue) {
     let target = resolve(box_id, name);
-    arm_if_stdio(&target);
+    arm_for(&target);
     store(box_id, target, value);
 }
 
@@ -351,7 +361,7 @@ pub fn global_assign(box_id: u32, name: &str, value: RubyValue) -> Result<(), cr
     let target = resolve(box_id, name);
     match special_of(&target) {
         None => {
-            arm_if_stdio(&target);
+            arm_for(&target);
             // `$VERBOSE` keeps only three states: ruby's setter passes `nil`
             // through and folds everything else to `true`/`false` by
             // truthiness, so `$VERBOSE = 1` reads back as `true`.
@@ -400,7 +410,7 @@ pub fn global_assign(box_id: u32, name: &str, value: RubyValue) -> Result<(), cr
 /// globals (`$;`, `$,`, ...) start nil, which the unset read already
 /// answers. Called once at bootstrap.
 pub fn seed_default_globals() {
-    global_set(0, "$/", RubyValue::Str(crate::string_new("\n".to_string())));
+    seed_global(0, "$/", RubyValue::Str(crate::string_new("\n".to_string())));
     // `$VERBOSE` is FALSE by default, not nil: nil is the third state (`-W0`,
     // "suppress even the ordinary warnings"), and an unset read would answer it.
     global_set(0, "$VERBOSE", RubyValue::Bool(false));

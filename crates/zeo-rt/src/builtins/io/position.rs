@@ -87,9 +87,8 @@ pub(super) fn seek_io(
     site: &str,
 ) -> Result<(), Signal> {
     if let Some(io) = as_rio(recv) {
-        io.settle(io.fd()?);
+        io.settle(io.fd()?)?;
     }
-    flush_std(recv);
     move_to(recv, offset, whence, site)?;
     if let Some(io) = as_rio(recv) {
         *io.input() = ReadBuf::default();
@@ -100,19 +99,10 @@ pub(super) fn seek_io(
 /// `#pos`: the descriptor's, less what was read ahead of the program and what
 /// was pushed back.
 pub(super) fn tell(recv: &RubyValue) -> Result<i64, Signal> {
-    flush_std(recv);
+    flush_io(recv)?;
     let at = move_to(recv, 0, libc::SEEK_CUR, "rb_io_tell")?;
     let held = as_rio(recv).map_or(0, |io| io.input().pending());
     Ok((at - held as i64).max(0))
-}
-
-/// A std stream's writes go through Rust's own buffer, which has to reach the
-/// descriptor before anything asks where that is.
-pub(super) fn flush_std(recv: &RubyValue) {
-    if stream_of(recv).is_some() {
-        // What this cannot write, the next write reports.
-        let _ = std::io::stdout().flush();
-    }
 }
 
 pub(super) fn pread(recv: &RubyValue, n: usize, offset: i64) -> Result<Vec<u8>, Signal> {
@@ -135,7 +125,6 @@ pub(super) fn pread(recv: &RubyValue, n: usize, offset: i64) -> Result<Vec<u8>, 
 /// An `fstat(2)` snapshot of the open descriptor, as a `File::Stat` --
 /// what `#stat`, `#mtime` and `#size` all read.
 pub(crate) fn stat_value(recv: &RubyValue) -> Result<RubyValue, Signal> {
-    flush_std(recv);
     crate::builtins::stat::stat_from_fd(raw_fd(recv)?)
 }
 
@@ -237,7 +226,14 @@ pub(super) fn gets(
     limit: Option<&RubyValue>,
     opts: Option<&RubyValue>,
 ) -> Result<RubyValue, Signal> {
-    let how = lines_of(recv, &given([sep, limit]), opts)?;
+    let how = match (sep, limit, opts) {
+        (None, None, None) if !crate::globals::separators_changed() => LineOpts {
+            sep: Some(b"\n".to_vec()),
+            limit: None,
+            chomp: false,
+        },
+        _ => lines_of(recv, &given([sep, limit]), opts)?,
+    };
     let line = next_line(recv, &how)?.unwrap_or(RubyValue::Nil);
     crate::globals::set_last_line(line.clone());
     Ok(line)

@@ -15,34 +15,31 @@ use crate::encoding::{EncodingId, NewlineMode};
 /// see [`Conversion`].
 pub(super) fn write_rio(io: &RIo, bytes: &[u8]) -> Result<(), Signal> {
     io.check_writable()?;
-    io.settle(io.fd()?);
-    let failed = |e| write_error(io, &e);
-    let std = match &*io.backend.lock() {
-        IoBackend::Std(s) => Some(*s),
-        _ => None,
-    };
-    match std {
-        // These two keep Rust's own handle: the runtime writes through it too,
-        // and one buffer is what keeps the two in order.
-        Some(StdStream::Stdout) => {
-            crate::gvl::without_gvl(|| std::io::stdout().write_all(bytes)).map_err(failed)
-        }
-        Some(StdStream::Stderr) => {
-            crate::gvl::without_gvl(|| std::io::stderr().write_all(bytes)).map_err(failed)
-        }
-        _ => write_all_fd(io, bytes),
+    let fd = io.fd()?;
+    io.unread(fd);
+    match bytes.is_empty() {
+        true => Ok(()),
+        false => io.put(fd, bytes),
     }
 }
 
-fn write_all_fd(io: &RIo, bytes: &[u8]) -> Result<(), Signal> {
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        match write_fd(io.fd()?, rest) {
-            Ok(n) => rest = &rest[n..],
+/// The C function a failed write names.
+pub(super) const WRITE_SITE: &str = "rb_sys_fail_on_write";
+
+/// Every byte to the descriptor, keeping count in `written`.
+pub(super) fn write_all_fd(
+    io: &RIo,
+    bytes: &[u8],
+    written: &mut usize,
+    site: &str,
+) -> Result<(), Signal> {
+    while *written < bytes.len() {
+        match write_fd(io.fd()?, &bytes[*written..]) {
+            Ok(n) => *written += n,
             Err(e) => match e.raw_os_error() {
                 Some(libc::EINTR) => crate::thread::check_interrupt()?,
                 Some(libc::EAGAIN) => wait_io(io, libc::POLLOUT)?,
-                _ => return Err(write_error(io, &e)),
+                _ => return Err(write_error(io, &e, site)),
             },
         }
     }
@@ -60,8 +57,8 @@ pub(super) fn write_fd(fd: libc::c_int, bytes: &[u8]) -> std::io::Result<usize> 
 }
 
 /// `rb_sys_fail_on_write`.
-pub(super) fn write_error(io: &RIo, e: &std::io::Error) -> Signal {
-    let sig = io.os_error(e, "rb_sys_fail_on_write");
+pub(super) fn write_error(io: &RIo, e: &std::io::Error, site: &str) -> Signal {
+    let sig = io.os_error(e, site);
     // A program whose reader went away (`| head`) ends as SIGPIPE would have
     // ended it, unless it rescues this.
     if e.raw_os_error() == Some(libc::EPIPE)
@@ -668,6 +665,7 @@ mod tests {
         let (io, path) = temp_file_io("binary");
         let n = write_args(&io, &[bin(&[0x00, 0xb4, 0xff])]).unwrap();
         assert_eq!(n, 3);
+        flush_io(&io).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), [0x00, 0xb4, 0xff]);
         let _ = std::fs::remove_file(path);
     }
@@ -677,6 +675,7 @@ mod tests {
         let (io, path) = temp_file_io("mixed");
         assert_eq!(write_args(&io, &[str_value("é")]).unwrap(), 2);
         assert_eq!(write_args(&io, &[RubyValue::Int(42)]).unwrap(), 2);
+        flush_io(&io).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), "é42".as_bytes());
         let _ = std::fs::remove_file(path);
     }
@@ -685,6 +684,7 @@ mod tests {
     fn write_bytes_reaches_the_backend_untouched() {
         let (io, path) = temp_file_io("bytes");
         write_bytes(&io, &[0xc2, 0xb4, 0x00]).unwrap();
+        flush_io(&io).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), [0xc2, 0xb4, 0x00]);
         let _ = std::fs::remove_file(path);
     }

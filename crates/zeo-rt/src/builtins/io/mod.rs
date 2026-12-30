@@ -6,7 +6,6 @@
 //! The `ruby_class!` block below is the whole IO surface and stays in one
 //! piece; the files beside it hold what its rows call.
 
-use std::io::Write;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, LazyLock};
 
@@ -23,6 +22,7 @@ mod handle;
 mod input;
 mod modes;
 mod open;
+mod output;
 mod position;
 mod stdio;
 mod wait;
@@ -34,6 +34,7 @@ use handle::*;
 use input::*;
 use modes::*;
 use open::*;
+use output::*;
 use position::*;
 use wait::*;
 use whole::*;
@@ -47,9 +48,10 @@ pub use stdio::{
 pub use write::{Rendering, io_p, io_print, io_puts, write_bytes, write_str, write_value};
 
 pub(crate) use handle::{
-    check_writable, file_value, io_is_closed, pipe_value, raw_fd, stream_of, uninit_io, with_file,
+    check_writable, file_value, flush_io, io_is_closed, pipe_value, raw_fd, stream_of, uninit_io, with_file,
 };
 pub(crate) use input::check_readable;
+pub(crate) use output::{after_fork_in_child, flush_all, flush_before_fork};
 pub(crate) use open::{
     construct_subclass, initialize_file, nonblock_raises, open_path, set_fd_cloexec,
     set_fd_nonblock, would_block,
@@ -112,8 +114,10 @@ ruby_class! {
         out.display(value)?;
         let io = writable(recv)?;
         let fd = io.fd()?;
-        flush_std(recv);
-        io.settle(fd);
+        if io.holds_output() {
+            crate::builtins::warning::rb_warn("syswrite for buffered IO");
+        }
+        io.unread(fd);
         loop {
             match write_fd(fd, &out.bytes) {
                 Ok(n) => return Ok(RubyValue::Int(n as i64)),
@@ -218,15 +222,9 @@ ruby_class! {
     def "flush" (recv, &_blk) {
         let fd = raw_fd(recv)?;
         if let Some(io) = as_rio(recv) {
-            io.settle(fd);
+            io.settle(fd)?;
         }
-        let (out, err) = (std::io::stdout().flush(), std::io::stderr().flush());
-        match (stream_of(recv), out, err) {
-            (Some(StdStream::Stdout), Err(e), _) | (Some(StdStream::Stderr), _, Err(e)) => {
-                Err(write_error(writable(recv)?, &e))
-            }
-            _ => Ok(recv.clone()),
-        }
+        Ok(recv.clone())
     }
 
     def "fileno" | "to_i" (recv, &_blk) {
@@ -494,11 +492,7 @@ ruby_class! {
     def "readlines" cfunc (recv, sep?, limit?, **opts!, &_blk) {
         let how = lines_of(recv, &given([sep, limit]), opts)?;
         refuse_zero_limit(&how, "readlines")?;
-        let mut lines = Vec::new();
-        while let Some(line) = next_line(recv, &how)? {
-            lines.push(line);
-        }
-        Ok(RubyValue::Array(crate::collections::array_new(lines)))
+        all_lines(recv, &how)
     }
 
     // `each_line`/`each([sep][, limit][, chomp:])` -- yield each line; bumps
@@ -523,7 +517,15 @@ ruby_class! {
 
     def "each_byte" (recv, &blk) {
         let p = crate::builtins::block_or_enum!(recv, __args, blk);
-        while let Some(b) = getbyte(recv)? {
+        let io = as_rio(recv);
+        loop {
+            let b = match io.and_then(byte_ahead) {
+                Some(b) => b,
+                None => match getbyte(recv)? {
+                    Some(b) => b,
+                    None => break,
+                },
+            };
             p.call(&[RubyValue::Int(i64::from(b))])?;
         }
         Ok(recv.clone())
@@ -609,8 +611,7 @@ ruby_class! {
         out.display(buffer)?;
         let io = writable(recv)?;
         let fd = io.fd()?;
-        flush_std(recv);
-        io.settle(fd);
+        io.settle(fd)?;
         set_fd_nonblock(fd, true)?;
         loop {
             match write_fd(fd, &out.bytes) {
@@ -618,7 +619,7 @@ ruby_class! {
                 Err(e) => match e.raw_os_error() {
                     Some(libc::EINTR) => crate::thread::check_interrupt()?,
                     Some(libc::EAGAIN) => return would_block(true, raises, "write"),
-                    _ => return Err(write_error(io, &e)),
+                    _ => return Err(write_error(io, &e, WRITE_SITE)),
                 },
             }
         }
@@ -639,6 +640,9 @@ ruby_class! {
         raw_fd(recv)?;
         if has_buffered_bytes(recv) {
             return Err(io_error!("sysseek for buffered IO"));
+        }
+        if as_rio(recv).is_some_and(RIo::holds_output) {
+            crate::builtins::warning::rb_warn("sysseek for buffered IO");
         }
         move_to(recv, offset, whence, "rb_io_sysseek").map(RubyValue::Int)
     }
@@ -706,6 +710,7 @@ ruby_class! {
         if io.access().1 {
             io.check_writable()?;
         }
+        io.flush()?;
         with_file(recv, |f, _| Ok(f.sync_all()))?.map_err(|e| io.os_error(&e, "rb_io_fsync"))?;
         Ok(RubyValue::Int(0))
     }
@@ -1004,7 +1009,7 @@ ruby_class! {
         if io.is_nil() {
             // The child of `popen("-")`, whose program this block was.
             out?;
-            let _ = std::io::stdout().flush();
+            flush_before_fork();
             // SAFETY: ends the child without running the parent's handlers.
             unsafe { libc::_exit(0) };
         }

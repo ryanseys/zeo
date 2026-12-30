@@ -150,34 +150,16 @@ pub(super) fn write_file(
     write_args(&file.0, std::slice::from_ref(data)).map(RubyValue::Int)
 }
 
-/// The rest of `file`'s lines, each handed to `f`.
-fn each_line_of(
-    file: &Open,
-    how: &LineArgs,
-    method: &str,
-    mut f: impl FnMut(RubyValue) -> Result<(), Signal>,
-) -> Result<(), Signal> {
-    check_readable(&file.0)?;
-    let how = how.for_encoding(read_encoding(&file.0))?;
-    refuse_zero_limit(&how, method)?;
-    while let Some(line) = next_line(&file.0, &how)? {
-        f(line)?;
-    }
-    Ok(())
-}
-
 pub(super) fn readlines_of_file(
     path: &RubyValue,
     how: &LineArgs,
     opts: Option<&RubyValue>,
 ) -> Result<RubyValue, Signal> {
     let file = open_with(path, opts)?;
-    let mut lines = Vec::new();
-    each_line_of(&file, how, "readlines", |line| {
-        lines.push(line);
-        Ok(())
-    })?;
-    Ok(RubyValue::Array(crate::array_new(lines)))
+    check_readable(&file.0)?;
+    let how = how.for_encoding(read_encoding(&file.0))?;
+    refuse_zero_limit(&how, "readlines")?;
+    all_lines(&file.0, &how)
 }
 
 pub(super) fn foreach_of_file(
@@ -187,11 +169,14 @@ pub(super) fn foreach_of_file(
     block: &crate::RProc,
 ) -> Result<RubyValue, Signal> {
     let file = open_with(path, opts)?;
-    each_line_of(&file, how, "foreach", |line| {
+    check_readable(&file.0)?;
+    let how = how.for_encoding(read_encoding(&file.0))?;
+    refuse_zero_limit(&how, "foreach")?;
+    while let Some(line) = next_line(&file.0, &how)? {
         // `$_` is the line a block is being run for.
         crate::globals::set_last_line(line.clone());
-        block.call(&[line]).map(|_| ())
-    })?;
+        block.call(&[line])?;
+    }
     crate::globals::set_last_line(RubyValue::Nil);
     Ok(RubyValue::Nil)
 }

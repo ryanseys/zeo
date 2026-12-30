@@ -109,6 +109,7 @@ fn copy_between(from: &Side, to: &Side, done: &mut Progress) -> Result<(), Signa
     if let Side::Stream { io, .. } = to {
         writable(io)?;
         set_binmode(io)?;
+        flush_io(io)?;
     }
     if let Some(io) = from.stream() {
         io.fd()?;
@@ -146,7 +147,7 @@ fn put(to: &Side, bytes: Vec<u8>) -> Result<i64, Signal> {
     match to {
         Side::Stream { io, .. } => {
             write_bytes(io, &bytes)?;
-            flush_std(io);
+            flush_io(io)?;
             Ok(n)
         }
         Side::Object(o) => {

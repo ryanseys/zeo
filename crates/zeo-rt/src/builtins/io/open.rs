@@ -357,10 +357,7 @@ pub(super) fn close_io(recv: &RubyValue) -> Result<RubyValue, Signal> {
             reaped, raw,
         ));
     }
-    match closed {
-        Ok(()) => Ok(RubyValue::Nil),
-        Err(e) => Err(crate::builtins::file::raise_bare_errno(&e)),
-    }
+    closed.map(|()| RubyValue::Nil)
 }
 
 /// `#binmode`: bytes in and bytes out.
@@ -474,9 +471,8 @@ pub(super) fn reopen_io(recv: &RubyValue, other: &RubyValue) -> Result<(), Signa
     if refused {
         return Err(mode_refused(io, access));
     }
-    flush_std(recv);
-    flush_std(other);
-    orig.settle(from);
+    io.flush()?;
+    orig.settle(from)?;
     io.dup2_from(from)?;
     let path = orig.path.lock().clone();
     if path.is_some() || !io.is_std() {
@@ -535,9 +531,10 @@ pub(super) fn reopen_path(
     if io.raw_fd().is_none() {
         *io.backend.lock() = IoBackend::File(Some(file));
         *io.path.lock() = Some(path);
+        io.ask_terminal_again();
         return Ok(());
     }
-    flush_std(recv);
+    io.flush()?;
     io.dup2_from(file.as_raw_fd())?;
     *io.path.lock() = Some(path);
     Ok(())
@@ -746,8 +743,7 @@ pub(super) fn popen(
 pub(super) fn copy_handle(io: &RIo, src: &RIo) -> Result<(), Signal> {
     use std::os::fd::FromRawFd;
     let fd = src.fd()?;
-    let _ = std::io::stdout().flush();
-    src.settle(fd);
+    src.settle(fd)?;
     // SAFETY: a plain call on an open descriptor.
     let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
     if copy < 0 {
