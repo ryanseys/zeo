@@ -82,8 +82,6 @@ fn close_quietly(io: &RubyValue) {
 /// The shared body of `spawn`/`getpty`: run the command with the slave as its
 /// stdio AND its controlling terminal, answering `[reader, writer, pid]`.
 fn spawn_under_pty(args: &[RubyValue], block: Option<RubyValue>) -> Result<RubyValue, Signal> {
-    use std::os::unix::process::CommandExt;
-    use std::process::Stdio;
     // UNBOUNDED, like `Kernel#spawn`: an optional env Hash, any number of
     // command words, an optional options Hash. Capping it at three refused
     // `PTY.spawn(env, prog, "-e", src)`.
@@ -100,47 +98,17 @@ fn spawn_under_pty(args: &[RubyValue], block: Option<RubyValue>) -> Result<RubyV
     } else {
         args
     };
-    let mut cmd = crate::builtins::process::build_spawn_command(args)?;
-    let dup = |f: &std::fs::File| {
-        f.try_clone()
-            .map_err(|e| crate::builtins::process::spawn_error(&e))
-    };
-    cmd.stdin(Stdio::from(dup(&slave)?));
-    cmd.stdout(Stdio::from(dup(&slave)?));
-    cmd.stderr(Stdio::from(slave));
-    // The child must adopt the slave as its CONTROLLING terminal: a session of
-    // its own, then `TIOCSCTTY` on fd 0 (the slave, after the dup2s).
-    // SAFETY: both calls are async-signal-safe, the pre_exec contract.
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::ioctl(0, libc::TIOCSCTTY as libc::c_ulong, 0) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    // `pty.c` blames "fork failed" for a command it could not start, whatever
-    // the errno; the errno itself still picks the Errno class.
-    let child = cmd
-        .spawn()
-        .map_err(|e| crate::builtins::file::raise_bare_errno_named(&e, "fork failed"))?;
-    // `Command` retains the slave Stdio fds until it drops; while any copy of
-    // the slave stays open here, the master never sees EOF (`IO.popen` has the
-    // same note).
-    drop(cmd);
-    let pid = i64::from(child.id());
+    let dup_error = |e: std::io::Error| crate::builtins::file::raise_errno(&e, "fcntl", "");
+    let mut launch = crate::builtins::process::Launch::parse(args, false)?;
+    launch.on_terminal(slave.into()).map_err(dup_error)?;
+    let pid = launch.start()?;
 
     // Two handles on the ONE master fd, CRuby's own shape. Both are `File`s
     // named for the SLAVE device -- `rb_io_open_descriptor(rb_cFile, ...)` --
     // and neither carries the pid: `r.pid` is nil in ruby, and the caller has
     // the pid from the trio.
     let r = crate::builtins::io::file_value(
-        master
-            .try_clone()
-            .map_err(|e| crate::builtins::process::spawn_error(&e))?,
+        master.try_clone().map_err(dup_error)?,
         Some(name.clone()),
     );
     let w = crate::builtins::io::file_value(master, Some(name));

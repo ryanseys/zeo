@@ -29,6 +29,10 @@ static ROWS: OnceLock<crate::FMap<(u32, Symbol, bool), u32>> = OnceLock::new();
 /// One flag per unit: false while its rows are still concealed.
 static REVEALED: OnceLock<Vec<AtomicBool>> = OnceLock::new();
 
+/// Every name some unit conceals, on any class: revealing a row can change
+/// what each class BELOW its own resolves the name to.
+static NAMES: OnceLock<crate::FSet<Symbol>> = OnceLock::new();
+
 /// How many units still hold rows back. At zero the gate clears and every
 /// probe below is a single load again.
 static PENDING_UNITS: AtomicUsize = AtomicUsize::new(0);
@@ -47,6 +51,7 @@ pub(crate) fn install(rows: Vec<(u32, Symbol, bool, u32)>) {
         widest = widest.max(unit + 1);
         map.insert((class, name, class_side), unit);
     }
+    let _ = NAMES.set(map.keys().map(|&(_, name, _)| name).collect());
     let _ = ROWS.set(map);
     let _ = REVEALED.set((0..widest).map(|_| AtomicBool::new(false)).collect());
     PENDING_UNITS.store(units.len(), Ordering::Release);
@@ -96,4 +101,10 @@ fn concealed_slow(class: u32, name: Symbol, class_side: bool) -> bool {
         .get()
         .and_then(|f| f.get(unit as usize))
         .is_some_and(|f| !f.load(Ordering::Acquire))
+}
+
+/// Whether some class's answer for `name` may still change when a unit runs.
+/// Asked once per `(class, name)`, before the answer is remembered for good.
+pub(super) fn names_pending(name: Symbol) -> bool {
+    crate::runtime_meta::any_concealed() && NAMES.get().is_some_and(|n| n.contains(&name))
 }

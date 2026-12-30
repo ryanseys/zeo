@@ -238,42 +238,6 @@ pub(crate) fn popen_value(f: std::fs::File, pid: i64) -> RubyValue {
     RubyValue::Object(Arc::new(io))
 }
 
-/// Duplicate the descriptor behind an fd-backed IO value into an owned `File`
-/// -- what a spawn redirect target (`out: pipe_w`, Open3's shape) hands the
-/// child. The dup leaves the Ruby IO open and independent; `None` means the
-/// value is not an open fd-backed IO (a filename target, or a StringIO).
-pub(crate) fn dup_fd_file(v: &RubyValue) -> Option<std::fs::File> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    let io = as_rio(v)?;
-    let fd = match &*io.backend.lock() {
-        IoBackend::Pipe(Some(f)) | IoBackend::File(Some(f)) => f.as_raw_fd(),
-        IoBackend::Std(StdStream::Stdin) => 0,
-        IoBackend::Std(StdStream::Stdout) => 1,
-        IoBackend::Std(StdStream::Stderr) => 2,
-        IoBackend::Pipe(None) | IoBackend::File(None) | IoBackend::Uninit => return None,
-    };
-    // SAFETY: `fd` is open (borrowed from the live backend above); `dup(2)`
-    // hands back a fresh descriptor this File then owns.
-    let dup = unsafe { libc::dup(fd) };
-    if dup < 0 {
-        return None;
-    }
-    // The child's stdio must be BLOCKING -- `IO.pipe` ends carry `O_NONBLOCK`,
-    // and a child (`cat`, ...) fails on the resulting `EAGAIN`. CRuby's exec
-    // machinery clears the flag on the child's fds 0..2 the same way (the
-    // shared file description means the parent's end goes blocking too, there
-    // as here; the parent's read rows handle both).
-    set_fd_cloexec(dup);
-    // SAFETY: `dup` is the fresh, owned descriptor just created.
-    unsafe {
-        let flags = libc::fcntl(dup, libc::F_GETFL);
-        if flags >= 0 && flags & libc::O_NONBLOCK != 0 {
-            libc::fcntl(dup, libc::F_SETFL, flags & !libc::O_NONBLOCK);
-        }
-        Some(std::fs::File::from_raw_fd(dup))
-    }
-}
-
 /// Turns `O_NONBLOCK` on or off for `fd`.
 pub(crate) fn set_fd_nonblock(fd: std::os::fd::RawFd, on: bool) -> Result<(), Signal> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };

@@ -354,7 +354,7 @@ pub(crate) fn lower_counted(
                 // The running sum starts as Int 0 (`Enumerable#sum`'s
                 // default init).
                 Acc::Sum => {
-                    let tag = fx.b.ins().iconst(types::I8, i64::from(ValueTag::Int as u8));
+                    let tag = fx.b.ins().iconst(types::I64, i64::from(ValueTag::Int as u8));
                     fx.b.ins().store(fl, tag, addr, TAG_OFFSET as i32);
                     fx.b.ins().store(fl, zero, addr, PAYLOAD_OFFSET as i32);
                 }
@@ -569,10 +569,7 @@ pub(crate) fn lower_counted(
         // The block's value REPLACES the accumulator: release the old,
         // move the new bits in (the value slot is dead after).
         ownership::release_if_heap(fx, s.acc);
-        for off in [0i32, 8, 16] {
-            let w = fx.b.ins().load(types::I64, fl, s.val, off);
-            fx.b.ins().store(fl, w, s.acc, off);
-        }
+        ownership::copy_words(&mut fx.b, s.val, s.acc);
     } else if let Some(AccStore {
         val: val_addr,
         acc: count_addr,
@@ -702,7 +699,7 @@ pub(crate) fn lower_counted(
         match acc {
             Acc::Count => {
                 let n = fx.b.ins().load(types::I64, fl, count_addr, 0);
-                let tag = fx.b.ins().iconst(types::I8, i64::from(ValueTag::Int as u8));
+                let tag = fx.b.ins().iconst(types::I64, i64::from(ValueTag::Int as u8));
                 fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
                 fx.b.ins().store(fl, n, dst, PAYLOAD_OFFSET as i32);
                 // The site's owner of `dst` (the returned Slot) -- the
@@ -711,10 +708,10 @@ pub(crate) fn lower_counted(
             }
             Acc::All | Acc::Any | Acc::NonePred => {
                 let n = fx.b.ins().load(types::I64, fl, count_addr, 0);
-                let bit = fx.b.ins().ireduce(types::I8, n);
+                let bit = fx.b.ins().band_imm_u(n, 1);
                 let tag =
                     fx.b.ins()
-                        .iconst(types::I8, i64::from(ValueTag::Bool as u8));
+                        .iconst(types::I64, i64::from(ValueTag::Bool as u8));
                 fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
                 fx.b.ins().store(fl, bit, dst, PAYLOAD_OFFSET as i32);
                 fx.owned_created += 1;
@@ -727,10 +724,7 @@ pub(crate) fn lower_counted(
             // registered slot frees something only on the break and
             // raise paths -- exactly-once, structurally.
             Acc::Map | Acc::Select | Acc::Reject | Acc::Inject => {
-                for off in [0i32, 8, 16] {
-                    let w = fx.b.ins().load(types::I64, fl, count_addr, off);
-                    fx.b.ins().store(fl, w, dst, off);
-                }
+                ownership::copy_words(&mut fx.b, count_addr, dst);
                 let z = fx.b.ins().iconst(types::I64, 0);
                 for off in [0i32, 8, 16] {
                     fx.b.ins().store(fl, z, count_addr, off);
@@ -769,12 +763,12 @@ pub(crate) fn lower_counted(
             }
             Counted::Times { n } => {
                 let n_v = fx.b.ins().iconst(types::I64, n);
-                let tag = fx.b.ins().iconst(types::I8, i64::from(ValueTag::Int as u8));
+                let tag = fx.b.ins().iconst(types::I64, i64::from(ValueTag::Int as u8));
                 fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
                 fx.b.ins().store(fl, n_v, dst, PAYLOAD_OFFSET as i32);
             }
             Counted::TimesDyn { n } | Counted::UpDown { n, .. } => {
-                let tag = fx.b.ins().iconst(types::I8, i64::from(ValueTag::Int as u8));
+                let tag = fx.b.ins().iconst(types::I64, i64::from(ValueTag::Int as u8));
                 fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
                 fx.b.ins().store(fl, n, dst, PAYLOAD_OFFSET as i32);
                 // `lower_counted_int`/`lower_up_down_int` count nothing
@@ -796,7 +790,7 @@ pub(crate) fn lower_counted(
                         3,
                     ));
                     let addr = fx.slot_addr(ss, 0);
-                    let tag = fx.b.ins().iconst(types::I8, i64::from(ValueTag::Int as u8));
+                    let tag = fx.b.ins().iconst(types::I64, i64::from(ValueTag::Int as u8));
                     let n = fx.b.ins().iconst(types::I64, v);
                     fx.b.ins().store(fl, tag, addr, TAG_OFFSET as i32);
                     fx.b.ins().store(fl, n, addr, PAYLOAD_OFFSET as i32);

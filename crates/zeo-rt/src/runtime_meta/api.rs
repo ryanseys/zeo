@@ -84,36 +84,11 @@ pub fn runtime_define_method(id: ClassId, name: Symbol, body: RProc) -> Result<R
         e.value_bodies.insert(name, body);
         e.undefs.remove(&name);
         e.removed.remove(&name);
-        // `initialize` and its copy/clone/dup family are private wherever
-        // they are defined -- CRuby stamps them so in `rb_method_entry_make`
-        // regardless of the visibility cursor.
-        let always_private = matches!(
-            name.name_str(),
-            "initialize" | "initialize_copy" | "initialize_clone" | "initialize_dup"
-        );
-        match frame {
-            _ if always_private => {
-                e.methods_vis
-                    .insert(name, crate::dispatch::MethodVisibility::Private);
-            }
-            // Outside a class body a runtime definition is public -- drop any
-            // earlier `private :name` mark.
-            None => {
-                e.methods_vis.remove(&name);
-            }
-            // `module_function` makes the instance copy private and adds a
-            // public module method; a bare `private`/`protected` just marks.
-            Some(f) if f.module_function => {
-                e.methods_vis
-                    .insert(name, crate::dispatch::MethodVisibility::Private);
-            }
-            Some(f) if f.vis != crate::dispatch::MethodVisibility::Public => {
-                e.methods_vis.insert(name, f.vis);
-            }
-            Some(_) => {
-                e.methods_vis.remove(&name);
-            }
-        }
+        match born_visibility(name, frame.as_ref()) {
+            Some(v) => e.methods_vis.insert(name, v),
+            // Drop any earlier `private :name` mark.
+            None => e.methods_vis.remove(&name),
+        };
         for host in &hosts {
             // `removed` EMPTIES the position rather than ending the walk, so
             // the host stops answering with its stale copy and the walk
@@ -527,7 +502,38 @@ fn singleton_attr(
     Ok(RubyValue::Array(crate::array_new(defined)))
 }
 
+/// The visibility a definition reached at run time is born with, or `None` for
+/// public: the enclosing body's running default, except that `initialize` and
+/// its copy family, and `respond_to_missing?`, are private wherever they are
+/// defined (`rb_add_method`).
+fn born_visibility(
+    name: Symbol,
+    frame: Option<&super::frames::BodyFrame>,
+) -> Option<crate::dispatch::MethodVisibility> {
+    use crate::dispatch::MethodVisibility::{Private, Public};
+    if matches!(
+        name.name_str(),
+        "initialize"
+            | "initialize_copy"
+            | "initialize_clone"
+            | "initialize_dup"
+            | "respond_to_missing?"
+    ) {
+        return Some(Private);
+    }
+    let frame = frame?;
+    // `module_function` makes the instance copy private and adds a public
+    // module method.
+    if frame.module_function {
+        return Some(Private);
+    }
+    (frame.vis != Public).then_some(frame.vis)
+}
+
+/// One accessor's rows. It takes the enclosing body's running visibility, as
+/// a `def` does (`rb_attr` reads the same scope).
 fn install_attr(id: ClassId, name: Symbol, m: MethodImpl, body: RProc) {
+    let vis = born_visibility(name, current_frame_for(id).as_ref());
     // The running box's own record, as `runtime_define_method` writes it: a
     // box's `attr_accessor` on a SHARED class must not hand main the rows.
     let key = crate::boxes::box_record_for_write(
@@ -541,7 +547,10 @@ fn install_attr(id: ClassId, name: Symbol, m: MethodImpl, body: RProc) {
     // reads `value_bodies` -- so without this an `attr_accessor` on `Array`
     // was listed by reflection and unreachable by dispatch.
     e.value_bodies.insert(name, body);
-    e.methods_vis.remove(&name);
+    match vis {
+        Some(v) => e.methods_vis.insert(name, v),
+        None => e.methods_vis.remove(&name),
+    };
     e.undefs.remove(&name);
     e.removed.remove(&name);
 }
@@ -1378,19 +1387,29 @@ pub fn runtime_set_visibility(
             }
         }
         for &sym in &syms {
-            set_singleton_visibility(&owner, sym, vis);
+            if crate::dispatch::instance_method_visibility(id, sym) != Some(vis) {
+                set_singleton_visibility(&owner, sym, vis);
+            }
         }
         return Ok(result);
     }
+    // A name that already has this visibility is left alone, so an inherited
+    // one plants no entry and fires no hook (`rb_export_method`). A module
+    // resolves what it does not define through Object.
+    let is_module = crate::dispatch::class_is_module(id).unwrap_or(false);
+    let mut changed = Vec::with_capacity(syms.len());
     for &sym in &syms {
-        let resolves = crate::dispatch::instance_method_visibility(id, sym).is_some()
-            || snapshot_instance_method(id, sym).is_some();
+        let mut current = crate::dispatch::instance_method_visibility(id, sym);
+        let mut resolves = current.is_some() || snapshot_instance_method(id, sym).is_some();
+        if !resolves && is_module {
+            current = crate::dispatch::instance_method_visibility(zeo_abi::OBJECT_CLASS, sym);
+            resolves = current.is_some();
+        }
+        if current != Some(vis) {
+            changed.push(sym);
+        }
         if !resolves {
-            let kind = if crate::dispatch::class_is_module(id).unwrap_or(false) {
-                "module"
-            } else {
-                "class"
-            };
+            let kind = if is_module { "module" } else { "class" };
             let cls = crate::dispatch::class_name(id).unwrap_or_default();
             return Err(name_error!(
                 "undefined method '{}' for {kind} '{cls}'",
@@ -1398,10 +1417,19 @@ pub fn runtime_set_visibility(
             ));
         }
     }
+    if changed.is_empty() {
+        return Ok(result);
+    }
+    // Asked before the mark lands, which is what makes `id` the owner.
+    let planted: Vec<Symbol> = changed
+        .iter()
+        .copied()
+        .filter(|&sym| crate::dispatch::method_owner(id, sym) != Some(id))
+        .collect();
     {
         let mut w = maps().classes.write().unwrap();
         let e = w.entry(id.0).or_insert_with(OverlayEntry::delta);
-        for &sym in &syms {
+        for &sym in &changed {
             e.methods_vis.insert(sym, vis);
         }
     }
@@ -1411,10 +1439,8 @@ pub fn runtime_set_visibility(
     // a `ZSUPER` entry through `rb_add_method`, which fires the hook
     // (`vm_method.c:2318-2336`). On the class's OWN method the visibility is
     // set in place and nothing fires. Oracle-verified both ways.
-    for &sym in &syms {
-        if crate::dispatch::method_owner(id, sym) != Some(id) {
-            fire_def_hook(DefTarget::Class(id), DefEvent::Added, sym)?;
-        }
+    for sym in planted {
+        fire_def_hook(DefTarget::Class(id), DefEvent::Added, sym)?;
     }
     Ok(result)
 }
@@ -1788,7 +1814,8 @@ pub fn runtime_define_method_from_method(
     // `ERB::Escape.instance_method(:html_escape)`, so without this
     // `Rack::Utils.escape_html` was a NoMethodError while the instance copy
     // stayed wrongly public.
-    let module_function = current_frame_for(id).is_some_and(|f| f.module_function);
+    let frame = current_frame_for(id);
+    let module_function = frame.as_ref().is_some_and(|f| f.module_function);
     {
         let mut w = maps().classes.write().unwrap();
         let e = w.entry(id.0).or_insert_with(OverlayEntry::delta);
@@ -1798,12 +1825,10 @@ pub fn runtime_define_method_from_method(
         if let Some(vb) = value_body {
             e.value_bodies.insert(name, vb);
         }
-        if module_function {
-            e.methods_vis
-                .insert(name, crate::dispatch::MethodVisibility::Private);
-        } else {
-            e.methods_vis.remove(&name);
-        }
+        match born_visibility(name, frame.as_ref()) {
+            Some(v) => e.methods_vis.insert(name, v),
+            None => e.methods_vis.remove(&name),
+        };
     }
     crate::method_meta::record_copy(id, name, owner, src_name);
     // Built with the overlay lock DROPPED: `extended_class_method` reads it.

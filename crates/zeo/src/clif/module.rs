@@ -270,6 +270,9 @@ pub(crate) struct Emitter {
     /// through `zeo_rt_attr_read`, and builtin reopens, module rows and
     /// boxed classes keep the dispatch path.
     pub typed_methods: HashMap<(u32, String), MethodDecl>,
+    /// Compiled body -> its int lane (`int_lane`), for the bodies that have
+    /// one.
+    pub int_lanes: HashMap<FuncId, FuncId>,
     /// Class-body sites by their INLINE `ClassDef` marker: what a marker
     /// in statement position emits (a hoisted site's marker is absent --
     /// its body already ran in the toplevel prelude).
@@ -539,6 +542,7 @@ impl Emitter {
             imports: HashMap::new(),
             methods: HashMap::new(),
             typed_methods: HashMap::new(),
+            int_lanes: HashMap::new(),
             class_bodies: HashMap::new(),
             redef_tramps: HashMap::new(),
             unit_reopen_flags: std::collections::HashSet::new(),

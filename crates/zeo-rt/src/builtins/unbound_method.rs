@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use crate::builtins::method::resolve_method_name;
-use crate::builtins::{inherited_row, name_error, type_error};
+use crate::builtins::{inherited_row, type_error};
 use crate::dispatch::{RObj, RubyObject};
 use crate::method_meta::MethodKind;
 use crate::signal::Signal;
@@ -94,16 +94,10 @@ impl RubyObject for RUnboundMethod {
 pub fn unbound_method_new(cid: ClassId, name_arg: &RubyValue) -> Result<RubyValue, Signal> {
     let name = resolve_method_name(name_arg)?;
     if !crate::dispatch::responds_to(cid, name, true) {
-        // ruby names the KIND it was asked about: `Kernel.instance_method(:x)`
-        // reports a module, `String.instance_method(:x)` a class.
-        let kind = match crate::dispatch::class_is_module(cid) {
-            Some(true) => "module",
-            _ => "class",
-        };
-        return Err(name_error!(
-            "undefined method '{}' for {kind} '{}'",
-            name.name(),
-            crate::dispatch::class_name(cid).unwrap_or_else(|| "Object".to_string())
+        return Err(crate::dispatch::method_name_error(
+            cid,
+            name,
+            crate::dispatch::MethodNameError::Undefined,
         ));
     }
     Ok(RubyValue::Object(Arc::new(RUnboundMethod {

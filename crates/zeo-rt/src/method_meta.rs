@@ -863,6 +863,7 @@ pub(crate) fn definition(
     let Some(source) = meta.and_then(|m| m.source) else {
         // A builtin, or a user's alias of one.
         let owner = match origin == name {
+            true if kind == MethodKind::Instance => crate::dispatch::body_owner(owner, name),
             true => owner,
             false => owner_of(owner, kind, origin).unwrap_or(owner),
         };

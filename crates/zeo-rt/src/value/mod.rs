@@ -613,9 +613,7 @@ impl RubyValue {
             // iteration.
             RubyValue::Enumerator(e) => crate::builtins::enumerator::enum_to_s(e),
             RubyValue::Yielder(_) => "#<Enumerator::Yielder>".to_string(),
-            RubyValue::Thread(t) => {
-                crate::thread::thread_inspect(t)
-            }
+            RubyValue::Thread(t) => crate::thread::thread_inspect(t),
             // `Object#to_s`'s address form (CRuby defines no `to_s`/`inspect`
             // on these, so the default applies to both -- inspect_with's
             // catch-all lands here too).
@@ -781,15 +779,13 @@ impl RubyValue {
                         // A BasicObject descendant has no Kernel#inspect, so
                         // ruby's `rb_inspect` sends the name: its
                         // `method_missing` answers, or NoMethodError.
-                        None if basic_object_only(o.class_id()) => {
-                            crate::dispatch::send_value(
-                                &RubyValue::Object(o.clone()),
-                                crate::symbol::wk::inspect(),
-                                &[],
-                                None,
-                            )?
-                            .display_with(seen)?
-                        }
+                        None if basic_object_only(o.class_id()) => crate::dispatch::send_value(
+                            &RubyValue::Object(o.clone()),
+                            crate::symbol::wk::inspect(),
+                            &[],
+                            None,
+                        )?
+                        .display_with(seen)?,
                         None => default_object_repr(o, true, seen)?,
                     },
                 }

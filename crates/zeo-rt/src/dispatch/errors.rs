@@ -148,6 +148,35 @@ pub fn make_name_error(message: String, name: &str, receiver: RubyValue) -> Ruby
     }
 }
 
+/// The `NameError` a failed METHOD reflection raises, carrying the name asked
+/// for and the class it was asked of (`rb_print_undef`, `rb_print_inaccessible`).
+pub(crate) fn method_name_error(cid: ClassId, name: Symbol, what: MethodNameError) -> Signal {
+    let kind = match crate::dispatch::class_is_module(cid) {
+        Some(true) => "module",
+        _ => "class",
+    };
+    let class = crate::dispatch::class_name(cid).unwrap_or_else(|| "Object".to_string());
+    let n = name.name_str();
+    let message = match what {
+        MethodNameError::Undefined => format!("undefined method '{n}' for {kind} '{class}'"),
+        MethodNameError::Private => format!("method '{n}' for {kind} '{class}' is private"),
+        MethodNameError::Protected => format!("method '{n}' for {kind} '{class}' is protected"),
+    };
+    Signal::Raise(stamp_backtrace(make_name_error(
+        message,
+        n,
+        RubyValue::Class(cid),
+    )))
+}
+
+/// Which refusal [`method_name_error`] reports.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MethodNameError {
+    Undefined,
+    Private,
+    Protected,
+}
+
 /// Why a method lookup failed, mirroring CRuby's `method_missing_reason`
 /// (`internal/vm.h:32`). CRuby routes every one of these through a SINGLE
 /// raiser (`raise_method_missing`, `vm_eval.c:968`) that picks a format string

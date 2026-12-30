@@ -135,12 +135,9 @@ pub unsafe extern "C" fn zeo_rt_ivar_get_slot(
 ) {
     let recv = unsafe { &*obj };
     let v = match recv {
-        RubyValue::Object(o) if o.has_ivar_slots() => o.ivar_slot_get(slot),
-        // A C-allocated instance of a compiled class has no slot storage;
-        // its ivars live in the name-keyed store.
-        RubyValue::Object(o) => match crate::dispatch::slot_ivar_name(o.class_id(), slot) {
-            Some(name) => crate::dispatch::ivar_get_dyn(recv, name),
-            None => RubyValue::Nil,
+        RubyValue::Object(o) => match o.ivar_slot_get(slot) {
+            Some(v) => v,
+            None => slotless_ivar_get(recv, slot),
         },
         other => {
             debug_assert!(false, "ivar_get_slot on a non-object receiver: {other:?}");
@@ -149,6 +146,17 @@ pub unsafe extern "C" fn zeo_rt_ivar_get_slot(
     };
     super::leakcheck::created(&v);
     unsafe { out.write(v) };
+}
+
+/// A C-allocated instance of a compiled class has no slot storage; its ivars
+/// live in the name-keyed store.
+#[cold]
+#[inline(never)]
+fn slotless_ivar_get(recv: &RubyValue, slot: usize) -> RubyValue {
+    match crate::dispatch::slot_ivar_name(recv.class_id(), slot) {
+        Some(name) => crate::dispatch::ivar_get_dyn(recv, name),
+        None => RubyValue::Nil,
+    }
 }
 
 /// Write one ivar by slot, with the frozen check inside (a frozen receiver
@@ -169,7 +177,7 @@ pub unsafe extern "C" fn zeo_rt_ivar_set_slot(
     }
     match recv {
         RubyValue::Object(o) => {
-            if !o.ivar_slot_set(slot, value.clone()) {
+            if let Err(value) = o.ivar_slot_set(slot, value) {
                 // No slot storage (a C-allocated instance of a compiled
                 // class): the write must LAND, in the name-keyed store.
                 let landed = crate::dispatch::slot_ivar_name(o.class_id(), slot)
@@ -208,9 +216,8 @@ pub unsafe extern "C" fn zeo_rt_attr_read(
         && !crate::runtime_meta::gates_moved(gates)
         && let RubyValue::Object(o) = r
         && o.class_id().0 == cid
-        && o.has_ivar_slots()
+        && let Some(v) = o.ivar_slot_get(slot)
     {
-        let v = o.ivar_slot_get(slot);
         super::leakcheck::created(&v);
         unsafe { out.write(v) };
         return zeo_abi::abi::STATUS_OK;
@@ -251,7 +258,7 @@ pub unsafe extern "C" fn zeo_rt_attr_write(
             crate::signal::set_pending(sig);
             return STATUS_SIGNAL;
         }
-        o.ivar_slot_set(slot, value.clone());
+        let _ = o.ivar_slot_set(slot, value.clone());
         let vv = value.clone();
         super::leakcheck::created(&vv);
         unsafe { out.write(vv) };
@@ -314,7 +321,11 @@ pub unsafe extern "C" fn zeo_rt_const_get_at(
 /// answer for such a name is "constant" before anything loads, and asking
 /// loads nothing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn zeo_rt_autoload_pending(owner: u32, name: *const u8, name_len: usize) -> i8 {
+pub unsafe extern "C" fn zeo_rt_autoload_pending(
+    owner: u32,
+    name: *const u8,
+    name_len: usize,
+) -> i8 {
     if !crate::builtins::rmodule::ANY_PENDING_AUTOLOAD.load(std::sync::atomic::Ordering::Relaxed) {
         return 0;
     }

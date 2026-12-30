@@ -68,6 +68,16 @@ pub(super) fn collect_methods(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                 &body_sig,
             )
             .map_err(|e| CodegenError::internal(format!("declaring {name}: {e}")))?;
+        let symbol = em.pkg_symbol(super::names::int_lane_symbol("Object", &name));
+        super::int_lane::declare(
+            em,
+            analyzed,
+            body_id,
+            &symbol,
+            params,
+            &scope.body,
+            has_blk,
+        )?;
         let tramp_sig = super::params::value_fn_sig(em);
         let tramp_id = em
             .module

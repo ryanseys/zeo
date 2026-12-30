@@ -1,6 +1,6 @@
-# trap / Signal.trap / ::Signal.trap at every shape. No signal is delivered,
-# so no handler body runs; in expression position the call answers "DEFAULT",
-# the value for a signal that was never trapped before.
+# trap / Signal.trap / ::Signal.trap at every shape. Nothing here sends a
+# signal, so no handler body runs; in expression position the call answers
+# "DEFAULT", the value for a signal that was never trapped before.
 #
 # Each section uses a distinct signal name, so no signal's state is observed
 # twice: a second trap of the same name answers the handler set by the first.

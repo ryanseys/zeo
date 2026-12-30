@@ -61,7 +61,22 @@ thread_local! {
 /// The generated `main` prologue: at this point one Ruby thread exists.
 #[inline]
 pub fn mark_sole_thread() {
-    SOLE.with(|s| s.set(!MULTI_THREADED.load(Ordering::Acquire) && !sole_thread_refused()));
+    set_sole(!MULTI_THREADED.load(Ordering::Acquire) && !sole_thread_refused());
+}
+
+/// The one writer of the claim, which has two readers: the runtime tests
+/// [`SOLE`], and emitted code compares an object's shape against the
+/// header's, which match nothing without it.
+#[inline]
+fn set_sole(on: bool) {
+    SOLE.with(|s| s.set(on));
+    crate::frames::STACK.with(|h| {
+        h.ivar_shapes.set(if on {
+            crate::compiled_object::inline_shapes()
+        } else {
+            Default::default()
+        });
+    });
 }
 
 /// `ZEO_RT_NO_SOLE_THREAD=1`: never claim the sole-thread path, so every
@@ -106,7 +121,7 @@ pub fn sole_thread() -> bool {
 /// exit-path work through the locks. Where the top level runs on the main
 /// thread itself (macOS) there is no handoff and the claim stays valid.
 pub fn clear_sole_thread() {
-    SOLE.with(|s| s.set(false));
+    set_sole(false);
 }
 
 /// Take the claim away for the length of a C frame, answering whether there
@@ -114,7 +129,11 @@ pub fn clear_sole_thread() {
 /// `&mut` would move under it; the frame's close puts the claim back with
 /// [`mark_sole_thread`], which re-checks that no thread appeared meanwhile.
 pub(crate) fn hide_sole_thread() -> bool {
-    SOLE.with(|s| s.replace(false))
+    let had = sole_thread();
+    if had {
+        set_sole(false);
+    }
+    had
 }
 
 /// Called BEFORE spawning a Ruby thread or Ractor, never after.
@@ -136,7 +155,7 @@ pub fn note_thread_spawn() {
     // where the whole golden corpus can test it.
     #[cfg(debug_assertions)]
     crate::collections::debug_assert_no_live_fast_guards("Thread/Ractor spawn");
-    SOLE.with(|s| s.set(false));
+    set_sole(false);
     MULTI_THREADED.store(true, Ordering::SeqCst);
     if CEXT_LOADED.load(Ordering::SeqCst) {
         arm_for_cext();
@@ -202,7 +221,7 @@ pub(crate) fn reset_thread_flags_for_test() {
     MULTI_THREADED.store(false, Ordering::Release);
     CEXT_LOADED.store(false, Ordering::Release);
     CEXT_ARMED.store(false, Ordering::Release);
-    SOLE.with(|s| s.set(false));
+    set_sole(false);
 }
 
 /// The fast-path read: nonzero means SOME thread (possibly not the caller)
@@ -615,6 +634,7 @@ pub fn process_gvl() -> &'static Arc<Gvl> {
 /// [`Gvl::without`]: `without` returns `f()` immediately when this thread
 /// does not hold the Gvl, which is always true in the default parallel mode.
 pub fn without_gvl<R>(f: impl FnOnce() -> R) -> R {
+    crate::builtins::signal::before_blocking();
     let _blocked = crate::thread::block_guard();
     process_gvl().without(f)
 }

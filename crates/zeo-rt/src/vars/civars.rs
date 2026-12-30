@@ -42,6 +42,7 @@
 use crate::FMap;
 use crate::RubyValue;
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 /// One class-level `@x`'s storage, shaped exactly like an instance ivar's
@@ -54,6 +55,9 @@ use std::sync::{LazyLock, OnceLock};
 /// `nil` rather than unbinding -- so the leak is bounded by the number of
 /// distinct `(class, name)` pairs the program mentions.
 pub struct CivarSlot {
+    /// The pair this slot stores, for [`recent`]'s key compare.
+    class_id: u32,
+    name: Box<str>,
     value: Mutex<Option<RubyValue>>,
     /// When this slot was FIRST written, in program-wide order; `0` = never.
     ///
@@ -84,7 +88,6 @@ impl CivarSlot {
 
     #[inline]
     fn put(&self, value: RubyValue) {
-        use std::sync::atomic::Ordering;
         if self.first_write.load(Ordering::Relaxed) == 0 {
             let seq = CIVAR_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
             // A racing second writer keeps the stamp the first one won.
@@ -107,8 +110,7 @@ impl CivarSlot {
     fn take(&self) -> Option<RubyValue> {
         let held = self.value.lock().take();
         if held.is_some() {
-            self.first_write
-                .store(0, std::sync::atomic::Ordering::Relaxed);
+            self.first_write.store(0, Ordering::Relaxed);
         }
         held
     }
@@ -116,7 +118,7 @@ impl CivarSlot {
     /// The write stamp, or `None` for a slot interned by a READ and never
     /// assigned -- ruby reports only assigned names.
     fn write_seq(&self) -> Option<u64> {
-        match self.first_write.load(std::sync::atomic::Ordering::Relaxed) {
+        match self.first_write.load(Ordering::Relaxed) {
             0 => None,
             n => Some(n),
         }
@@ -134,6 +136,8 @@ fn intern(class_id: u32, name: &str) -> &'static CivarSlot {
         return slot;
     }
     let slot: &'static CivarSlot = Box::leak(Box::new(CivarSlot {
+        class_id,
+        name: Box::from(name),
         value: Mutex::new(None),
         first_write: std::sync::atomic::AtomicU64::new(0),
     }));
@@ -142,6 +146,43 @@ fn intern(class_id: u32, name: &str) -> &'static CivarSlot {
         .or_default()
         .insert(Box::from(name), slot);
     slot
+}
+
+/// The slots read and written lately, in front of [`CIVARS`]: its lock and
+/// two hashes of a string were most of what a class-level `@x` cost.
+///
+/// Direct-mapped, and a colliding pair simply takes the place over. Slots are
+/// never freed and carry their own key, so a stale pointer is a miss and
+/// never a wrong answer.
+static RECENT: [AtomicPtr<CivarSlot>; RECENT_SLOTS] =
+    [const { AtomicPtr::new(std::ptr::null_mut()) }; RECENT_SLOTS];
+const RECENT_SLOTS: usize = 1024;
+
+/// `@name`'s place in [`RECENT`] and the slot found there, if it is the right
+/// one. The TEXT's address picks the place, because an emitted site names its
+/// ivar out of read-only data; the text itself is what is compared.
+///
+/// Main box only -- the caller checks. A box keeps records of its own, and a
+/// box's overlay of a shared class never matches a slot, which is filed under
+/// the shared id.
+#[inline]
+fn recent(
+    class_id: u32,
+    name: &str,
+) -> (&'static AtomicPtr<CivarSlot>, Option<&'static CivarSlot>) {
+    let key = (name.as_ptr() as u64) ^ (u64::from(class_id) << 40);
+    let at = key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - RECENT_SLOTS.trailing_zeros());
+    let place = &RECENT[at as usize];
+    // SAFETY: a non-null place holds one of `intern`'s leaked slots.
+    let slot = unsafe { place.load(Ordering::Acquire).as_ref() };
+    (
+        place,
+        slot.filter(|s| s.class_id == class_id && *s.name == *name),
+    )
+}
+
+fn remember(place: &AtomicPtr<CivarSlot>, slot: &'static CivarSlot) {
+    place.store(std::ptr::from_ref(slot).cast_mut(), Ordering::Release);
 }
 
 /// One emitted `@x` reference inside a class-method or class body, holding the
@@ -191,6 +232,13 @@ impl CivarSite {
 /// Oracle-checked: `class C; def self.probe = @never_written; end; C.probe`
 /// is `nil`.
 pub fn class_ivar_get(class_id: u32, name: &str) -> RubyValue {
+    let place = match crate::boxes::current_box() {
+        0 => match recent(class_id, name) {
+            (_, Some(slot)) => return slot.get(),
+            (place, None) => Some(place),
+        },
+        _ => None,
+    };
     let class_id = crate::boxes::overlay_root(class_id);
     if let Some(mine) = crate::boxes::box_record_for_read(crate::boxes::current_box(), class_id)
         && let Some(slot) = CIVARS.lock().get(&mine).and_then(|m| m.get(name)).copied()
@@ -202,7 +250,13 @@ pub fn class_ivar_get(class_id: u32, name: &str) -> RubyValue {
         .get(&class_id)
         .and_then(|m| m.get(name))
         .copied();
-    slot.map_or(RubyValue::Nil, |slot| slot.get())
+    let Some(slot) = slot else {
+        return RubyValue::Nil;
+    };
+    if let Some(place) = place {
+        remember(place, slot);
+    }
+    slot.get()
 }
 
 /// Fallible because a FROZEN class refuses the write (`can't modify frozen
@@ -214,11 +268,23 @@ pub fn class_ivar_set(class_id: u32, name: &str, value: RubyValue) -> Result<(),
             class_id,
         )));
     }
-    let class_id = crate::boxes::box_record_for_write(
-        crate::boxes::current_box(),
-        crate::boxes::overlay_root(class_id),
-    );
-    intern(class_id, name).put(value);
+    let box_id = crate::boxes::current_box();
+    let place = match box_id {
+        0 => match recent(class_id, name) {
+            (_, Some(slot)) => {
+                slot.put(value);
+                return Ok(());
+            }
+            (place, None) => Some(place),
+        },
+        _ => None,
+    };
+    let class_id = crate::boxes::box_record_for_write(box_id, crate::boxes::overlay_root(class_id));
+    let slot = intern(class_id, name);
+    if let Some(place) = place {
+        remember(place, slot);
+    }
+    slot.put(value);
     Ok(())
 }
 
@@ -290,6 +356,20 @@ mod tests {
         class_ivar_set(901, "reg", RubyValue::Int(2)).unwrap();
         assert_eq!(int_of(class_ivar_get(900, "reg")), Some(1));
         assert_eq!(int_of(class_ivar_get(901, "reg")), Some(2));
+    }
+
+    // The text's address picks a place in `RECENT`, so one buffer spelling two
+    // names in turn, and two classes sharing a name, must both miss.
+    #[test]
+    fn a_remembered_slot_answers_only_for_its_own_pair() {
+        let mut name = String::from("aa");
+        class_ivar_set(905, &name, RubyValue::Int(1)).unwrap();
+        assert_eq!(int_of(class_ivar_get(905, &name)), Some(1));
+        name.replace_range(.., "bb");
+        assert!(matches!(class_ivar_get(905, &name), RubyValue::Nil));
+        assert!(matches!(class_ivar_get(906, "aa"), RubyValue::Nil));
+        assert!(matches!(class_ivar_remove(905, "aa"), Ok(Some(_))));
+        assert!(matches!(class_ivar_get(905, "aa"), RubyValue::Nil));
     }
 
     #[test]

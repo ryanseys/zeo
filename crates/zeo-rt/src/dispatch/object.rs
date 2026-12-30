@@ -289,7 +289,9 @@ pub(crate) fn slot_ivar_name(cid: crate::ClassId, slot: usize) -> Option<&'stati
 #[inline]
 pub fn ivar_slot_get_dyn(recv: &RubyValue, slot: usize, name: &str) -> RubyValue {
     match recv {
-        RubyValue::Object(o) if o.has_ivar_slots() => o.ivar_slot_get(slot),
+        RubyValue::Object(o) => o
+            .ivar_slot_get(slot)
+            .unwrap_or_else(|| ivar_get_dyn(recv, name)),
         other => ivar_get_dyn(other, name),
     }
 }
@@ -306,10 +308,10 @@ pub fn ivar_slot_set_dyn(
     match recv {
         RubyValue::Object(o) => {
             crate::builtins::check_frozen(recv)?;
-            if !o.ivar_slot_set(slot, v.clone()) {
-                return ivar_set_dyn(recv, name, v);
+            match o.ivar_slot_set(slot, v.clone()) {
+                Ok(()) => Ok(v),
+                Err(v) => ivar_set_dyn(recv, name, v),
             }
-            Ok(v)
         }
         other => ivar_set_dyn(other, name, v),
     }
