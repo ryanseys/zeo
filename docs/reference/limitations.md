@@ -100,7 +100,7 @@ Real gaps with a named road; each closes when its road is walked.
   | Gem | Through its C extension | Wall |
   |---|---|---|
   | date, erb, io-console, json, nkf, psych, rbs, syslog, zlib | **passes** | -- |
-  | bigdecimal | fails at `Init` | `rb_define_class(.., rb_cNumeric)` sees `false` |
+  | bigdecimal | loads; Ruby half refused | `superclass mismatch for class BigDecimal` |
   | debug | does not load | `rb_objspace_each_objects` and iseq internals (closed) |
   | digest | loads; SHA2 missing | `digest/sha2` arrives through `const_missing` |
   | fiddle | fails at `Init` | `rb_memory_view_register` is a stub |

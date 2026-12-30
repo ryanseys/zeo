@@ -84,6 +84,33 @@ static VALUE pass_plain(int argc, VALUE *argv, VALUE self) {
     return rb_funcallv(argv[0], rb_intern("call"), argc - 1, argv + 1);
 }
 
+/* bigdecimal: named keywords, and how many of them were given. */
+static VALUE named(int argc, VALUE *argv, VALUE self) {
+    static ID ids[2];
+    VALUE opts, got[2];
+    int n;
+    if (!ids[0]) { ids[0] = rb_intern("must"); ids[1] = rb_intern("may"); }
+    rb_scan_args(argc, argv, "0:", &opts);
+    n = rb_get_kwargs(opts, ids, 1, 1, got);
+    return rb_ary_new_from_args(3, INT2NUM(n), got[0], got[1] == Qundef ? ID2SYM(rb_intern("absent")) : got[1]);
+}
+static VALUE named_rest(VALUE self, VALUE opts) {
+    ID id = rb_intern("may");
+    VALUE got = Qnil;
+    int n = rb_get_kwargs(opts, &id, 0, -2, &got);
+    return rb_ary_new_from_args(3, INT2NUM(n), got == Qundef ? Qnil : got, opts);
+}
+
+/* bigdecimal: a data object of no class at all, made before its own exists. */
+static const rb_data_type_t hidden_type = { "hidden", { NULL, RUBY_DEFAULT_FREE, NULL }, NULL, NULL, 0 };
+static VALUE hidden_data(VALUE self) {
+    int *n, *back;
+    VALUE obj = TypedData_Make_Struct(0, int, &hidden_type, n);
+    *n = 42;
+    TypedData_Get_Struct(obj, int, &hidden_type, back);
+    return INT2NUM(*back);
+}
+
 static VALUE shout(VALUE self, VALUE s) { return rb_funcall(s, rb_intern("upcase"), 0); }
 
 void Init_ruby_h(void) {
@@ -102,6 +129,10 @@ void Init_ruby_h(void) {
     rb_define_singleton_method(mod, "pass_keywords", pass_keywords, -1);
     rb_define_singleton_method(mod, "pass_called", pass_called, -1);
     rb_define_singleton_method(mod, "pass_plain", pass_plain, -1);
+
+    rb_define_singleton_method(mod, "named", named, -1);
+    rb_define_singleton_method(mod, "named_rest", named_rest, 1);
+    rb_define_singleton_method(mod, "hidden_data", hidden_data, 0);
 
     VALUE thing = rb_define_class_under(mod, "Thing", rb_cObject);
     rb_define_singleton_method(thing, "new", thing_new, -1);
@@ -149,6 +180,11 @@ sees = Sees.new
 [:pass_keywords, :pass_called, :pass_plain].each do |pass|
   p RubyH.send(pass, sees, 1, k: 2), RubyH.send(pass, sees, 1, { k: 2 }), RubyH.send(pass, sees, {})
 end
+
+p RubyH.named(must: 1), RubyH.named(must: 1, may: nil)
+p((RubyH.named(may: 2) rescue $!), (RubyH.named(must: 1, x: 1, y: 2) rescue $!))
+p RubyH.named_rest({ may: 1, x: 2 }), RubyH.named_rest({ x: 2 })
+p RubyH.hidden_data
 "#;
 
 /// ruby 4.0.6's answer.
@@ -188,6 +224,13 @@ nil
 [[1, {k: 2}], {}]
 [[1, {k: 2}], {}]
 [[{}], {}]
+[1, 1, :absent]
+[2, 1, nil]
+#<ArgumentError: missing keyword: :must>
+#<ArgumentError: unknown keywords: :x, :y>
+[1, 1, {x: 2}]
+[0, nil, {x: 2}]
+42
 "#;
 
 #[test]
