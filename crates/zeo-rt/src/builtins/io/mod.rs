@@ -1149,18 +1149,21 @@ ruby_class! {
     // `#close_on_exec?` -- whether a program this one execs starts without the
     // descriptor. Every one ruby opens is marked so, but the standard three.
     def "close_on_exec?" (recv, &_blk) {
+        // SAFETY: `F_GETFD` takes integers and touches no memory.
         let flags = fcntl_ok(unsafe { libc::fcntl(raw_fd(recv)?, libc::F_GETFD) })?;
         Ok(RubyValue::Bool(flags & libc::FD_CLOEXEC != 0))
     }
 
     def "close_on_exec=" (recv, close_on_exec, &_blk) {
         let fd = raw_fd(recv)?;
+        // SAFETY: as above.
         let flags = fcntl_ok(unsafe { libc::fcntl(fd, libc::F_GETFD) })?;
         let wanted = match close_on_exec {
             RubyValue::Nil | RubyValue::Bool(false) => flags & !libc::FD_CLOEXEC,
             _ => flags | libc::FD_CLOEXEC,
         };
         if wanted != flags {
+            // SAFETY: `F_SETFD` takes integers and touches no memory.
             fcntl_ok(unsafe { libc::fcntl(fd, libc::F_SETFD, wanted) })?;
         }
         Ok(close_on_exec.clone())
