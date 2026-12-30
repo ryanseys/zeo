@@ -258,6 +258,11 @@ pub(crate) fn read_local(fx: &mut Fx, name: &str) -> Option<Operand> {
                 tag: TagInfo::Unknown,
             }
         }
+        Local::Borrowed(addr) => Operand::Ptr {
+            addr,
+            owned: false,
+            tag: TagInfo::Unknown,
+        },
         Local::Cell { ss, .. } => {
             let ptr = fx.cell_ptr(ss);
             let t = fx.temp_slot();
@@ -289,6 +294,9 @@ pub(crate) fn write_local(fx: &mut Fx, name: &str, op: &Operand) {
             let ptr = fx.cell_ptr(ss);
             let mp = move_ptr(fx, op);
             fx.call("zeo_rt_cell_store", &[ptr, mp]);
+        }
+        Local::Borrowed(_) => {
+            unreachable!("`{name}` is assigned, so its parameter was given a slot")
         }
     }
 }

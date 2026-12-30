@@ -22,6 +22,12 @@ pub(crate) enum Local {
     /// `owned` = this function created the cell (releases it at exit);
     /// a block body's env cells belong to the proc.
     Cell { ss: ir::StackSlot, owned: bool },
+    /// A parameter nothing in the body assigns: the caller's own 24 bytes,
+    /// read in place and never retained or released. The caller keeps what it
+    /// passed alive for the whole call -- in its release pool, in a slot of
+    /// its suspended frame, or in the runtime's argv -- so a copy would only
+    /// buy a count up and a count down.
+    Borrowed(ir::Value),
 }
 
 /// An enclosing native loop's jump targets. `result` is the loop's value
@@ -832,6 +838,7 @@ impl<'e, 'f> Fx<'e, 'f> {
             for (name, l) in &self.locals {
                 let ss = match l {
                     Local::Slot(ss) | Local::Cell { ss, .. } => *ss,
+                    Local::Borrowed(_) => continue,
                 };
                 assert!(
                     init.contains(&ss),

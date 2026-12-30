@@ -1033,7 +1033,7 @@ fn define_block_fn(
                     let addr = bfx.slot_addr(ss, 0);
                     bfx.call("zeo_rt_release", &[addr]);
                 }
-                Local::Cell { owned: false, .. } => {}
+                Local::Cell { owned: false, .. } | Local::Borrowed(_) => {}
                 Local::Cell { ss, owned: true } => {
                     let ptr = bfx.cell_ptr(ss);
                     bfx.call("zeo_rt_cell_release", &[ptr]);

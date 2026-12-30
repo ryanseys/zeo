@@ -114,8 +114,9 @@ struct DeferredOpt {
 }
 
 /// Phase A of param binding (pre-frame, no user code): always-present
-/// slots copy into their storage (cells when captured), optionals get
-/// nil storage and a [`DeferredOpt`], `&b` binds from the block channel.
+/// slots bind to their storage (a cell when captured, a slot of their own
+/// when `assigned`, else the caller's value in place), optionals get nil
+/// storage and a [`DeferredOpt`], `&b` binds from the block channel.
 /// Only the FIRST slot of a repeated `_` name owns the readable local.
 fn bind_param_slots(
     fx: &mut Fx,
@@ -123,10 +124,19 @@ fn bind_param_slots(
     entry: &[ir::Value],
     blk_ptr: Option<ir::Value>,
     captured: &crate::compiler::FSet<String>,
+    assigned: &[String],
 ) -> Vec<DeferredOpt> {
     let mut bound: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut deferred = Vec::new();
     let mut s = 0usize;
+    // A defaulted `_` repeating an earlier one writes the name the first
+    // slot owns, so a default is an assignment too.
+    let defaulted = |name: &str| {
+        p.optional.iter().any(|(n, _)| n == name)
+            || p.keywords
+                .iter()
+                .any(|k| matches!(k, crate::hir::KeywordParam::Optional(n, _) if n == name))
+    };
     let always =
         |fx: &mut Fx, bound: &mut std::collections::HashSet<String>, name: &str, slot: usize| {
             let ptr = entry[1 + slot];
@@ -143,6 +153,9 @@ fn bind_param_slots(
                 let seed_addr = fx.slot_addr(seed, 0);
                 super::ownership::write_move_into(fx, &src, seed_addr);
                 init_cell_local(fx, name.to_string(), Some(seed_addr));
+            } else if !defaulted(name) && !assigned.iter().any(|n| n == name) {
+                fx.locals
+                    .insert(name.to_string(), super::ctx::Local::Borrowed(ptr));
             } else {
                 let ss = fx.new_value_slot();
                 let dst = fx.slot_addr(ss, 0);
@@ -269,9 +282,9 @@ fn bind_deferred(fx: &mut Fx, deferred: &[DeferredOpt]) -> CResult<()> {
     Ok(())
 }
 
-/// One compiled method body: `(self, p1..pn, out) -> i32`. Params are
-/// copied into owned slots (borrow-through is a perf lever left unpulled);
-/// the tail value moves into `out`; `return` jumps to the shared ok-exit.
+/// One compiled method body: `(self, p1..pn, out) -> i32`. A param the body
+/// assigns is copied into an owned slot, any other is read where the caller
+/// keeps it; the tail value moves into `out`; `return` jumps to the shared ok-exit.
 pub(super) fn define_method_body(
     em: &mut Emitter,
     analyzed: &Analyzed,
@@ -409,12 +422,8 @@ pub(super) fn define_method_body(
         false,
     );
     let captured = caps.locals;
-    // Always-present params bind now (no user code); optionals get their
-    // storage and defer to after the frame exists (a default is user code
-    // that can raise, and CRuby attributes it to the method).
-    let deferred = bind_param_slots(&mut fx, def.hir_params, &entry_params, blk_ptr, &captured);
-    // The body's other locals, nil-initialized (cells when captured) --
-    // including what the DEFAULT expressions themselves assign.
+    // Every local the body assigns, including what the DEFAULT expressions
+    // themselves do.
     let mut locals = crate::analyze::local_storage::Locals::default();
     for &stmt in def.body {
         crate::analyze::local_storage::collect_locals(&analyzed.compiler, stmt, &mut locals);
@@ -426,6 +435,18 @@ pub(super) fn define_method_body(
     for (_, group) in &def.hir_params.destructures {
         group.collect_local_names(&mut hoisted_names);
     }
+    // Always-present params bind now (no user code); optionals get their
+    // storage and defer to after the frame exists (a default is user code
+    // that can raise, and CRuby attributes it to the method).
+    let deferred = bind_param_slots(
+        &mut fx,
+        def.hir_params,
+        &entry_params,
+        blk_ptr,
+        &captured,
+        &hoisted_names,
+    );
+    // The rest of them start as nil (cells when captured).
     for name in hoisted_names {
         if fx.locals.contains_key(&name) {
             continue;
@@ -875,7 +896,7 @@ pub(crate) fn release_locals(fx: &mut Fx) {
                 let ptr = fx.cell_ptr(ss);
                 fx.call("zeo_rt_cell_release", &[ptr]);
             }
-            super::ctx::Local::Cell { owned: false, .. } => {}
+            super::ctx::Local::Cell { owned: false, .. } | super::ctx::Local::Borrowed(_) => {}
         }
     }
 }
