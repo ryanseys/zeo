@@ -122,23 +122,8 @@ pub(crate) fn quoted_name(name: &str) -> String {
     crate::encoding::inspect(&crate::encoding::StrBuf::from_utf8(name.to_string()))
 }
 
-/// A symbol hash key in the `name:` shorthand: bare when the name reads back
-/// as a label (`{a: 1}`), otherwise quoted (`{"k space": 2}`, `{"+": 3}`).
-///
-/// STRICTER than [`needs_quoting`], and deliberately so -- `:+` prints bare as
-/// a symbol but `{+: 1}` is not a hash literal anyone can paste back. Mirrors
-/// CRuby's `symbol_key_needs_quote`: on top of the symbol rule, a leading `@`,
-/// `$`, or `!` quotes, and so does a trailing operator character.
-pub(crate) fn hash_key(name: &str) -> String {
-    if needs_quoting(name) || !bare_label(name) {
-        quoted_name(name)
-    } else {
-        name.to_string()
-    }
-}
-
 /// Whether a name that already prints bare as a symbol also reads as a hash
-/// label. See [`hash_key`].
+/// label. See [`inspect_key`].
 fn bare_label(name: &str) -> bool {
     const TRAILING: &[char] = &[
         '+', '-', '*', '/', '`', '%', '^', '&', '|', ']', '<', '=', '>', '~', '@',
@@ -158,17 +143,62 @@ pub(crate) fn struct_member_label(name: &str) -> String {
     }
 }
 
-/// Delegates a name-reading Symbol method to the same-named `String` method,
-/// evaluated over the symbol's name (`:foo.start_with?("f")` ==
-/// `"foo".start_with?("f")`).
-fn sym_via_name(
-    recv: &RubyValue,
-    method: &str,
-    args: &[RubyValue],
-    block: Option<RubyValue>,
-) -> Result<RubyValue, crate::Signal> {
-    let name = RubyValue::Str(crate::string_new(recv_sym(recv).name()));
-    crate::dispatch::send_value(&name, Symbol::intern(method), args, block)
+/// [`inspect_name`] for the symbol itself, whose name may be in an encoding
+/// that has no place in the UTF-8 text around it. Such a name is quoted, with
+/// its characters escaped.
+pub(crate) fn inspect(sym: Symbol) -> String {
+    match plain_name(sym) {
+        Some(name) => format!(":{name}"),
+        None => format!(":{}", crate::encoding::inspect(&sym.to_buf())),
+    }
+}
+
+/// A symbol hash key in the `name:` shorthand: bare when the name reads back
+/// as a label (`{a: 1}`), otherwise quoted (`{"k space": 2}`, `{"+": 3}`).
+///
+/// STRICTER than [`needs_quoting`], and deliberately so -- `:+` prints bare as
+/// a symbol but `{+: 1}` is not a hash literal anyone can paste back. Mirrors
+/// CRuby's `symbol_key_needs_quote`: on top of the symbol rule, a leading `@`,
+/// `$`, or `!` quotes, and so does a trailing operator character.
+pub(crate) fn inspect_key(sym: Symbol) -> String {
+    match plain_name(sym) {
+        Some(name) if bare_label(name) => name.to_string(),
+        _ => crate::encoding::inspect(&sym.to_buf()),
+    }
+}
+
+/// The name as text, when it prints without quotes.
+fn plain_name(sym: Symbol) -> Option<&'static str> {
+    let enc = sym.encoding();
+    let ascii = enc.ascii_compatible() && !enc.is_dummy() && sym.bytes().is_ascii();
+    if !ascii && enc != crate::encoding::UTF_8 {
+        return None;
+    }
+    let name = std::str::from_utf8(sym.bytes()).ok()?;
+    (!needs_quoting(name)).then_some(name)
+}
+
+/// The name as a new String, in the bytes and encoding it was interned with.
+fn name_str(sym: Symbol) -> RubyValue {
+    RubyValue::Str(crate::string_wrap(sym.to_buf()))
+}
+
+/// A row that answers as `String`'s does for the symbol's name.
+macro_rules! name_row {
+    ($name:literal, $recv:expr_2021, $args:expr_2021, $block:expr_2021) => {
+        inherited_row!(string, $name, &name_str(recv_sym($recv)), $args, $block)
+    };
+}
+
+/// A row that answers as `String`'s does for two symbols' names, and nil for
+/// anything but a symbol.
+macro_rules! two_names_row {
+    ($name:literal, $recv:expr_2021, $other:expr_2021) => {
+        match $other {
+            RubyValue::Symbol(other) => name_row!($name, $recv, &[name_str(*other)], None),
+            _ => Ok(RubyValue::Nil),
+        }
+    };
 }
 
 /// `Symbol#to_proc`'s conversion -- also the `&:name` block-argument path
@@ -257,78 +287,44 @@ ruby_class! {
         Ok(crate::builtins::encoding::encoding_value(recv_sym(recv).encoding()))
     }
     def "inspect" (recv) {
-        Ok(RubyValue::Str(crate::string_new(inspect_name(&recv_sym(recv).name()))))
+        Ok(RubyValue::Str(crate::string_new(inspect(recv_sym(recv)))))
     }
-    def "length" | "size" (recv) {
-        Ok(RubyValue::Int(recv_sym(recv).name().chars().count() as i64))
-    }
+    def "length" | "size" (recv) { name_row!("length", recv, &[], None) }
     def "empty?" (recv) {
-        Ok(RubyValue::Bool(recv_sym(recv).name().is_empty()))
+        Ok(RubyValue::Bool(recv_sym(recv).bytes().is_empty()))
     }
     def "<=>" (recv, other) {
-        let RubyValue::Symbol(other) = other else {
-            return Ok(RubyValue::Nil);
-        };
-        Ok(RubyValue::Int(
-            recv_sym(recv).name().cmp(&other.name()) as i64
-        ))
+        if let RubyValue::Symbol(other) = other {
+            let order = recv_sym(recv).bytes().cmp(other.bytes());
+            // Names with the same bytes still differ if their encodings do.
+            if order.is_ne() {
+                return Ok(RubyValue::Int(order as i64));
+            }
+        }
+        two_names_row!("<=>", recv, other)
     }
     def "==" (recv, other) {
         Ok(RubyValue::Bool(recv.rb_eq(other)))
     }
-    // `sym[...]` reads a substring of the symbol's NAME, returning a String
-    // (or nil) -- identical to `sym.to_s[...]`, so it delegates to `String#[]`
-    // for the full index/length/range/regexp surface.
-    def "[]" | "slice"(recv, *args, &_block) {
-        let name = RubyValue::Str(crate::string_new(recv_sym(recv).name()));
-        crate::dispatch::send_value(&name, crate::Symbol::intern("[]"), args, None)
-    }
-    // These read the symbol's NAME as a string, so they delegate to the
-    // matching `String` method (a Symbol is name-plus-identity).
-    def "=~" arity 1 (recv, *args, &block) { sym_via_name(recv, "=~", args, block) }
-    def "match"(recv, *args, &block) { sym_via_name(recv, "match", args, block) }
-    def "match?"(recv, *args, &block) { sym_via_name(recv, "match?", args, block) }
-    def "start_with?"(recv, *args, &block) { sym_via_name(recv, "start_with?", args, block) }
-    def "end_with?"(recv, *args, &block) { sym_via_name(recv, "end_with?", args, block) }
-    // Case-insensitive name comparison. `casecmp` answers -1/0/1 (nil if the
-    // argument isn't a Symbol); `casecmp?` answers true/false/nil.
-    // The String rule, and for the same reason -- see `String#casecmp`:
-    // ASCII-only folding over BYTES, with `casecmp?` carrying the Unicode
-    // comparison.
-    def "casecmp" (recv, arg) {
-        let RubyValue::Symbol(other) = arg else {
-            return Ok(RubyValue::Nil);
-        };
-        let (a, b) = (recv_sym(recv).name(), other.name());
-        Ok(RubyValue::Int(
-            crate::builtins::string::ascii_casecmp(a.as_bytes(), b.as_bytes()) as i64,
-        ))
-    }
-    def "casecmp?" (recv, arg) {
-        let RubyValue::Symbol(other) = arg else {
-            return Ok(RubyValue::Nil);
-        };
-        Ok(RubyValue::Bool(
-            recv_sym(recv).name().to_lowercase() == other.name().to_lowercase(),
-        ))
-    }
+    // These read the symbol's NAME as a string, so they are the matching
+    // `String` rows (a Symbol is name-plus-identity).
+    def "[]" | "slice"(recv, *args, &_block) { name_row!("[]", recv, args, None) }
+    def "=~" arity 1 (recv, *args, &block) { name_row!("=~", recv, args, block) }
+    def "match"(recv, *args, &block) { name_row!("match", recv, args, block) }
+    def "match?"(recv, *args, &block) { name_row!("match?", recv, args, block) }
+    def "start_with?"(recv, *args, &block) { name_row!("start_with?", recv, args, block) }
+    def "end_with?"(recv, *args, &block) { name_row!("end_with?", recv, args, block) }
+    def "casecmp" (recv, other) { two_names_row!("casecmp", recv, other) }
+    def "casecmp?" (recv, other) { two_names_row!("casecmp?", recv, other) }
     // The four take ruby's case-mapping options, same as String's.
-    def "upcase" cfunc (recv, *_opts) {
-        sym_cased(recv, __args, crate::encoding::CaseMode::Up)
-    }
-    def "downcase" cfunc (recv, *_opts) {
-        sym_cased(recv, __args, crate::encoding::CaseMode::Down)
-    }
-    def "capitalize" cfunc (recv, *_opts) {
-        sym_cased(recv, __args, crate::encoding::CaseMode::Cap)
-    }
-    def "swapcase" cfunc (recv, *_opts) {
-        sym_cased(recv, __args, crate::encoding::CaseMode::Swap)
-    }
+    def "upcase" cfunc (recv, *_opts) { reintern(name_row!("upcase", recv, __args, None)) }
+    def "downcase" cfunc (recv, *_opts) { reintern(name_row!("downcase", recv, __args, None)) }
+    def "capitalize" cfunc (recv, *_opts) { reintern(name_row!("capitalize", recv, __args, None)) }
+    def "swapcase" cfunc (recv, *_opts) { reintern(name_row!("swapcase", recv, __args, None)) }
     def "succ" | "next" (recv) {
-        Ok(RubyValue::Symbol(Symbol::intern(
-            &crate::builtins::string::succ_str(&recv_sym(recv).name()),
-        )))
+        let sym = recv_sym(recv);
+        let next = crate::builtins::string::succ(&sym.to_buf());
+        Ok(RubyValue::Symbol(Symbol::intern_bytes(next.bytes(), next.encoding())))
     }
     def "to_proc" (recv) {
         Ok(symbol_to_proc(recv_sym(recv)))
@@ -340,13 +336,13 @@ ruby_class! {
     def "==="(recv, _other) { inherited_row!(kernel, "===", recv, __args, None) }
 }
 
-fn sym_cased(
-    recv: &RubyValue,
-    args: &[RubyValue],
-    mode: crate::encoding::CaseMode,
-) -> Result<RubyValue, crate::Signal> {
-    let text = crate::builtins::string::cased_text(&recv_sym(recv).name(), args, mode)?;
-    Ok(RubyValue::Symbol(Symbol::intern(&text)))
+/// The symbol a changed name spells.
+fn reintern(name: Result<RubyValue, crate::Signal>) -> Result<RubyValue, crate::Signal> {
+    let RubyValue::Str(name) = name? else {
+        unreachable!("a String row changes a name into a String")
+    };
+    let name = name.lock();
+    Ok(RubyValue::Symbol(Symbol::intern_bytes(name.bytes(), name.encoding())))
 }
 
 #[cfg(test)]
@@ -400,8 +396,8 @@ mod tests {
         }
         assert_eq!(inspect_name("a b"), ":\"a b\"");
         assert_eq!(inspect_name(""), ":\"\"");
-        assert_eq!(hash_key("normal"), "normal");
-        assert_eq!(hash_key("k space"), "\"k space\"");
+        assert_eq!(inspect_key(Symbol::intern("normal")), "normal");
+        assert_eq!(inspect_key(Symbol::intern("k space")), "\"k space\"");
     }
 
     #[test]

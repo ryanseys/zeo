@@ -513,8 +513,9 @@ fn registrar_kind(kind: u8, ancestors: &[u32]) -> u8 {
     if inherited.any(zeo_abi::is_payload_root) {
         zeo_abi::abi::CLASS_VALUE_SUBCLASS
     } else if reaches(zeo_abi::DATE_CLASS.0)
-        || reaches(zeo_abi::PROC_CLASS.0)
-        || reaches(zeo_abi::THREAD_CLASS.0)
+        || ancestors[1..]
+            .iter()
+            .any(|&a| zeo_abi::is_bare_value_root(zeo_abi::ClassId(a)))
     {
         zeo_abi::abi::CLASS_RECV_HONOURING
     } else if reaches(zeo_abi::WEAKMAP_CLASS.0) {

@@ -1347,12 +1347,14 @@ fn caller_window(start: Option<&RubyValue>, length: Option<&RubyValue>) -> (usiz
 /// slept, which `Thread#wakeup` can cut short. With no duration (or nil) it
 /// parks until that or an interrupt arrives.
 pub(crate) fn sleep_impl(args: &[RubyValue]) -> Result<RubyValue, Signal> {
-    let deadline = match args.first() {
-        Some(v) if !v.is_nil() => crate::builtins::thread::time_interval(v)?,
-        _ => None,
-    };
     let started = std::time::Instant::now();
-    crate::thread::thread_sleep(deadline)?;
+    if !crate::concurrency::scheduler::sleep(args)? {
+        let deadline = match args.first() {
+            Some(v) if !v.is_nil() => crate::builtins::thread::time_interval(v)?,
+            _ => None,
+        };
+        crate::thread::thread_sleep(deadline)?;
+    }
     Ok(RubyValue::Int(
         started.elapsed().as_secs_f64().round() as i64
     ))

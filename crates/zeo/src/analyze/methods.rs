@@ -314,6 +314,13 @@ pub(super) fn resolve_module_target(
         // the directive to a bare read and silently drop the mixin. Free
         // here, because a package's own sites are blanket-dynamic.
         None if compiler.hir.pkg_build.is_some() => MixinTarget::Runtime,
+        // A program that loads files at run time may have the module by then:
+        // the file that defines it is one no compile saw. The mixin has to
+        // happen when the statement runs, and a name still missing then raises
+        // from the same read.
+        None if !compiler.assigns_const_path(name) && compiler.hir.uses_runtime_eval() => {
+            MixinTarget::Runtime
+        }
         None if !compiler.assigns_const_path(name) => MixinTarget::DeferredRead,
         // A second NAME for a module (`Constants = ::Socket::Constants`) that
         // resolves to nothing zeo compiled: spelled directly, that same include
@@ -814,6 +821,65 @@ pub(super) fn collect_const_aliases(
 /// mixin is lost by not emitting the send itself.
 pub(super) fn defer_unresolved_directive(compiler: &mut Compiler, stmt: NodeId, name: &str) {
     compiler.hir[stmt] = HirNode::ClassRef(name.to_string());
+}
+
+/// Hands a class definition whose superclass or container this compile cannot
+/// name to the run-time compiler, as the source text it was written in, and
+/// answers whether it could.
+///
+/// Only a program that loads files at run time gets this. The file that
+/// defines `Base` in `class Mine < Base` may be one no compile saw, so the
+/// definition cannot be dropped, and zeo has no class to lay `Mine` out under.
+/// `eval` reads the superclass where the definition stands and raises ruby's
+/// `NameError` when it is still missing. A class body shares no local with the
+/// scope around it, so the text means the same there.
+pub(super) fn define_at_run_time(
+    compiler: &mut Compiler,
+    def_node: NodeId,
+    path: (u32, String),
+) -> bool {
+    let hir = &mut compiler.hir;
+    if hir.mode.is_eval() || !hir.uses_runtime_eval() {
+        return false;
+    }
+    let Some(span) = hir.span(def_node).and_then(|s| s.known()) else {
+        return false;
+    };
+    let Some(file) = hir.files.get(span.file.0 as usize) else {
+        return false;
+    };
+    let Some(source) = file.source.get(span.start as usize..span.end as usize) else {
+        return false;
+    };
+    if !source.starts_with("class") && !source.starts_with("module") {
+        return false;
+    }
+    let line = i64::from(file.line_at(span.start));
+    let (source, name) = (source.to_string(), file.name.clone());
+    hir.push_span(span);
+    let mut args = Vec::with_capacity(4);
+    for arg in [
+        HirNode::StringLit(vec![StrPart::Lit(source)]),
+        HirNode::NilLit,
+        HirNode::StringLit(vec![StrPart::Lit(name)]),
+        HirNode::IntegerLit(line),
+    ] {
+        args.push(ArrayElem::Single(hir.push(arg)));
+    }
+    hir.pop_span();
+    hir[def_node] = HirNode::Call {
+        receiver: None,
+        name: "eval".to_string(),
+        args,
+        kwargs: Vec::new(),
+        block: None,
+        block_arg: None,
+        safe: false,
+    };
+    // Nor may a reference mint the class as a forward shell.
+    compiler.shell_kinds.remove(&path);
+    compiler.run_time_classes.insert(path);
+    true
 }
 
 /// Files the lexical range a `using M` covers -- from the statement's own

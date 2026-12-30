@@ -114,7 +114,18 @@ pub(crate) fn value_const_defined_in(
 /// guard away would run the very branch it protects. A BARE name stays
 /// decidable, because that is the version/feature-gate idiom (`defined?(Ractor)`)
 /// whose whole value is dropping unreachable code at compile time.
+///
+/// A run-time snippet can prove a name present and never absent: the program it
+/// runs in defines constants this one source does not mention.
 pub(crate) fn const_form_resolves(env: &ConstEnv, id: NodeId) -> Option<bool> {
+    let resolved = const_form_in_source(env, id);
+    match resolved {
+        Some(false) if env.compiler.hir.mode.is_eval() => None,
+        _ => resolved,
+    }
+}
+
+fn const_form_in_source(env: &ConstEnv, id: NodeId) -> Option<bool> {
     match &env.compiler.hir[id] {
         // A bare name is a class OR a value constant. Only the first was
         // consulted, so `ASSIGNED = 7; defined?(ASSIGNED)` answered nil where

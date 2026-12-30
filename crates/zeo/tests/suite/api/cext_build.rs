@@ -187,6 +187,37 @@ fn an_extension_configures_compiles_and_links() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A CI cache restores `target/`'s directories without their files, so the
+/// build directory exists, holds subdirectories and has no product. The
+/// finished build could not be renamed over it, and every later compile of
+/// that gem failed.
+#[test]
+fn a_build_directory_without_its_product_is_replaced() {
+    if !have("cc") {
+        eprintln!("skipping: this machine has no C compiler");
+        return;
+    }
+    // The process id makes the content, and so the build directory, new.
+    let source = format!(
+        "#include <ruby.h>\nvoid Init_hollow(void) {{ rb_gv_set(\"$hollow\", INT2FIX({})); }}\n",
+        std::process::id()
+    );
+    let gem = extension_dir("hollow", "hollow", &source);
+    let dir = zeo::cext::build_dir("hollow", &zeo::cext::content_key(&gem));
+    std::fs::create_dir_all(dir.join("ext")).unwrap();
+
+    let built = zeo::cext::build_out_of_tree(
+        &zeo_bin(),
+        "hollow",
+        &gem,
+        &["extconf.rb".to_string()],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&gem);
+    let built = built.unwrap_or_else(|e| panic!("{e}"));
+    assert!(built[0].starts_with(&dir), "built into {}", built[0].display());
+}
+
 /// A COMPUTED `require` reaches a compiled extension on `$LOAD_PATH`.
 ///
 /// The literal spelling is the compile-time loader's: it maps the feature

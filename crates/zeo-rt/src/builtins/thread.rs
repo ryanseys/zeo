@@ -25,21 +25,6 @@ use crate::{Signal, Symbol};
 use std::time::{Duration, Instant};
 use zeo_macros::ruby_class;
 
-/// A Symbol/String storage-key argument as a `Symbol`.
-fn key_sym(v: &RubyValue) -> Result<Symbol, Signal> {
-    match v {
-        RubyValue::Symbol(s) => Ok(*s),
-        RubyValue::Str(s) => Ok(Symbol::intern(&s.lock().to_utf8_lossy())),
-        other => match crate::builtins::convert::check_to_str(other)? {
-            Some(RubyValue::Str(s)) => Ok(Symbol::intern(&s.lock().to_utf8_lossy())),
-            _ => Err(type_error!(
-                "{} is not a symbol nor a string",
-                other.try_inspect_string()?
-            )),
-        },
-    }
-}
-
 /// `#backtrace`'s `(level = 0, length = nil)` or `(range)` over `total`
 /// frames. `None` is ruby's nil for a start past the end.
 fn trace_window(args: &[RubyValue], total: usize) -> Result<Option<(usize, usize)>, Signal> {
@@ -79,6 +64,50 @@ fn trace_window(args: &[RubyValue], total: usize) -> Result<Option<(usize, usize
         [level, length, ..] => (natural(level, "level")?, natural(length, "size")?),
     };
     Ok((start <= total).then(|| (start, length.min(total - start))))
+}
+
+/// `#backtrace` of a thread or a fiber whose frames are `trace`.
+pub(crate) fn backtrace_lines(
+    trace: Option<thread::Trace>,
+    args: &[RubyValue],
+) -> Result<RubyValue, Signal> {
+    let Some(trace) = trace else {
+        return Ok(RubyValue::Nil);
+    };
+    let Some((start, length)) = trace_window(args, trace.len())? else {
+        return Ok(RubyValue::Nil);
+    };
+    let lines = trace[start..start + length]
+        .iter()
+        .map(|(f, l, m)| RubyValue::Str(crate::string_new(format!("{f}:{l}:in '{m}'"))))
+        .collect();
+    Ok(RubyValue::Array(crate::array_new(lines)))
+}
+
+/// `#backtrace_locations`, likewise.
+pub(crate) fn backtrace_objects(
+    trace: Option<thread::Trace>,
+    args: &[RubyValue],
+) -> Result<RubyValue, Signal> {
+    let Some(trace) = trace else {
+        return Ok(RubyValue::Nil);
+    };
+    let Some((start, length)) = trace_window(args, trace.len())? else {
+        return Ok(RubyValue::Nil);
+    };
+    let rows: Vec<(String, u32, String)> = trace
+        .iter()
+        .map(|(f, l, m)| ((*f).to_string(), *l, (*m).to_string()))
+        .collect();
+    // Callees come off the whole trace, before the window is cut: the first
+    // location kept still calls into the one ahead of it.
+    let mut locations = crate::builtins::backtrace_location::thread_callees(
+        &rows,
+        Some("backtrace_locations".to_string()),
+    );
+    locations.drain(..start);
+    locations.truncate(length);
+    Ok(RubyValue::Array(crate::array_new(locations)))
 }
 
 /// `seconds` from now. `None` is a point too far off to name, which a wait
@@ -422,17 +451,17 @@ ruby_class! {
     }
 
     def "[]"(_recv, key) {
-        Ok(thread::thread_local_get(t, key_sym(key)?))
+        Ok(thread::thread_local_get(t, crate::builtins::convert::to_id(key)?))
     }
     def "[]="(_recv, key, value) {
         if t.is_frozen() {
             return Err(crate::builtins::frozen_error!("can't modify frozen thread locals"));
         }
-        thread::thread_local_set(t, key_sym(key)?, value.clone());
+        thread::thread_local_set(t, crate::builtins::convert::to_id(key)?, value.clone());
         Ok(value.clone())
     }
     def "key?"(_recv, key) {
-        Ok(RubyValue::Bool(thread::thread_local_key(t, key_sym(key)?)))
+        Ok(RubyValue::Bool(thread::thread_local_key(t, crate::builtins::convert::to_id(key)?)))
     }
     def "keys"(_recv) {
         Ok(RubyValue::Array(crate::array_new(thread::thread_local_keys(t))))
@@ -443,7 +472,7 @@ ruby_class! {
         if block.is_some() && default.is_some() {
             crate::builtins::warning::rb_warn("block supersedes default value argument");
         }
-        let sym = key_sym(key)?;
+        let sym = crate::builtins::convert::to_id(key)?;
         if let Some(v) = thread::thread_local_fetch(t, sym) {
             return Ok(v);
         }
@@ -459,17 +488,17 @@ ruby_class! {
         }
     }
     def "thread_variable_get"(_recv, key) {
-        Ok(thread::thread_variable_get(t, key_sym(key)?))
+        Ok(thread::thread_variable_get(t, crate::builtins::convert::to_id(key)?))
     }
     def "thread_variable_set"(_recv, key, value) {
         if t.is_frozen() {
             return Err(crate::builtins::frozen_error!("can't modify frozen thread locals"));
         }
-        thread::thread_variable_set(t, key_sym(key)?, value.clone());
+        thread::thread_variable_set(t, crate::builtins::convert::to_id(key)?, value.clone());
         Ok(value.clone())
     }
     def "thread_variable?"(_recv, key) {
-        Ok(RubyValue::Bool(thread::thread_variable_key(t, key_sym(key)?)))
+        Ok(RubyValue::Bool(thread::thread_variable_key(t, crate::builtins::convert::to_id(key)?)))
     }
     def "thread_variables"(_recv) {
         Ok(RubyValue::Array(crate::array_new(thread::thread_variable_keys(t))))
@@ -531,38 +560,10 @@ ruby_class! {
     }
     // Nil for a thread that has ended or is being killed.
     def "backtrace" cfunc (_recv, _level?, _length?) {
-        let Some(trace) = thread::trace_of(t) else {
-            return Ok(RubyValue::Nil);
-        };
-        let Some((start, length)) = trace_window(__args, trace.len())? else {
-            return Ok(RubyValue::Nil);
-        };
-        let lines = trace[start..start + length]
-            .iter()
-            .map(|(f, l, m)| RubyValue::Str(crate::string_new(format!("{f}:{l}:in '{m}'"))))
-            .collect();
-        Ok(RubyValue::Array(crate::array_new(lines)))
+        backtrace_lines(thread::trace_of(t), __args)
     }
     def "backtrace_locations" cfunc (_recv, _level?, _length?) {
-        let Some(trace) = thread::trace_of(t) else {
-            return Ok(RubyValue::Nil);
-        };
-        let Some((start, length)) = trace_window(__args, trace.len())? else {
-            return Ok(RubyValue::Nil);
-        };
-        let rows: Vec<(String, u32, String)> = trace
-            .iter()
-            .map(|(f, l, m)| ((*f).to_string(), *l, (*m).to_string()))
-            .collect();
-        // Callees come off the whole trace, before the window is cut: the
-        // first location kept still calls into the one ahead of it.
-        let mut locations = crate::builtins::backtrace_location::thread_callees(
-            &rows,
-            Some("backtrace_locations".to_string()),
-        );
-        locations.drain(..start);
-        locations.truncate(length);
-        Ok(RubyValue::Array(crate::array_new(locations)))
+        backtrace_objects(thread::trace_of(t), __args)
     }
 
     // Two Thread objects are equal iff they are the same thread (identity).

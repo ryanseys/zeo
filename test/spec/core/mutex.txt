@@ -1,0 +1,8 @@
+# The examples of ruby/spec's core/mutex that zeo does not pass.
+# `cargo xtask spec --write core/mutex` writes this file.
+lock_spec.rb
+  Mutex#lock with a Fiber scheduler releases every lock of a dying thread when the scheduler locks a mutex in unblock
+  Mutex#lock with a Fiber scheduler unblocks a waiting fiber when the thread holding the lock dies
+sleep_spec.rb
+  Mutex#sleep with a Fiber scheduler raises a ThreadError when not locked by the current fiber
+  Mutex#sleep with a Fiber scheduler raises an ArgumentError if passed a negative duration, keeping the lock

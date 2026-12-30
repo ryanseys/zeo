@@ -30,39 +30,41 @@ pub unsafe extern "C" fn zeo_rt_bind_params(
     slots: *mut RubyValue,
     present: *mut u64,
 ) -> i32 {
-    let desc = unsafe { &*desc };
-    let n_slots = slot_count(desc);
-    for i in 0..n_slots {
-        unsafe { slots.add(i).write(RubyValue::Nil) };
-    }
-    unsafe { present.write(0) };
-    let args: &[RubyValue] = if argc == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(argv, argc) }
-    };
-
-    // The callee frame, pushed around the whole binding (CRuby attributes
-    // argument errors to the def line) and popped before returning either
-    // way -- the body pushes its own.
-    let file = unsafe { super::static_str(desc.file.ptr, desc.file.len) };
-    let label = unsafe { super::static_str(desc.label.ptr, desc.label.len) };
-    crate::frames::frame_push_raw(
-        file,
-        label,
-        desc.line,
-        desc.end_line,
-        crate::frames::Frame::NO_MARK,
-    );
-    let result = unsafe { bind(desc, n_slots, args, slots, present) };
-    let _ = crate::frames::frame_pop_raw();
-    match result {
-        Ok(()) => STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        let desc = unsafe { &*desc };
+        let n_slots = slot_count(desc);
+        for i in 0..n_slots {
+            unsafe { slots.add(i).write(RubyValue::Nil) };
         }
-    }
+        unsafe { present.write(0) };
+        let args: &[RubyValue] = if argc == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(argv, argc) }
+        };
+
+        // The callee frame, pushed around the whole binding (CRuby attributes
+        // argument errors to the def line) and popped before returning either
+        // way -- the body pushes its own.
+        let file = unsafe { super::static_str(desc.file.ptr, desc.file.len) };
+        let label = unsafe { super::static_str(desc.label.ptr, desc.label.len) };
+        crate::frames::frame_push_raw(
+            file,
+            label,
+            desc.line,
+            desc.end_line,
+            crate::frames::Frame::NO_MARK,
+        );
+        let result = unsafe { bind(desc, n_slots, args, slots, present) };
+        let _ = crate::frames::frame_pop_raw();
+        match result {
+            Ok(()) => STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
+        }
+    })
 }
 
 /// The signature-slot count `desc` implies (what the trampoline's stack
@@ -247,24 +249,26 @@ pub unsafe extern "C" fn zeo_rt_bind_block_params(
     slots: *mut RubyValue,
     present: *mut u64,
 ) -> i32 {
-    let desc = unsafe { &*desc };
-    let n_slots = slot_count(desc);
-    for i in 0..n_slots {
-        unsafe { slots.add(i).write(RubyValue::Nil) };
-    }
-    unsafe { present.write(0) };
-    let args: &[RubyValue] = if argc == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(argv, argc) }
-    };
-    match unsafe { bind_block(desc, flags, n_slots, args, slots, present) } {
-        Ok(()) => STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        let desc = unsafe { &*desc };
+        let n_slots = slot_count(desc);
+        for i in 0..n_slots {
+            unsafe { slots.add(i).write(RubyValue::Nil) };
         }
-    }
+        unsafe { present.write(0) };
+        let args: &[RubyValue] = if argc == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(argv, argc) }
+        };
+        match unsafe { bind_block(desc, flags, n_slots, args, slots, present) } {
+            Ok(()) => STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
+        }
+    })
 }
 
 /// Whether the call WROTE keywords: they arrive as a marked trailing Hash,

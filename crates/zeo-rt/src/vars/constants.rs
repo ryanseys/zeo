@@ -443,7 +443,14 @@ pub fn const_remove(owner_class_id: u32, name: &str) -> Option<RubyValue> {
     if let Some(class) = named {
         conceal_class(class.0);
     }
-    bound.or(named.map(RubyValue::Class))
+    let removed = bound.or(named.map(RubyValue::Class))?;
+    if let RubyValue::Class(cid) = &removed
+        && crate::dispatch::class_name(*cid)
+            .is_some_and(|full| full.rsplit("::").next() == Some(name))
+    {
+        crate::runtime_meta::set_name_bound(*cid, false);
+    }
+    Some(removed)
 }
 
 /// Name `cid` after the constant that now holds it. Under a module that has no
@@ -512,6 +519,7 @@ pub fn const_set(owner_class_id: u32, name: &str, value: RubyValue) {
     // it is the qualified path, not the bare constant.
     if let RubyValue::Class(cid) = &value {
         name_bound_class(owner_class_id, name, *cid);
+        crate::runtime_meta::set_name_bound(*cid, true);
     }
     CONSTANTS
         .lock()

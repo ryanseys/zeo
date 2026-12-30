@@ -245,8 +245,8 @@ pub(crate) fn home_reachable(home: JumpHome) -> bool {
 
 /// Install `new` as this context's home stack, returning the previous one
 /// -- the fiber ec-swap's slice of this cell (see `crate::ec`).
-pub fn swap_home_stack(new: HomeStack) -> HomeStack {
-    HOME_STACK.with(|s| s.replace(new))
+pub fn swap_home_stack(other: &mut HomeStack) {
+    HOME_STACK.with_borrow_mut(|s| std::mem::swap(s, other));
 }
 
 /// A `Signal::Break` that the runtime's own block raises to end the iteration
@@ -310,7 +310,7 @@ impl Stop {
 // that returns `STATUS_SIGNAL` has parked its `Signal` here for the caller
 // to read back (`zeo_rt_signal_take`/`_kind`, arriving with `capi/`). One
 // slot per coroutine -- exactly one signal is in flight at a time, the same
-// invariant `RETURN_TARGET` rests on -- and fiber-swapped through `Ec` so a
+// invariant `TARGET` rests on -- and fiber-swapped through `Ec` so a
 // fiber switch never observes another fiber's signal.
 std::thread_local!(static PENDING: RefCell<Option<Signal>> = const { RefCell::new(None) });
 
@@ -340,14 +340,14 @@ pub(crate) fn with_pending<R>(f: impl FnOnce(&Option<Signal>) -> R) -> R {
 
 /// Install `new` as this context's pending signal, returning the previous
 /// one -- the fiber ec-swap's slice of this cell (see `crate::ec`).
-pub fn swap_pending(new: Option<Signal>) -> Option<Signal> {
-    PENDING.with(|p| p.replace(new))
+pub fn swap_pending(other: &mut Option<Signal>) {
+    PENDING.with_borrow_mut(|p| std::mem::swap(p, other));
 }
 
-/// Install `new` as this context's in-flight target, returning the previous
-/// one -- the fiber ec-swap's slice of this cell (see `crate::ec`): a
-/// `Fiber.yield` inside an `ensure` running under a propagating jump must not
-/// let another fiber's jump retarget this one.
-pub fn swap_target(new: JumpHome) -> JumpHome {
-    TARGET.with(|t| t.replace(new))
+/// Exchange this context's in-flight target with `other` -- the fiber
+/// ec-swap's slice of this cell (see `crate::ec`): a `Fiber.yield` inside an
+/// `ensure` running under a propagating jump must not let another fiber's jump
+/// retarget this one.
+pub fn swap_target(other: &mut JumpHome) {
+    *other = TARGET.with(|t| t.replace(*other));
 }

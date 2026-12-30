@@ -270,6 +270,9 @@ pub(crate) struct Emitter {
     /// through `zeo_rt_attr_read`, and builtin reopens, module rows and
     /// boxed classes keep the dispatch path.
     pub typed_methods: HashMap<(u32, String), MethodDecl>,
+    /// The subclasses whose row for a typed body is that body itself,
+    /// inherited uncopied.
+    pub typed_sharers: HashMap<FuncId, Vec<crate::compiler::ClassId>>,
     /// Compiled body -> its int lane (`int_lane`), for the bodies that have
     /// one.
     pub int_lanes: HashMap<FuncId, FuncId>,
@@ -335,6 +338,7 @@ pub(crate) struct Emitter {
 }
 
 /// One compiled method's declaration facts.
+#[derive(Clone)]
 pub(crate) struct MethodDecl {
     pub body: FuncId,
     pub tramp: FuncId,
@@ -542,6 +546,7 @@ impl Emitter {
             imports: HashMap::new(),
             methods: HashMap::new(),
             typed_methods: HashMap::new(),
+            typed_sharers: HashMap::new(),
             int_lanes: HashMap::new(),
             class_bodies: HashMap::new(),
             redef_tramps: HashMap::new(),

@@ -1,0 +1,38 @@
+# The examples of ruby/spec's core/data that zeo does not pass.
+# `cargo xtask spec --write core/data` writes this file.
+deconstruct_keys_spec.rb
+  Data#deconstruct_keys accepts string attribute names
+  Data#deconstruct_keys raise TypeError if passed anything except nil or array
+  Data#deconstruct_keys raise an error on argument position number
+  Data#deconstruct_keys raises TypeError if index is not a Symbol and not convertible to String
+  Data#deconstruct_keys raises a TypeError if the conversion with #to_str does not return a String
+  Data#deconstruct_keys tries to convert a key with #to_str if index is not a String nor a Symbol, but responds to #to_str
+define_spec.rb
+  Data.define called on a subclass of Data produces data classes that can invoke class methods on that subclass
+eql_spec.rb
+  Data#eql? recursive structure returns false if any corresponding elements are not equal with #eql?
+equal_value_spec.rb
+  Data#== recursive structure returns false if any corresponding elements are not equal with #==
+hash_spec.rb
+  Data#hash returns different hashes for different classes
+initialize_spec.rb
+  Data#initialize accepts String keyword arguments
+  Data#initialize accepts the last entry when a keyword is given as both String and Symbol
+  Data#initialize raises ArgumentError if at least one argument is missing and other is provided as both String and Symbol
+  Data#initialize raises ArgumentError if unknown keyword is given which is convertable to String
+  Data#initialize raises TypeError if the conversion with #to_str does not return a String
+  Data#initialize raises TypeError when the keyword is not convertable to String
+  Data#initialize when it is overridden can be deserialized by calling Data.instance_method(:initialize)
+inspect_spec.rb
+  Data#inspect is an alias of Data#to_s
+to_h_spec.rb
+  Data#to_h with block coerces returned pair to Array with #to_ary
+to_s_spec.rb
+  Data#to_s recursive structure returns string representation with recursive attribute replaced with ...
+  Data#to_s recursive structure returns string representation with recursive attribute replaced with ... when an anonymous class
+  Data#to_s returns a string representation without the class name for structs nested in anonymous modules
+with_spec.rb
+  Data#with accepts String keyword arguments
+  Data#with calls #initialize
+  Data#with raises ArgumentError if no keyword arguments are given
+  Data#with returns self if given no arguments

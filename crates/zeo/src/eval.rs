@@ -139,21 +139,7 @@ impl EvalCompiler for Jit {
 
 impl zeo_rt::features::UnitCompiler for Jit {
     fn load(&self, source: &str, path: &str, box_id: u32) -> Result<RubyValue, Signal> {
-        // A file loaded at RUN time is one more top-level scope: its `def`s
-        // land on `Object`, its classes mint, its constants belong to the
-        // box's top level, and its own `require`s come straight back to the
-        // load path. That is exactly what the eval seam already does for a
-        // snippet whose `self` is main -- the only difference is the NAME,
-        // which is the file's own, so `__FILE__` and every backtrace row
-        // inside it say where the code really is.
-        zeo_rt::eval::eval_string_located(
-            source,
-            zeo_rt::main_object(),
-            box_id,
-            zeo_rt::eval::EvalMode::Caller,
-            Some(path),
-            Some(1),
-        )
+        zeo_rt::eval::load_file(source, path, box_id)
     }
 }
 
@@ -402,9 +388,7 @@ fn build(inputs: &BuildInputs) -> Result<Compiled, Refusal> {
         }
     }
     refusals(&analyzed)?;
-    if !inputs.has_home {
-        invalid_yield(&analyzed)?;
-    }
+    invalid_yield(inputs)?;
 
     // The snippet's own locals join the caller's: under a Binding every
     // one of them is a cell, so a name the source introduces lands in the
@@ -481,66 +465,32 @@ fn refusals(analyzed: &crate::analyze::Analyzed) -> Result<(), String> {
 /// A `yield` at the snippet's own level, where the `eval` was called from
 /// a scope that can never have a block: CRuby compiles the snippet before
 /// it runs a statement of it and refuses with `Invalid yield`, which is a
-/// catchable `SyntaxError` naming the yield's own place. The walk stops at
-/// a `def` -- one written in the snippet has a block channel of its own.
-fn invalid_yield(analyzed: &crate::analyze::Analyzed) -> Result<(), Refusal> {
-    let hir = &analyzed.compiler.hir;
-    let under_a_def = def_bodies(hir);
-    let mut stack: Vec<crate::hir::NodeId> = analyzed.main_statements.clone();
-    while let Some(id) = stack.pop() {
-        // `defined?(yield)` asks a question rather than yielding, and
-        // CRuby answers it with nil rather than refusing the compile.
-        if matches!(
-            hir[id],
-            HirNode::DefMethod { is_def: true, .. } | HirNode::Defined(_)
-        ) || under_a_def.contains(&id)
-        {
-            continue;
-        }
-        hir[id].for_each_child(&mut |c| stack.push(c));
-        if matches!(hir[id], HirNode::Yield(_)) {
-            let (file, line) = crate::analyze::source::source_location(&analyzed.compiler, id)
-                .unwrap_or(("(eval)", 1));
-            return Err(Refusal::SyntaxAt(
-                format!("{file}:{line}: Invalid yield"),
-                file.to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Every node UNDER a `def`, transitively.
+/// catchable `SyntaxError` naming the yield's own place.
 ///
-/// A `def` opens a block channel, so a `yield` beneath one is fine however
-/// the walk reaches it -- and the walk does not always reach it through the
-/// `DefMethod`. A `class << self` body in a snippet lowers to BOTH a
-/// `DefMethod` and the `define_method`-shaped `Lambda` that installs it at
-/// run time, sharing one body; the walk arrives through the `Lambda`, where
-/// guarding the `DefMethod` node alone never fires. That is bundler's shape:
-/// `time.rb`'s `class << self; def strptime(...) ... yield(year) ...` made
-/// `require "bundler/setup"` refuse the whole file.
-///
-/// Marking the descendants rather than the direct children matters: a `yield`
-/// inside an `if` inside the `def` is not a child of the `DefMethod`.
-///
-/// `is_def` is the whole discrimination. A literal `define_method(:x) { ... }`
-/// desugars into a `DefMethod` too, and its body is a BLOCK -- ruby refuses a
-/// `yield` there (oracle-verified, both plainly and inside `class << self`).
-fn def_bodies(hir: &crate::hir::Hir) -> crate::compiler::FSet<crate::hir::NodeId> {
-    let mut stack: Vec<crate::hir::NodeId> = Vec::new();
-    for (id, node) in hir.iter_with_ids() {
-        if matches!(node, HirNode::DefMethod { is_def: true, .. }) {
-            hir[id].for_each_child(&mut |c| stack.push(c));
-        }
+/// The parser answers, not the lowered tree. Which scope a `yield` belongs to
+/// is plain in the source, while lowering turns one `def` into several shapes
+/// (a `def obj.each` is a `define_singleton_method` with a `Lambda` body), and
+/// every shape a tree walk does not know refuses a valid file.
+fn invalid_yield(inputs: &BuildInputs) -> Result<(), Refusal> {
+    if inputs.has_home || !inputs.src.contains("yield") {
+        return Ok(());
     }
-    let mut seen = crate::compiler::FSet::default();
-    while let Some(id) = stack.pop() {
-        if seen.insert(id) {
-            hir[id].for_each_child(&mut |c| stack.push(c));
-        }
-    }
-    seen
+    let result = ruby_prism::parse(inputs.src.as_bytes());
+    let Some(at) = result
+        .errors()
+        .find(|e| e.message() == "Invalid yield")
+        .map(|e| e.location().start_offset())
+    else {
+        return Ok(());
+    };
+    let before = &inputs.src.as_bytes()[..at.min(inputs.src.len())];
+    let newlines = before.iter().filter(|&&b| b == b'\n').count();
+    let line = i64::from(inputs.line as i32) + newlines as i64;
+    let file = &inputs.file;
+    Err(Refusal::SyntaxAt(
+        format!("{file}:{line}: Invalid yield"),
+        file.clone(),
+    ))
 }
 
 /// The shapes that are wrong ANYWHERE in a snippet, `def` bodies

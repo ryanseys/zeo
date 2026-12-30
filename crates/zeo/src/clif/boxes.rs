@@ -236,7 +236,7 @@ pub(super) fn explicit_accessor(
     let cont = fx.b.create_block();
     if site.cid.0 < zeo_abi::abi::PATCHED_BITS_IDS {
         let ask = fx.b.create_block();
-        super::call::guard_exact_class(fx, recv_ptr, site.cid, ask);
+        super::call::guard_exact_class(fx, recv_ptr, site.cid, &[], ask);
         if let Some(at) = super::ivars::inline_object(fx, recv_ptr, site.cid) {
             let slot = site.slot as usize;
             match vptr {

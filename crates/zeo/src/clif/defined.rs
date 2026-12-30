@@ -538,6 +538,37 @@ fn lower_defined_forms(fx: &mut Fx, site: NodeId, inner: NodeId) -> CResult<Oper
     defined_rest(fx, site, inner)
 }
 
+/// `defined?(NAME)` in a run-time snippet, for a name the snippet's own source
+/// does not settle: every scope a read of it would search is asked at run
+/// time, because the running program is what defined it.
+fn defined_const_in_snippet(fx: &mut Fx, inner: NodeId, name: &str) -> CResult<Operand> {
+    let path = crate::constpath::ConstPath::parse(name);
+    let leaf = path.base().to_string();
+    if let Some(scope) = path.scope().filter(|s| !s.is_empty()).map(str::to_string) {
+        return defined_const_under_runtime_scope(fx, &leaf, |fx| {
+            super::consts::const_path_read(fx, inner, &scope)
+        });
+    }
+    let top = super::boxes::box_top(fx).0;
+    let mut scopes = match &fx.eval_cref {
+        Some(cref) if !name.starts_with("::") => cref.chain.clone(),
+        _ => Vec::new(),
+    };
+    scopes.push(top);
+    let (nptr, nlen) = super::expr::rodata_name(fx, &leaf);
+    let mut hit = None;
+    for scope in scopes {
+        let sid = fx.b.ins().iconst(types::I32, i64::from(scope));
+        let here = fx.call_status("zeo_rt_defined_const_bare", &[sid, nptr, nlen]);
+        hit = Some(match hit {
+            Some(earlier) => fx.b.ins().bor(earlier, here),
+            None => here,
+        });
+    }
+    let hit = hit.expect("the top level is always searched");
+    Ok(defined_cond(fx, hit, "constant"))
+}
+
 /// `defined?` of a constant under a scope only the run time settles
 /// (`obj::NAME`, or `Scope::NAME` whose scope this compile cannot name).
 /// The scope is evaluated under a SWALLOW landing -- CRuby's catch entry
@@ -680,7 +711,11 @@ fn defined_rest(fx: &mut Fx, site: NodeId, inner: NodeId) -> CResult<Operand> {
         // is one whose ANSWER the program reads -- and for a program that can
         // load at run time, "provably absent" is a claim the compiler is not
         // entitled to make.
-        if crate::analyze::constfold::const_form_resolves(&env, inner) != Some(true) {
+        let resolves = crate::analyze::constfold::const_form_resolves(&env, inner);
+        if resolves != Some(true) && fx.eval_mode.is_some() {
+            return defined_const_in_snippet(fx, inner, &name);
+        }
+        if resolves != Some(true) {
             // While the name's ROOT is only defined LATER in the document,
             // ruby has no such constant at this line. The runtime registry
             // cannot say so -- a spliced class registers at startup -- so

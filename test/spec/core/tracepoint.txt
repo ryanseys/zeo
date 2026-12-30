@@ -1,0 +1,64 @@
+# The examples of ruby/spec's core/tracepoint that zeo does not pass.
+# `cargo xtask spec --write core/tracepoint` writes this file.
+allow_reentry_spec.rb
+  TracePoint.allow_reentry allows the reentrance in a given block
+binding_spec.rb
+  TracePoint#binding return the generated binding object from event
+callee_id_spec.rb
+  TracePoint#callee_id returns the called name of the method being called
+enable_spec.rb
+  TracePoint#enable target: option does not trace events in nested locations
+  TracePoint#enable target: option enables trace point for specific location
+  TracePoint#enable target: option nested enabling and disabling raises ArgumentError if trace point already enabled with target is disabled with block
+  TracePoint#enable target: option nested enabling and disabling raises ArgumentError if trace point already enabled with target is re-enabled with target
+  TracePoint#enable target: option nested enabling and disabling raises ArgumentError if trace point already enabled with target is re-enabled without target
+  TracePoint#enable target: option nested enabling and disabling raises ArgumentError if trace point already enabled without target is re-enabled with target
+  TracePoint#enable target: option nested enabling and disabling traces events when trace point with target is enabled in another trace point enabled with target
+  TracePoint#enable target: option nested enabling and disabling traces events when trace point with target is enabled in another trace point enabled without target
+  TracePoint#enable target: option nested enabling and disabling traces events when trace point without target is enabled in another trace point enabled with target
+  TracePoint#enable target: option option value accepts Method
+  TracePoint#enable target: option option value accepts Proc
+  TracePoint#enable target: option option value accepts UnboundMethod
+  TracePoint#enable target: option raises ArgumentError if passed not Method/UnboundMethod/Proc
+  TracePoint#enable target: option raises ArgumentError if target object cannot trigger specified event
+  TracePoint#enable target: option traces all the events triggered in specified location
+  TracePoint#enable target: option traces some events in nested blocks
+  TracePoint#enable target_line: option accepts value that could be coerced to Integer
+  TracePoint#enable target_line: option raises ArgumentError if :line event isn't registered
+  TracePoint#enable target_line: option raises ArgumentError if :target option isn't specified
+  TracePoint#enable target_line: option raises ArgumentError if :target_line value is negative
+  TracePoint#enable target_line: option raises ArgumentError if :target_line value is out of target code lines range
+  TracePoint#enable target_line: option raises TypeError if :target_line value couldn't be coerced to Integer
+  TracePoint#enable target_line: option traces :line events only on specified line of code
+  TracePoint#enable with a block enables the trace object only for the current thread
+  TracePoint#enable with multiple enabled TracePoints for the same event calls the most recently enabled TracePoint first
+eval_script_spec.rb
+  TracePoint#eval_script is the evald source code
+event_spec.rb
+  TracePoint#event returns the type of event
+events/class_spec.rb
+  TracePoint :class event triggers when a class is defined
+  TracePoint :class event triggers when a class is defined inside eval
+inspect_spec.rb
+  TracePoint#inspect returns a String showing the event and thread for :thread_begin event
+  TracePoint#inspect returns a String showing the event and thread for :thread_end event
+  TracePoint#inspect returns a String showing the event, method, path and line for a :c_call event
+  TracePoint#inspect returns a String showing the event, method, path and line for a :return event
+  TracePoint#inspect returns a String showing the event, path and line for a :class event
+new_spec.rb
+  TracePoint.new converts given event name as string into symbol using to_sym
+  TracePoint.new includes multiple events when multiple event names are passed as params
+  TracePoint.new raises a Argument error when the given argument doesn't match an event name
+  TracePoint.new raises a TypeError when the given object is not a string/symbol
+parameters_spec.rb
+  TracePoint#parameters returns the parameters of block
+  TracePoint#parameters returns the parameters of lambda block
+path_spec.rb
+  TracePoint#path equals "(eval at __FILE__:__LINE__)" inside an eval for :end event
+raised_exception_spec.rb
+  TracePoint#raised_exception returns value from exception rescued on the :rescue event
+return_value_spec.rb
+  ! does not finish
+self_spec.rb
+  TracePoint#self return the class object from a class event
+  TracePoint#self return the trace object from event

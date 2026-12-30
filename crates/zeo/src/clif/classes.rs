@@ -419,6 +419,14 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
     let mut sst: Vec<(u32, u32, String, cranelift_module::FuncId)> = Vec::new();
     let mut alias_rows: Vec<(u32, String, String, bool, u32, bool)> = Vec::new();
     let mut conceal: Vec<u32> = Vec::new();
+    // The methods of a reopened class that appear at their own line.
+    let positional: crate::compiler::FSet<(crate::compiler::ClassId, &str)> = compiler
+        .positional_reveals
+        .iter()
+        .filter(|(_, _, class_side, _)| !class_side)
+        .map(|(cid, name, _, _)| (*cid, name.as_str()))
+        .collect();
+    let waits = |class, name: &str| positional.contains(&(class, name));
     let mut singleton_surrogates: Vec<(u32, u32)> = Vec::new();
     let mut redefs: Vec<RedefSpec> = Vec::new();
     let mut set_ancestors: Vec<(u32, Vec<u32>)> = Vec::new();
@@ -1006,7 +1014,8 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                         kw_direct: layout.kw_direct.clone(),
                         has_blk,
                         reopen_flagged: false,
-                        concealed: scope.unit.is_some(),
+                        concealed: scope.unit.is_some()
+                            || waits(scope.defining_class, &scope.name),
                     },
                 );
             }
@@ -1072,7 +1081,7 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
             zeo_abi::abi::CLASS_VALUE_SUBCLASS
         } else if compiler.is_date_subclass(cid)
             || compiler.is_proc_subclass(cid)
-            || compiler.is_thread_subclass(cid)
+            || compiler.is_execution_subclass(cid)
         {
             zeo_abi::abi::CLASS_RECV_HONOURING
         } else if compiler.is_weakmap_subclass(cid) {
@@ -1449,6 +1458,18 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                 None
             };
             if shareable && let Some(shared) = shared_tramp {
+                // The inherited body is this class's direct target too. A
+                // package exports its table by class, so it keeps dispatch.
+                let owner = (scope.defining_class.0, mname.clone());
+                if !native_backed
+                    && em.pkg.is_none()
+                    && let Some(decl) = em.typed_methods.get(&owner).cloned()
+                    && decl.tramp == shared
+                {
+                    let sharers = em.typed_sharers.entry(decl.body).or_default();
+                    sharers.push(ClassId(idx as u32));
+                    em.typed_methods.insert((idx as u32, mname.clone()), decl);
+                }
                 // The visibility row is the class's, not the shared body's,
                 // and it is pushed further down the ordinary path -- so it
                 // has to be pushed here too. A top-level `def` is PRIVATE in
@@ -1562,6 +1583,8 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                 && !native_backed
                 && class.box_id == 0
             {
+                let symbol = em.pkg_symbol(names::int_lane_symbol(&sym, &mname));
+                super::int_lane::declare(em, analyzed, body, &symbol, p, &scope.body, has_blk)?;
                 em.typed_methods.insert(
                     (idx as u32, mname.clone()),
                     super::module::MethodDecl {
@@ -1573,8 +1596,10 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                         has_blk,
                         reopen_flagged: false,
                         // A body a unit wrote exists only once that file runs,
-                        // so its call sites keep dispatch.
-                        concealed: scope.unit.is_some(),
+                        // and one in a reopened class once its line has, so
+                        // their call sites keep dispatch.
+                        concealed: scope.unit.is_some()
+                            || waits(scope.defining_class, &mname),
                     },
                 );
             }

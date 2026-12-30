@@ -91,7 +91,6 @@ show("method(:d1).to_proc.lambda?", method(:d1).to_proc.lambda?)
   "String#sub"         => "s".method(:sub),
   "String#index"       => "s".method(:index),
   "String#center"      => "s".method(:center),
-  "String#tr"          => "s".method(:tr),
   "String#count"       => "s".method(:count),
   "String#replace"     => "s".method(:replace),
   "String#insert"      => "s".method(:insert),
@@ -220,7 +219,6 @@ String#gsub                        => -1
 String#sub                         => -1
 String#index                       => -1
 String#center                      => -1
-String#tr                          => 2
 String#count                       => -1
 String#replace                     => 1
 String#insert                      => 2

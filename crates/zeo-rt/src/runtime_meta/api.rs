@@ -2325,6 +2325,7 @@ pub fn class_extend_at(class: ClassId, module: ClassId) -> Result<(), Signal> {
             .count() as u32
     };
     record_extended(&recv, module);
+    mark_class_extended(class);
     refresh_singleton_ancestors(&recv);
     // The GATE alone, and no patch: `PATCHED` is monotone too, so marking the
     // class here would cost `C.helper` its inline cache for the rest of the

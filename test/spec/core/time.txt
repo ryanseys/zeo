@@ -1,0 +1,173 @@
+# The examples of ruby/spec's core/time that zeo does not pass.
+# `cargo xtask spec --write core/time` writes this file.
+_load_spec.rb
+  Time._load is a private method
+at_spec.rb
+  Time.at :in keyword argument could be UTC offset as a military zone A-Z
+  Time.at :in keyword argument could be a timezone object
+  Time.at :in keyword argument raises ArgumentError if format is invalid
+  Time.at :in keyword argument raises ArgumentError if minutes greater than 59
+  Time.at :in keyword argument raises ArgumentError if seconds greater than 59
+  Time.at passed Numeric returns a subclass instance on a Time subclass
+  Time.at passed Time returns a UTC time if the argument is UTC
+  Time.at passed Time returns a subclass instance
+  Time.at passed [Time, Integer] raises a TypeError
+  Time.at passed non-Time, non-Numeric with an argument that responds to #to_r needs for the argument to respond to #to_int too
+ceil_spec.rb
+  Time#ceil returns an instance of Time, even if #ceil is called on a subclass
+comparison_spec.rb
+  Time#<=> given a non-Time argument returns -1 if argument <=> self is greater than 0
+  Time#<=> given a non-Time argument returns 0 if argument <=> self is neither greater than 0 nor less than 0
+  Time#<=> given a non-Time argument returns 1 if argument <=> self is not greater than 0 and is less than 0
+  Time#<=> given a non-Time argument returns nil if argument <=> self returns nil
+  Time#<=> given a non-Time argument returns nil if argument also uses an inverse comparison for <=>
+  Time#<=> returns nil when compared to an Integer because Time does not respond to #coerce
+dup_spec.rb
+  Time#dup returns a clone of Time instance
+  Time#dup returns a subclass instance
+floor_spec.rb
+  Time#floor returns an instance of Time, even if #floor is called on a subclass
+getlocal_spec.rb
+  Time#getlocal raises ArgumentError if String argument and minutes greater than 59
+  Time#getlocal raises ArgumentError if String argument and seconds greater than 59
+  Time#getlocal raises ArgumentError if the String argument is not in an ASCII-compatible encoding
+  Time#getlocal returns a Time with a UTC offset of the specified number of Rational seconds
+  Time#getlocal returns a new time with the correct utc_offset according to the set timezone
+  Time#getlocal with a timezone argument accepts timezone argument that must have #local_to_utc and #utc_to_local methods
+  Time#getlocal with a timezone argument does not raise exception if timezone does not implement #local_to_utc method
+  Time#getlocal with a timezone argument raises TypeError if timezone does not implement #utc_to_local method
+  Time#getlocal with a timezone argument returns a Time in the timezone
+  Time#getlocal with a timezone argument subject's class implements .find_timezone method calls .find_timezone to build a time object if passed zone name as a timezone argument
+  Time#getlocal with a timezone argument subject's class implements .find_timezone method does not call .find_timezone if passed any not string/numeric/timezone timezone argument
+  Time#getlocal with an argument that responds to #to_int coerces using #to_int
+  Time#getlocal with an argument that responds to #to_r coerces using #to_r
+inspect_spec.rb
+  Time#inspect returns a US-ASCII encoded string
+local_spec.rb
+  Time.local coerces the month with #to_str
+  Time.local creates the correct time just after dst change
+  Time.local creates the correct time just before dst change
+  Time.local ignores fractional seconds if a passed fractional number of microseconds
+  Time.local ignores fractional seconds if a passed whole number of microseconds
+  Time.local raises an ArgumentError for out of range second
+  Time.local returns subclass instances
+  Time.local uses the 'CET' timezone with TZ=Europe/Amsterdam in 1970
+localtime_spec.rb
+  Time#localtime changes the timezone according to the set one
+  Time#localtime on a frozen time raises a FrozenError if the time has a different time zone
+  Time#localtime raises ArgumentError if String argument and minutes greater than 59
+  Time#localtime raises ArgumentError if String argument and seconds greater than 59
+  Time#localtime raises ArgumentError if the String argument is not in an ASCII-compatible encoding
+  Time#localtime returns a Time with a UTC offset of the specified number of Rational seconds
+  Time#localtime returns a Time with a UTC offset specified as A-Z military zone
+  Time#localtime with an argument that responds to #to_int coerces using #to_int
+  Time#localtime with an argument that responds to #to_r coerces using #to_r
+  Time#localtime with an argument that responds to #utc_to_local coerces using #utc_to_local
+minus_spec.rb
+  Time#- returns a time with nanoseconds precision between two time objects
+  Time#- zone is a timezone object preserves time zone
+new_spec.rb
+  Time.new coerces the month with #to_str
+  Time.new creates a time based on given values, interpreted in the local time zone
+  Time.new handles a String year
+  Time.new handles fractional seconds as a Float
+  Time.new handles fractional seconds as a Rational
+  Time.new interprets all numerals as base 10
+  Time.new raises an ArgumentError for out of range second
+  Time.new uses the 'CET' timezone with TZ=Europe/Amsterdam in 1970
+  Time.new with a timezone argument #name method cannot marshal Time if #name method isn't implemented
+  Time.new with a timezone argument #name method uses the optional #name method for marshaling
+  Time.new with a timezone argument :in keyword argument allows omitting minor arguments
+  Time.new with a timezone argument :in keyword argument could be a timezone object
+  Time.new with a timezone argument :in keyword argument raises ArgumentError if format is invalid
+  Time.new with a timezone argument :in keyword argument raises ArgumentError if two offset arguments are given
+  Time.new with a timezone argument :in keyword argument returns a Time with UTC offset specified as a single letter military timezone
+  Time.new with a timezone argument Time-like argument of #utc_to_local and #local_to_utc methods has attribute values the same as a Time object in UTC
+  Time.new with a timezone argument Time-like argument of #utc_to_local and #local_to_utc methods implements subset of Time methods
+  Time.new with a timezone argument Time.new with a String argument accepts precision keyword argument and truncates specified digits of sub-second part
+  Time.new with a timezone argument Time.new with a String argument converts precision keyword argument into Integer if is not nil
+  Time.new with a timezone argument Time.new with a String argument parses an ISO-8601 like format
+  Time.new with a timezone argument Time.new with a String argument raise TypeError is can't convert precision keyword argument into Integer
+  Time.new with a timezone argument Time.new with a String argument raises ArgumentError if String argument is not in the supported format
+  Time.new with a timezone argument Time.new with a String argument raises ArgumentError if date/time parts values are not valid
+  Time.new with a timezone argument Time.new with a String argument raises ArgumentError if string has extra characters after offset
+  Time.new with a timezone argument Time.new with a String argument raises ArgumentError if string has not ascii-compatible encoding
+  Time.new with a timezone argument Time.new with a String argument raises ArgumentError if utc offset parts are not valid
+  Time.new with a timezone argument Time.new with a String argument raises ArgumentError when there are leading space characters
+  Time.new with a timezone argument Time.new with a String argument raises ArgumentError when there are trailing whitespaces
+  Time.new with a timezone argument Time.new with a String argument returns Time in timezone specified with in keyword argument if timezone isn't provided in the String argument
+  Time.new with a timezone argument Time.new with a String argument returns Time of Jan 1 for string with just year
+  Time.new with a timezone argument Time.new with a String argument returns Time of Jan 1 for string with just year in timezone specified with in keyword argument
+  Time.new with a timezone argument Time.new with a String argument returns Time with correct subseconds when given seconds fraction is longer than 9 digits
+  Time.new with a timezone argument Time.new with a String argument returns Time with correct subseconds when given seconds fraction is longer that 6 digits but shorted than 9 digits
+  Time.new with a timezone argument Time.new with a String argument returns Time with correct subseconds when given seconds fraction is milliseconds
+  Time.new with a timezone argument Time.new with a String argument returns Time with correct subseconds when given seconds fraction is nanoseconds
+  Time.new with a timezone argument Time.new with a String argument returns Time with correct subseconds when given seconds fraction is shorted than 6 digits
+  Time.new with a timezone argument accepts timezone argument that must have #local_to_utc and #utc_to_local methods
+  Time.new with a timezone argument does not raise exception if timezone does not implement #utc_to_local method
+  Time.new with a timezone argument returned value by #utc_to_local and #local_to_utc methods cannot have arbitrary #utc_offset if it is an instance of Time
+  Time.new with a timezone argument returned value by #utc_to_local and #local_to_utc methods could be Time instance
+  Time.new with a timezone argument returned value by #utc_to_local and #local_to_utc methods could be Time subclass instance
+  Time.new with a timezone argument returned value by #utc_to_local and #local_to_utc methods could be any object with #to_i method
+  Time.new with a timezone argument returned value by #utc_to_local and #local_to_utc methods could have any #zone and #utc_offset because they are ignored if it isn't an instance of Time
+  Time.new with a timezone argument returned value by #utc_to_local and #local_to_utc methods raises ArgumentError if difference between argument and result is too large
+  Time.new with a timezone argument returns a Time in the timezone
+  Time.new with a timezone argument subject's class implements .find_timezone method calls .find_timezone to build a time object at loading marshaled data
+  Time.new with a timezone argument subject's class implements .find_timezone method calls .find_timezone to build a time object if passed zone name as a timezone argument
+  Time.new with a timezone argument subject's class implements .find_timezone method does not call .find_timezone if passed any not string/numeric/timezone timezone argument
+  Time.new with a timezone argument the #abbr method is used by '%Z' in #strftime
+  Time.new with a utc_offset argument disallows a value for minutes greater than 59
+  Time.new with a utc_offset argument raises ArgumentError if the String argument is not in an ASCII-compatible encoding
+  Time.new with a utc_offset argument returns a Time with UTC offset specified as a single letter military timezone
+  Time.new with a utc_offset argument returns a Time with a UTC offset of the specified number of Rational seconds
+  Time.new with a utc_offset argument returns a local Time if the argument is nil
+  Time.new with a utc_offset argument with an argument that responds to #to_int coerces using #to_int
+  Time.new with a utc_offset argument with an argument that responds to #to_r coerces using #to_r
+  Time.new with a utc_offset argument with an argument that responds to #to_str coerces using #to_str
+now_spec.rb
+  Time.now :in keyword argument could be UTC offset as a String in '+HH:MM or '-HH:MM' format
+  Time.now :in keyword argument could be UTC offset as a number of seconds
+  Time.now :in keyword argument could be a timezone object
+  Time.now :in keyword argument raises ArgumentError if String argument and hours greater than 23
+  Time.now :in keyword argument raises ArgumentError if String argument and minutes greater than 59
+  Time.now :in keyword argument raises ArgumentError if String argument and seconds greater than 59
+  Time.now :in keyword argument returns a Time with UTC offset specified as a single letter military timezone
+  Time.now Timezone object does not raise exception if timezone does not implement #local_to_utc method
+  Time.now Timezone object raises TypeError if timezone does not implement #utc_to_local method
+  Time.now Timezone object returned value by #utc_to_local and #local_to_utc methods could be Integer
+  Time.now Timezone object returned value by #utc_to_local and #local_to_utc methods could be Time instance
+  Time.now Timezone object returned value by #utc_to_local and #local_to_utc methods could be Time subclass instance
+  Time.now Timezone object returned value by #utc_to_local and #local_to_utc methods could have any #zone and #utc_offset because they are ignored
+  Time.now Timezone object returned value by #utc_to_local and #local_to_utc methods raises ArgumentError if difference between argument and result is too large
+plus_spec.rb
+  Time#+ zone is a timezone object preserves time zone
+round_spec.rb
+  Time#round returns an instance of Time, even if #round is called on a subclass
+strftime_spec.rb
+  Time#strftime applies '-' flag to UTC time
+  Time#strftime rounds an offset to the nearest second when formatting with %z
+  Time#strftime with %N formats the picoseconds of the second with %12N
+  Time#strftime with %z formats a local time with negative UTC offset as '-HHMM'
+  Time#strftime with %z formats a local time with positive UTC offset as '+HHMM'
+  Time#strftime works correctly with width, _ and 0 flags, and :
+to_s_spec.rb
+  Time#to_s returns a US-ASCII encoded string
+utc_offset_spec.rb
+  Time#utc_offset returns offset as Rational
+  Time#utc_offset returns the correct offset for Hawaii around daylight savings time change
+  Time#utc_offset returns the correct offset for New Zealand around daylight savings time change
+  Time#utc_offset returns the correct offset for US Eastern time zone around daylight savings time change
+utc_spec.rb
+  Time#utc on a frozen time raises a FrozenError if the time is not UTC
+  Time#utc? does treat time with 'UTC' offset as UTC
+  Time#utc? does treat time with -00:00 offset as UTC
+  Time#utc? does treat time with Z offset as UTC
+  Time.utc coerces the month with #to_str
+  Time.utc ignores fractional seconds if a passed fractional number of microseconds
+  Time.utc ignores fractional seconds if a passed whole number of microseconds
+  Time.utc raises an ArgumentError for out of range second
+  Time.utc returns subclass instances
+zone_spec.rb
+  Time#zone Encoding.default_internal is set returns an ASCII string
+  Time#zone defaults to UTC when bad zones given
+  Time#zone returns UTC when called on a UTC time

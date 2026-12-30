@@ -60,8 +60,15 @@ pub fn cref_of(req: &EvalRequest<'_>) -> (Vec<zeo_abi::ClassId>, Option<String>)
         return (req.cref_chain.to_vec(), crate::dispatch::class_name(head));
     }
     if let Some(b) = req.binding {
+        // A Binding records the class it was taken in, and the scope that
+        // calls a bare `eval` publishes the classes around that one too.
+        let caller = caller_cref();
+        let chain = match caller.first() {
+            Some(&head) if b.cref == Some(head) => caller,
+            _ => b.cref.into_iter().collect(),
+        };
         return (
-            b.cref.into_iter().collect(),
+            chain,
             b.cref.and_then(crate::dispatch::class_name),
         );
     }
@@ -117,13 +124,13 @@ thread_local! {
 
 /// See [`crate::ec`] -- the stack is per-fiber, like every other
 /// frame-shaped piece of ambient state.
-pub(crate) fn swap_eval_homes(next: Vec<EvalHome>) -> Vec<EvalHome> {
-    EVAL_HOMES.with(|h| std::mem::replace(&mut *h.borrow_mut(), next))
+pub(crate) fn swap_eval_homes(other: &mut Vec<EvalHome>) {
+    EVAL_HOMES.with_borrow_mut(|h| std::mem::swap(h, other));
 }
 
 /// See [`crate::ec`] -- per-fiber, like `swap_eval_homes`.
-pub(crate) fn swap_cref_stack(next: Vec<Vec<zeo_abi::ClassId>>) -> Vec<Vec<zeo_abi::ClassId>> {
-    CREF_STACK.with(|h| std::mem::replace(&mut *h.borrow_mut(), next))
+pub(crate) fn swap_cref_stack(other: &mut Vec<Vec<zeo_abi::ClassId>>) {
+    CREF_STACK.with_borrow_mut(|h| std::mem::swap(h, other));
 }
 
 pub fn cref_push(chain: Vec<zeo_abi::ClassId>) {
@@ -512,7 +519,18 @@ pub fn class_open(
             "{name} is not a {kind}\n{at}: previous definition of {name} was here"
         )
     };
-    let existing = match crate::constants::const_get(owner_id, name) {
+    crate::builtins::rmodule::run_pending_autoload(owner_id, name)?;
+    // A `class` keyword reopens what its owner OWNS. A name the owner only
+    // inherits is a different class: `class PP < PrettyPrint` writes its own
+    // `SingleLine`, whose superclass is `PrettyPrint::SingleLine`. The top
+    // level is the exception, where ruby looks past `Object` as well.
+    let top_level = owner_id == zeo_abi::OBJECT_CLASS.0
+        || crate::boxes::box_of_surrogate_class(crate::ClassId(owner_id)).is_some();
+    let bound = match top_level {
+        true => crate::constants::const_get(owner_id, name),
+        false => crate::constants::const_get_own(owner_id, name),
+    };
+    let existing = match bound {
         Some(RubyValue::Class(cid)) => Some(cid),
         // The constant is taken by something that is not a class at all --
         // ruby's own `TypeError`, raised before anything is minted.
@@ -757,6 +775,65 @@ pub fn eval_string_located(
     line: Option<u32>,
 ) -> Result<RubyValue, Signal> {
     eval_string_entered(src, self_val, box_id, mode, file, line, None)
+}
+
+/// Runs a FILE's source, for a `require` or `load` no compile saw.
+///
+/// A file shares nothing with the scope that required it. Its `self` is
+/// `main`, it has no enclosing class for a constant to resolve in and no
+/// method whose block a `yield` could reach, and a `return` at its own level
+/// ends the file and nothing else. A backtrace calls that level
+/// `<top (required)>`, with no `eval` frame under it.
+pub fn load_file(src: &str, path: &str, box_id: u32) -> Result<RubyValue, Signal> {
+    let _scope = FileScope::enter();
+    let answer = compiler()?.eval(&EvalRequest {
+        src,
+        file: path,
+        line: 1,
+        self_val: crate::main_object(),
+        box_id,
+        mode: EvalMode::Caller,
+        label: "<top (required)>",
+        binding: None,
+        cref_chain: &[],
+    });
+    match answer {
+        Err(Signal::Return(_)) if crate::signal::return_targets_here() => Ok(RubyValue::Nil),
+        other => other,
+    }
+}
+
+/// The requiring scope's ambient state, set aside while a file runs and put
+/// back when it ends, however it ends.
+struct FileScope {
+    homes: Vec<EvalHome>,
+    crefs: Vec<Vec<zeo_abi::ClassId>>,
+    methods: crate::signal::HomeStack,
+}
+
+impl FileScope {
+    fn enter() -> FileScope {
+        let mut scope = FileScope {
+            homes: Vec::new(),
+            crefs: Vec::new(),
+            methods: Vec::new(),
+        };
+        scope.swap();
+        scope
+    }
+
+    /// Exchange what is held here with what is current.
+    fn swap(&mut self) {
+        swap_eval_homes(&mut self.homes);
+        swap_cref_stack(&mut self.crefs);
+        crate::signal::swap_home_stack(&mut self.methods);
+    }
+}
+
+impl Drop for FileScope {
+    fn drop(&mut self) {
+        self.swap();
+    }
 }
 
 /// A BOX's `eval`, which names itself differently everywhere a backtrace can

@@ -160,16 +160,18 @@ pub unsafe extern "C" fn zeo_rt_rescue_matches_any(
     list: *const RubyValue,
     matched_out: *mut i8,
 ) -> i32 {
-    match crate::dispatch::rescue_matches_any(unsafe { &*exc }, unsafe { &*list }) {
-        Ok(m) => {
-            unsafe { matched_out.write(m as i8) };
-            STATUS_OK
+    super::dispatch::caught(|| {
+        match crate::dispatch::rescue_matches_any(unsafe { &*exc }, unsafe { &*list }) {
+            Ok(m) => {
+                unsafe { matched_out.write(m as i8) };
+                STATUS_OK
+            }
+            Err(sig) => {
+                set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-        Err(sig) => {
-            set_pending(sig);
-            STATUS_SIGNAL
-        }
-    }
+    })
 }
 
 /// Enter a method activation that a non-lambda `Proc` may capture.
@@ -257,27 +259,29 @@ pub unsafe extern "C" fn zeo_rt_raise_with_explicit_cause(
     argc: usize,
     cause: *const RubyValue,
 ) -> i32 {
-    let args = if argc == 0 {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(argv, argc) }
-    };
-    let exc = match crate::builtins::kernel::build_raise_exception(args) {
-        Ok(e) => e,
-        Err(sig) => {
+    super::dispatch::caught(|| {
+        let args = if argc == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(argv, argc) }
+        };
+        let exc = match crate::builtins::kernel::build_raise_exception(args) {
+            Ok(e) => e,
+            Err(sig) => {
+                set_pending(sig);
+                return STATUS_SIGNAL;
+            }
+        };
+        if let Err(sig) =
+            crate::builtins::exception::set_explicit_cause(&exc, unsafe { &*cause }.clone())
+        {
             set_pending(sig);
             return STATUS_SIGNAL;
         }
-    };
-    if let Err(sig) =
-        crate::builtins::exception::set_explicit_cause(&exc, unsafe { &*cause }.clone())
-    {
-        set_pending(sig);
-        return STATUS_SIGNAL;
-    }
-    crate::builtins::exception::attach_backtrace(&exc);
-    set_pending(Signal::Raise(exc));
-    STATUS_SIGNAL
+        crate::builtins::exception::attach_backtrace(&exc);
+        set_pending(Signal::Raise(exc));
+        STATUS_SIGNAL
+    })
 }
 
 /// THE runtime raise channel: raise class `cid` with `msg` -- builds the

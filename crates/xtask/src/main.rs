@@ -137,8 +137,11 @@ commands:
   deps            fetch the libraries Gemfile.lock names (no ruby needed)
   dist            assemble the relocatable distribution
   gem             build the platform gem from a dist staging
+  gems            run a small program for each of 44 popular gems
   linux           run the suites in the linux container
   promote-gap     move a gap that started matching ruby into a topic directory
+  spec            run ruby/spec, held to the known failures in test/spec/
+  speed           count the instructions compiled programs execute
   stage-crate     stage the artifacts the published crate ships
   test-gem        can zeo compile this gem? one row of TSV per gem
   timings         what the last test run cost, read back out of its JUnit
@@ -165,8 +168,11 @@ fn main() -> std::process::ExitCode {
         "deps" => commands::deps::run(rest),
         "dist" => commands::dist::run(rest),
         "gem" => commands::gem::run(rest),
+        "gems" => commands::gems::run(rest),
         "linux" => commands::linux::run(rest),
         "promote-gap" => commands::promote_gap::run(rest),
+        "spec" => commands::spec::run(rest),
+        "speed" => commands::speed::run(rest),
         "stage-crate" => commands::stage_crate::run(rest),
         "test-gem" => commands::test_gem::run(rest),
         "timings" => commands::timings::run(rest),

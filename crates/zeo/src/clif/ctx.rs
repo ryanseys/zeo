@@ -124,6 +124,12 @@ pub(crate) struct Fx<'e, 'f> {
     /// sequences then fall back to their capi calls (a mid-function fetch
     /// would not dominate its other users).
     pub frame_hot: Option<ir::Value>,
+    /// The address just past the frame this body pushed, in a body whose own
+    /// frame is the innermost one wherever it stamps or pops it. `None`
+    /// anywhere else, and the header's top is asked instead. A frame never
+    /// moves once pushed (`zeo-rt`'s `frames::grow`), so the address holds
+    /// across every call the body makes.
+    pub frame_top: Option<cranelift_frontend::Variable>,
     /// The gates word's global value, declared at most once per function.
     /// See [`Fx::gates_base`].
     pub gates_gv: Option<ir::GlobalValue>,
@@ -312,6 +318,7 @@ impl<'e, 'f> Fx<'e, 'f> {
             loops: Vec::new(),
             branch_cond: None,
             frame_hot: None,
+            frame_top: None,
             gates_gv: None,
             cids_gv: None,
             bases_gv: None,

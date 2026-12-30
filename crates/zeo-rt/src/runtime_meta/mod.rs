@@ -72,7 +72,7 @@ pub use resolver::{
     overlay_ancestors, overlay_class_method, overlay_class_method_below_prepends,
     overlay_class_name, overlay_class_removed, overlay_constructor, overlay_has_instance_method,
     overlay_is_module, overlay_is_removed, overlay_is_undefined, overlay_own_method,
-    per_object_method_home, resolve_dynamic, runtime_allocate, runtime_class_id_by_name,
+    per_object_method_home, resolve_dynamic, runtime_allocate, runtime_class_id_by_name, set_name_bound,
     singleton_prepends_of,
 };
 pub use watermark::{
@@ -850,6 +850,32 @@ fn patch_class(id: ClassId) {
     };
     mirror_patched_bits(&added);
     GATES.fetch_or(GATE_PATCHED_ANY, Ordering::Release);
+}
+
+/// The classes a class body's `extend` was seated on, and all below them.
+///
+/// Such a class's class methods include a module's instance methods, and
+/// neither the seating ([`class_extend_at`]) nor a later definition on the
+/// module patches the class. What is remembered about a class's singleton
+/// side has to ask here as well as [`class_maybe_patched`].
+static EXTENDED_BITS: [AtomicU64; (PATCHED_BITS_IDS / 64) as usize] =
+    [const { AtomicU64::new(0) }; (PATCHED_BITS_IDS / 64) as usize];
+
+fn mark_class_extended(id: ClassId) {
+    let below = crate::dispatch::classes_with_ancestor(id);
+    for c in std::iter::once(id.0).chain(below) {
+        if c < PATCHED_BITS_IDS {
+            EXTENDED_BITS[(c / 64) as usize].fetch_or(1u64 << (c % 64), Ordering::Release);
+        }
+    }
+}
+
+/// Whether `id` or an ancestor `extend`ed a module, or is too high an id to
+/// say.
+#[inline(always)]
+pub(crate) fn class_maybe_extended(id: ClassId) -> bool {
+    id.0 >= PATCHED_BITS_IDS
+        || EXTENDED_BITS[(id.0 / 64) as usize].load(Ordering::Relaxed) & (1u64 << (id.0 % 64)) != 0
 }
 
 /// How many times a class has been marked. Anything derived from "what does

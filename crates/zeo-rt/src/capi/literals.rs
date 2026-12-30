@@ -136,7 +136,7 @@ pub unsafe extern "C" fn zeo_rt_array_aset_int(
     out: *mut RubyValue,
 ) -> i32 {
     let (recv, value) = unsafe { (&*a, &*v) };
-    let r = match recv {
+    let r = || match recv {
         RubyValue::Array(arr) => {
             crate::builtins::array::array_aset_int_checked(arr, recv, i, value)
         }
@@ -180,32 +180,34 @@ pub unsafe extern "C" fn zeo_rt_sum_step(
     st: *mut SumState,
     v: *mut RubyValue,
 ) -> i32 {
-    super::leakcheck::consumed(unsafe { &*v });
-    let val = unsafe { std::ptr::read(v) };
-    let state = unsafe { &mut *st };
-    // Clone, not move: `add` consumes its receiver, and the slot must
-    // still hold a live value if the generic leg raises.
-    let cur = sum_acc_of(unsafe { (*acc).clone() }, state);
-    match cur.add(val) {
-        Ok(next) => {
-            super::leakcheck::consumed(unsafe { &*acc });
-            unsafe { std::ptr::drop_in_place(acc) };
-            let (value, comp, generic) = match next {
-                SumAcc::Int(n) => (RubyValue::Int(n), 0.0, 0),
-                SumAcc::Float { sum, compensation } => (RubyValue::Float(sum), compensation, 0),
-                SumAcc::Generic(g) => (g, 0.0, 1),
-            };
-            super::leakcheck::created(&value);
-            unsafe { acc.write(value) };
-            state.comp = comp;
-            state.generic = generic;
-            zeo_abi::abi::STATUS_OK
+    super::dispatch::caught(|| {
+        super::leakcheck::consumed(unsafe { &*v });
+        let val = unsafe { std::ptr::read(v) };
+        let state = unsafe { &mut *st };
+        // Clone, not move: `add` consumes its receiver, and the slot must
+        // still hold a live value if the generic leg raises.
+        let cur = sum_acc_of(unsafe { (*acc).clone() }, state);
+        match cur.add(val) {
+            Ok(next) => {
+                super::leakcheck::consumed(unsafe { &*acc });
+                unsafe { std::ptr::drop_in_place(acc) };
+                let (value, comp, generic) = match next {
+                    SumAcc::Int(n) => (RubyValue::Int(n), 0.0, 0),
+                    SumAcc::Float { sum, compensation } => (RubyValue::Float(sum), compensation, 0),
+                    SumAcc::Generic(g) => (g, 0.0, 1),
+                };
+                super::leakcheck::created(&value);
+                unsafe { acc.write(value) };
+                state.comp = comp;
+                state.generic = generic;
+                zeo_abi::abi::STATUS_OK
+            }
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                zeo_abi::abi::STATUS_SIGNAL
+            }
         }
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            zeo_abi::abi::STATUS_SIGNAL
-        }
-    }
+    })
 }
 
 /// Finish the fused `sum`: the accumulator (MOVED from `acc`, which is
@@ -253,24 +255,26 @@ pub unsafe extern "C" fn zeo_rt_hash_set(
     k: *mut RubyValue,
     v: *mut RubyValue,
 ) -> i32 {
-    use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
-    super::leakcheck::consumed(unsafe { &*k });
-    super::leakcheck::consumed(unsafe { &*v });
-    let key = unsafe { std::ptr::read(k) };
-    let value = unsafe { std::ptr::read(v) };
-    match unsafe { &*h } {
-        RubyValue::Hash(hash) => {
-            crate::value::collections::hash_set(hash, key, value);
+    super::dispatch::caught(|| {
+        use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
+        super::leakcheck::consumed(unsafe { &*k });
+        super::leakcheck::consumed(unsafe { &*v });
+        let key = unsafe { std::ptr::read(k) };
+        let value = unsafe { std::ptr::read(v) };
+        match unsafe { &*h } {
+            RubyValue::Hash(hash) => {
+                crate::value::collections::hash_set(hash, key, value);
+            }
+            other => panic!("zeo_rt_hash_set on a non-hash: {other:?}"),
         }
-        other => panic!("zeo_rt_hash_set on a non-hash: {other:?}"),
-    }
-    match crate::value::collections::take_key_raise() {
-        Some(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+        match crate::value::collections::take_key_raise() {
+            Some(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
+            None => STATUS_OK,
         }
-        None => STATUS_OK,
-    }
+    })
 }
 
 /// A range literal (`a..b` / `a...b`); endpoints moved (nil = open). The
@@ -294,7 +298,7 @@ pub unsafe extern "C" fn zeo_rt_range_new(
         }
     };
     status_out(
-        crate::value::range_checked(ep(begin), ep(end), exclusive != 0),
+        || crate::value::range_checked(ep(begin), ep(end), exclusive != 0),
         out,
     )
 }
@@ -315,44 +319,46 @@ pub unsafe extern "C" fn zeo_rt_multi_split(
     n_after: usize,
     out: *mut RubyValue,
 ) -> i32 {
-    use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
-    let has_splat = has_splat != 0;
-    let n_out = n_before + usize::from(has_splat) + n_after;
-    for i in 0..n_out {
-        unsafe { out.add(i).write(RubyValue::Nil) };
-    }
-    let v = unsafe { &*value };
-    let elems: Vec<RubyValue> = match v {
-        RubyValue::Array(a) => a.lock().iter().cloned().collect(),
-        other => match crate::block_auto_splat(std::slice::from_ref(other)) {
-            Ok(cow) => cow.into_owned(),
-            Err(sig) => {
-                crate::signal::set_pending(sig);
-                return STATUS_SIGNAL;
-            }
-        },
-    };
-    let (before, splat, after) =
-        crate::value::collections::multi_assign(&elems, n_before, has_splat, n_after);
-    let mut s = 0usize;
-    let mut put = |v: RubyValue| {
-        super::leakcheck::created(&v);
-        unsafe { out.add(s).write(v) };
-        s += 1;
-    };
-    for v in before {
-        put(v);
-    }
-    if has_splat {
-        put(RubyValue::Array(crate::value::collections::array_new(
-            splat,
-        )));
-    }
-    for v in after {
-        put(v);
-    }
-    debug_assert_eq!(s, n_out);
-    STATUS_OK
+    super::dispatch::caught(|| {
+        use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
+        let has_splat = has_splat != 0;
+        let n_out = n_before + usize::from(has_splat) + n_after;
+        for i in 0..n_out {
+            unsafe { out.add(i).write(RubyValue::Nil) };
+        }
+        let v = unsafe { &*value };
+        let elems: Vec<RubyValue> = match v {
+            RubyValue::Array(a) => a.lock().iter().cloned().collect(),
+            other => match crate::block_auto_splat(std::slice::from_ref(other)) {
+                Ok(cow) => cow.into_owned(),
+                Err(sig) => {
+                    crate::signal::set_pending(sig);
+                    return STATUS_SIGNAL;
+                }
+            },
+        };
+        let (before, splat, after) =
+            crate::value::collections::multi_assign(&elems, n_before, has_splat, n_after);
+        let mut s = 0usize;
+        let mut put = |v: RubyValue| {
+            super::leakcheck::created(&v);
+            unsafe { out.add(s).write(v) };
+            s += 1;
+        };
+        for v in before {
+            put(v);
+        }
+        if has_splat {
+            put(RubyValue::Array(crate::value::collections::array_new(
+                splat,
+            )));
+        }
+        for v in after {
+            put(v);
+        }
+        debug_assert_eq!(s, n_out);
+        STATUS_OK
+    })
 }
 
 /// Append literal UTF-8 bytes to the (mutable) string being interpolated.
@@ -396,45 +402,47 @@ pub unsafe extern "C" fn zeo_rt_str_append_value(
     s: *const RubyValue,
     v: *const RubyValue,
 ) -> i32 {
-    use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
-    let RubyValue::Str(rs) = (unsafe { &*s }) else {
-        panic!("str_append_value on a non-string")
-    };
-    let fail = |sig| {
-        crate::signal::set_pending(sig);
-        STATUS_SIGNAL
-    };
-    // SAFETY: `v` is a live value slot, by the caller's contract.
-    let v = unsafe { &*v };
-    let asked = match crate::value::own_to_s(site, v) {
-        Ok(asked) => asked,
-        Err(sig) => return fail(sig),
-    };
-    if let RubyValue::Str(other) = asked.as_ref().unwrap_or(v) {
-        // The source is copied out and its guard ended before the destination
-        // is locked -- for the same-object case (`s = "x"; s << "#{s}"`),
-        // where the two locks are one, and equally for two distinct strings,
-        // where holding both would let `a << b` on one thread and `b << a` on
-        // another take them in opposite orders.
-        let copy = other.lock().clone();
-        let pushed = rs.lock().push_buf(&copy);
-        return match pushed {
-            Ok(()) => STATUS_OK,
-            Err(_) => {
-                let left = rs.lock().clone();
-                fail(crate::builtins::string::encode::concat_incompat(
-                    &left, &copy,
-                ))
-            }
+    super::dispatch::caught(|| {
+        use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
+        let RubyValue::Str(rs) = (unsafe { &*s }) else {
+            panic!("str_append_value on a non-string")
         };
-    }
-    match v.try_display_string() {
-        Ok(text) => {
-            rs.lock().push_str(&text);
-            STATUS_OK
+        let fail = |sig| {
+            crate::signal::set_pending(sig);
+            STATUS_SIGNAL
+        };
+        // SAFETY: `v` is a live value slot, by the caller's contract.
+        let v = unsafe { &*v };
+        let asked = match crate::value::own_to_s(site, v) {
+            Ok(asked) => asked,
+            Err(sig) => return fail(sig),
+        };
+        if let RubyValue::Str(other) = asked.as_ref().unwrap_or(v) {
+            // The source is copied out and its guard ended before the destination
+            // is locked -- for the same-object case (`s = "x"; s << "#{s}"`),
+            // where the two locks are one, and equally for two distinct strings,
+            // where holding both would let `a << b` on one thread and `b << a` on
+            // another take them in opposite orders.
+            let copy = other.lock().clone();
+            let pushed = rs.lock().push_buf(&copy);
+            return match pushed {
+                Ok(()) => STATUS_OK,
+                Err(_) => {
+                    let left = rs.lock().clone();
+                    fail(crate::builtins::string::encode::concat_incompat(
+                        &left, &copy,
+                    ))
+                }
+            };
         }
-        Err(sig) => fail(sig),
-    }
+        match v.try_display_string() {
+            Ok(text) => {
+                rs.lock().push_str(&text);
+                STATUS_OK
+            }
+            Err(sig) => fail(sig),
+        }
+    })
 }
 
 /// Where a run-time `eval`'s regexp-literal site ids begin, and the same
@@ -495,36 +503,38 @@ pub unsafe extern "C" fn zeo_rt_regexp_lit(
     enc: u8,
     out: *mut RubyValue,
 ) -> i32 {
-    use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
-    let sites = LIT_SITES.get_or_init(Default::default);
-    if let Some(re) = sites.lock().unwrap().get(&site) {
-        let v = RubyValue::Regexp(re.clone());
-        super::leakcheck::created(&v);
-        unsafe { out.write(v) };
-        return STATUS_OK;
-    }
-    let source = unsafe { super::str_slice(ptr, len) };
-    match crate::regexp::regexp_new_enc(
-        source,
-        ignore_case != 0,
-        extended != 0,
-        multiline != 0,
-        regexp_encoding(enc),
-    ) {
-        Ok(re) => {
-            // Frozen BEFORE publishing, the literal rule.
-            re.set_frozen();
-            sites.lock().unwrap().insert(site, re.clone());
-            let v = RubyValue::Regexp(re);
+    super::dispatch::caught(|| {
+        use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
+        let sites = LIT_SITES.get_or_init(Default::default);
+        if let Some(re) = sites.lock().unwrap().get(&site) {
+            let v = RubyValue::Regexp(re.clone());
             super::leakcheck::created(&v);
             unsafe { out.write(v) };
-            STATUS_OK
+            return STATUS_OK;
         }
-        Err(msg) => {
-            crate::signal::set_pending(regexp_error(msg));
-            STATUS_SIGNAL
+        let source = unsafe { super::str_slice(ptr, len) };
+        match crate::regexp::regexp_new_enc(
+            source,
+            ignore_case != 0,
+            extended != 0,
+            multiline != 0,
+            regexp_encoding(enc),
+        ) {
+            Ok(re) => {
+                // Frozen BEFORE publishing, the literal rule.
+                re.set_frozen();
+                sites.lock().unwrap().insert(site, re.clone());
+                let v = RubyValue::Regexp(re);
+                super::leakcheck::created(&v);
+                unsafe { out.write(v) };
+                STATUS_OK
+            }
+            Err(msg) => {
+                crate::signal::set_pending(regexp_error(msg));
+                STATUS_SIGNAL
+            }
         }
-    }
+    })
 }
 
 /// An INTERPOLATED regexp literal, built from the pattern string the
@@ -540,31 +550,33 @@ pub unsafe extern "C" fn zeo_rt_regexp_interp(
     enc: u8,
     out: *mut RubyValue,
 ) -> i32 {
-    use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
-    let RubyValue::Str(s) = (unsafe { &*pat }) else {
-        panic!("regexp_interp on a non-string pattern")
-    };
-    let source = s.lock().to_utf8_lossy().into_owned();
-    match crate::regexp::regexp_new_enc(
-        &source,
-        ignore_case != 0,
-        extended != 0,
-        multiline != 0,
-        regexp_encoding(enc),
-    ) {
-        Ok(re) => {
-            crate::regexp::warn_pattern(&source, extended != 0, enc == 1);
-            re.set_frozen();
-            let v = RubyValue::Regexp(re);
-            super::leakcheck::created(&v);
-            unsafe { out.write(v) };
-            STATUS_OK
+    super::dispatch::caught(|| {
+        use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
+        let RubyValue::Str(s) = (unsafe { &*pat }) else {
+            panic!("regexp_interp on a non-string pattern")
+        };
+        let source = s.lock().to_utf8_lossy().into_owned();
+        match crate::regexp::regexp_new_enc(
+            &source,
+            ignore_case != 0,
+            extended != 0,
+            multiline != 0,
+            regexp_encoding(enc),
+        ) {
+            Ok(re) => {
+                crate::regexp::warn_pattern(&source, extended != 0, enc == 1);
+                re.set_frozen();
+                let v = RubyValue::Regexp(re);
+                super::leakcheck::created(&v);
+                unsafe { out.write(v) };
+                STATUS_OK
+            }
+            Err(msg) => {
+                crate::signal::set_pending(regexp_error(msg));
+                STATUS_SIGNAL
+            }
         }
-        Err(msg) => {
-            crate::signal::set_pending(regexp_error(msg));
-            STATUS_SIGNAL
-        }
-    }
+    })
 }
 
 /// The one object a `/o` interpolated literal builds, per site.

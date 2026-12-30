@@ -18,7 +18,7 @@ pub unsafe extern "C" fn zeo_rt_kernel_puts(
     argc: usize,
     out: *mut RubyValue,
 ) -> i32 {
-    status_out(crate::kernel_puts(unsafe { arg_view(argv, argc) }), out)
+    status_out(|| crate::kernel_puts(unsafe { arg_view(argv, argc) }), out)
 }
 
 /// `Kernel#p`.
@@ -28,7 +28,7 @@ pub unsafe extern "C" fn zeo_rt_kernel_p(
     argc: usize,
     out: *mut RubyValue,
 ) -> i32 {
-    status_out(crate::kernel_p(unsafe { arg_view(argv, argc) }), out)
+    status_out(|| crate::kernel_p(unsafe { arg_view(argv, argc) }), out)
 }
 
 /// `Kernel#print`.
@@ -38,7 +38,7 @@ pub unsafe extern "C" fn zeo_rt_kernel_print(
     argc: usize,
     out: *mut RubyValue,
 ) -> i32 {
-    status_out(crate::kernel_print(unsafe { arg_view(argv, argc) }), out)
+    status_out(|| crate::kernel_print(unsafe { arg_view(argv, argc) }), out)
 }
 
 /// Whether the flip-flop numbered `id` is currently latched on.
@@ -72,7 +72,7 @@ pub unsafe extern "C" fn zeo_rt_eval_value_in_scope(
         None => RubyValue::Nil,
     };
     status_out(
-        crate::eval::eval_value_in_scope(arg(src), arg(scope), arg(binding), arg(file), arg(line)),
+        || crate::eval::eval_value_in_scope(arg(src), arg(scope), arg(binding), arg(file), arg(line)),
         out,
     )
 }
@@ -96,7 +96,7 @@ pub unsafe extern "C" fn zeo_rt_eval_value_in_scope_argv(
         Some(RubyValue::Array(a)) => a.lock().iter().cloned().collect(),
         _ => Vec::new(),
     };
-    status_out(crate::eval::eval_value_in_scope_argv(&list, scope), out)
+    status_out(|| crate::eval::eval_value_in_scope_argv(&list, scope), out)
 }
 
 /// Publish this scope's block channel (and, for a method, the argument
@@ -205,7 +205,7 @@ pub unsafe extern "C" fn zeo_rt_eval_yield(
     } else {
         unsafe { std::slice::from_raw_parts(argv, argc) }
     };
-    status_out(crate::eval::home_yield(args), out)
+    status_out(|| crate::eval::home_yield(args), out)
 }
 
 /// `defined?(super)` written at a snippet's own level.
@@ -230,7 +230,7 @@ pub unsafe extern "C" fn zeo_rt_eval_super(recv: *const RubyValue, out: *mut Rub
         Some(v) => v.clone(),
         None => RubyValue::Nil,
     };
-    status_out(crate::eval::home_super(&recv), out)
+    status_out(|| crate::eval::home_super(&recv), out)
 }
 
 /// A program with `using` sites: reserve their activation slots at boot.
@@ -262,7 +262,7 @@ pub unsafe extern "C" fn zeo_rt_using_send(
     // SAFETY: the caller's contract -- both are live values.
     let (recv, module) = unsafe { (&*recv, &*module) };
     status_out(
-        crate::eval::using_send(recv, module, on_module, on_main),
+        || crate::eval::using_send(recv, module, on_module, on_main),
         out,
     )
 }
@@ -273,17 +273,19 @@ pub unsafe extern "C" fn zeo_rt_using_send(
 /// `module` is a live value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_eval_using(module: *const RubyValue, slot: u32) -> i32 {
-    let m = match unsafe { module.as_ref() } {
-        Some(v) => v.clone(),
-        None => RubyValue::Nil,
-    };
-    match crate::eval::using_activate(slot, &m) {
-        Ok(()) => zeo_abi::abi::STATUS_OK,
-        Err(s) => {
-            crate::signal::set_pending(s);
-            zeo_abi::abi::STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        let m = match unsafe { module.as_ref() } {
+            Some(v) => v.clone(),
+            None => RubyValue::Nil,
+        };
+        match crate::eval::using_activate(slot, &m) {
+            Ok(()) => zeo_abi::abi::STATUS_OK,
+            Err(s) => {
+                crate::signal::set_pending(s);
+                zeo_abi::abi::STATUS_SIGNAL
+            }
         }
-    }
+    })
 }
 
 /// A call site in a snippet that one or more `using`s cover: the refined
@@ -334,7 +336,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send(
         Some(unsafe { std::ptr::read(blk) })
     };
     status_out(
-        crate::dispatch::refined_send_in(
+        || crate::dispatch::refined_send_in(
             box_id,
             unsafe { &*recv },
             crate::Symbol::from_u32(sym),
@@ -371,7 +373,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send_args(
         unsafe { std::slice::from_raw_parts(slots, n_slots) }
     };
     let cands = crate::eval::using_candidates(slots);
-    let r = unsafe {
+    let r = || unsafe {
         super::dispatch::with_array_args(args, spread, kw, blk, |full, block| {
             crate::dispatch::refined_send_in(
                 box_id,

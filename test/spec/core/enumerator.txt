@@ -1,0 +1,113 @@
+# The examples of ruby/spec's core/enumerator that zeo does not pass.
+# `cargo xtask spec --write core/enumerator` writes this file.
+chain/initialize_spec.rb
+  Enumerator::Chain#initialize accepts arguments that are not Enumerable nor responding to :each
+  Enumerator::Chain#initialize accepts many arguments
+  Enumerator::Chain#initialize is a private method
+  Enumerator::Chain#initialize on frozen instance raises a FrozenError
+  Enumerator::Chain#initialize returns self
+chain/inspect_spec.rb
+  Enumerator::Chain#inspect calls inspect on its chain elements
+  Enumerator::Chain#inspect returns a not initialized representation if #initialized is not called yet
+chain/rewind_spec.rb
+  Enumerator::Chain#rewind calls rewind only for objects that have actually been iterated on
+  Enumerator::Chain#rewind calls_rewind in reverse order
+  Enumerator::Chain#rewind calls_rewind its objects
+chain/size_spec.rb
+  Enumerator::Chain#size returns nil or Infinity for the first element of such a size
+  Enumerator::Chain#size returns the sum of the sizes of the elements
+each_spec.rb
+  Enumerator#each appends given arguments to receiver.each
+  Enumerator#each passing source-yielded arguments to the block (lazy) with a source that yields multiple values gathers the values for a splat block
+  Enumerator#each passing source-yielded arguments to the block (lazy) with a source that yields multiple values yields the first value to a single-argument block
+  Enumerator#each returns new Enumerator if given arguments but not given a block
+feed_spec.rb
+  Enumerator#feed raises a TypeError if called more than once without advancing the enumerator
+  Enumerator#feed sets the future return value of yield if called before advancing the iterator
+initialize_spec.rb
+  Enumerator#initialize accepts a block
+lazy/chunk_spec.rb
+  ! does not finish
+lazy/chunk_while_spec.rb
+  ! does not finish
+lazy/drop_spec.rb
+  Enumerator::Lazy#drop on a nested Lazy sets difference of given count with old size to new size
+  Enumerator::Lazy#drop sets difference of given count with old size to new size
+lazy/drop_while_spec.rb
+  Enumerator::Lazy#drop_while calls the block with initial values when yield with multiple arguments
+lazy/flat_map_spec.rb
+  Enumerator::Lazy#flat_map calls the block with initial values when yield with multiple arguments
+  Enumerator::Lazy#flat_map on a nested Lazy when the returned lazy enumerator is evaluated by Enumerable#first flattens elements when the given block returned an array or responding to .each and .force
+  Enumerator::Lazy#flat_map when the returned lazy enumerator is evaluated by Enumerable#first flattens elements when the given block returned an array or responding to .each and .force
+lazy/force_spec.rb
+  Enumerator::Lazy#force passes given arguments to receiver.each
+lazy/initialize_spec.rb
+  Enumerator::Lazy#initialize on frozen instance raises a FrozenError
+  Enumerator::Lazy#initialize sets given size to own size if the given size is Float::INFINITY
+  Enumerator::Lazy#initialize sets given size to own size if the given size is a Proc
+  Enumerator::Lazy#initialize sets given size to own size if the given size is an Integer
+lazy/map_spec.rb
+  Enumerator::Lazy#map calls the block with initial values when yield with multiple arguments
+  Enumerator::Lazy#map keeps size
+  Enumerator::Lazy#map on a nested Lazy keeps size
+lazy/slice_after_spec.rb
+  ! does not finish
+lazy/slice_before_spec.rb
+  ! does not finish
+lazy/slice_when_spec.rb
+  ! does not finish
+lazy/take_spec.rb
+  Enumerator::Lazy#take on a nested Lazy sets given count to size if the given count is less than old size
+  Enumerator::Lazy#take on a nested Lazy when the returned lazy enumerator is evaluated by .force stops without iterations if the given argument is 0
+  Enumerator::Lazy#take sets given count to size if the given count is less than old size
+  Enumerator::Lazy#take sets given count to size if the old size is Infinity
+  Enumerator::Lazy#take when the returned lazy enumerator is evaluated by .force stops without iterations if the given argument is 0
+lazy/take_while_spec.rb
+  Enumerator::Lazy#take_while calls the block with initial values when yield with multiple arguments
+lazy/to_enum_spec.rb
+  ! does not finish
+lazy/with_index_spec.rb
+  Enumerator::Lazy#with_index enumerates with an index starting at 0 when offset is nil
+lazy/zip_spec.rb
+  Enumerator::Lazy#zip keeps size
+  Enumerator::Lazy#zip on a nested Lazy keeps size
+  Enumerator::Lazy#zip raises a TypeError if arguments contain non-list object
+produce_spec.rb
+  Enumerator.produce raises ArgumentError for unknown keyword arguments
+  Enumerator.produce raises ArgumentError when no block is given
+  Enumerator.produce with size keyword argument accepts a callable
+  Enumerator.produce with size keyword argument accepts nil
+  Enumerator.produce with size keyword argument sets the size of the enumerator
+product/each_spec.rb
+  Enumerator::Product#each calls #each_entry method on enumerators
+  Enumerator::Product#each raises a NoMethodError if the object doesn't respond to #each_entry
+  Enumerator::Product#each returns self if given a block
+product/initialize_copy_spec.rb
+  Enumerator::Product#initialize_copy does nothing if the argument is the same as the receiver
+  Enumerator::Product#initialize_copy raises ArgumentError if the argument is not initialized yet
+  Enumerator::Product#initialize_copy raises TypeError if the objects are of different class
+product/initialize_spec.rb
+  Enumerator::Product#initialize accepts arguments that are not Enumerable nor responding to :each_entry
+  Enumerator::Product#initialize accepts many arguments
+  Enumerator::Product#initialize is a private method
+  Enumerator::Product#initialize on frozen instance raises a FrozenError
+  Enumerator::Product#initialize returns self
+product/inspect_spec.rb
+  ! does not finish
+product/rewind_spec.rb
+  Enumerator::Product#rewind calls a rewind method on each enumerable in direct order
+  Enumerator::Product#rewind calls the enclosed object's rewind method if one exists
+product/size_spec.rb
+  Enumerator::Product#size returns Float::INFINITY if any enumerable reports its size as Float::INFINITY
+product_spec.rb
+  Enumerator.product accepts infinite enumerators and returns infinite enumerator
+  Enumerator.product calls only #each_entry method on arguments
+  Enumerator.product iterates through consuming enumerator elements only once
+  Enumerator.product raises NoMethodError when argument doesn't respond to #each_entry
+  Enumerator.product reject keyword arguments
+rewind_spec.rb
+  Enumerator#rewind calls the enclosed object's rewind method if one exists
+size_spec.rb
+  Enumerator#size returns the result from size.call if the size respond to call
+with_index_spec.rb
+  Enumerator#with_index converts non-numeric arguments to Integer via #to_int

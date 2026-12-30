@@ -1,0 +1,55 @@
+# The examples of ruby/spec's core/complex that zeo does not pass.
+# `cargo xtask spec --write core/complex` writes this file.
+coerce_spec.rb
+  Complex#coerce raises TypeError when other is a Numeric which responds to #real? with false
+  Complex#coerce returns an array containing other as Complex and self when other is a Numeric which responds to #real? with true
+divide_spec.rb
+  Complex#/ with Object tries to coerce self into other
+  Complex#/ with a Numeric which responds to #real? with false coerces the passed argument to Complex and divides the resulting elements
+  Complex#/ with a Numeric which responds to #real? with true returns Complex(real.quo(other), imag.quo(other))
+eql_spec.rb
+  Complex#eql? returns false when the imaginary parts are of different classes
+  Complex#eql? returns false when the real parts are of different classes
+equal_value_spec.rb
+  Complex#== with Object calls other#== with self
+  Complex#== with a Numeric which responds to #real? with false returns other == self
+  Complex#== with a Numeric which responds to #real? with true returns real == other when the imaginary part is zero
+exponent_spec.rb
+  Complex#** with Object tries to coerce self into other
+fdiv_spec.rb
+  Complex#fdiv sets the imaginary and real part to Infinity if self's imaginary and real parts are Infinity
+  Complex#fdiv with an imaginary part sets the real part to self's real part fdiv'd with the argument
+  Complex#fdiv with no imaginary part sets the real part to self's real part fdiv'd with the argument
+infinite_spec.rb
+  Complex#infinite? returns nil for NaN
+inspect_spec.rb
+  Complex#inspect adds an `*' before the `i' if the last character of the imaginary part is not numeric
+  Complex#inspect calls #inspect on real and imaginary
+minus_spec.rb
+  Complex#- passed Numeric which responds to #real? with false coerces the passed argument to Complex and subtracts the resulting elements
+  Complex#- passed Numeric which responds to #real? with true coerces the passed argument to the type of the real part and subtracts the resulting elements
+  Complex#- with Object tries to coerce self into other
+multiply_spec.rb
+  Complex#* with Object tries to coerce self into other
+  Complex#* with a Numeric which responds to #real? with true multiples both parts of self by other
+negative_spec.rb
+  Complex#negative? is undefined
+plus_spec.rb
+  Complex#+ passed Numeric which responds to #real? with false coerces the passed argument to Complex and adds the resulting elements
+  Complex#+ passed Numeric which responds to #real? with true coerces the passed argument to the type of the real part and adds the resulting elements
+  Complex#+ with Object tries to coerce self into other
+polar_spec.rb
+  Complex.polar computes the real values of the real & imaginary parts from the polar form
+positive_spec.rb
+  Complex#positive? is undefined
+rationalize_spec.rb
+  Complex#rationalize sends #rationalize to the real part
+to_f_spec.rb
+  Complex#to_f when the imaginary part responds to #== 0 with true returns the result of sending #to_f to the real part
+to_i_spec.rb
+  Complex#to_i when the imaginary part responds to #== 0 with true returns the result of sending #to_i to the real part
+to_r_spec.rb
+  Complex#to_r when the imaginary part is Float 0.0 returns a Rational
+  Complex#to_r when the imaginary part responds to #== 0 with true returns the result of sending #to_r to the real part
+to_s_spec.rb
+  Complex#to_s treats real and imaginary parts as strings

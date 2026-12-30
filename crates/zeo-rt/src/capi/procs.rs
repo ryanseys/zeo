@@ -424,26 +424,28 @@ pub unsafe extern "C" fn zeo_rt_proc_new_shaped(
 /// the Proc, or Nil for "no block".
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_block_arg_to_proc(v: *const RubyValue, out: *mut RubyValue) -> i32 {
-    match crate::rproc::block_arg_to_proc(unsafe { &*v }.clone()) {
-        Ok(Some(p)) => {
-            // A `&expr` is CRuby's PROC handler, not an iseq handler: the
-            // block was named before it got here. `Kernel#lambda` refuses one.
-            if let RubyValue::Proc(pr) = &p {
-                pr.clear_literal_block();
+    super::dispatch::caught(|| {
+        match crate::rproc::block_arg_to_proc(unsafe { &*v }.clone()) {
+            Ok(Some(p)) => {
+                // A `&expr` is CRuby's PROC handler, not an iseq handler: the
+                // block was named before it got here. `Kernel#lambda` refuses one.
+                if let RubyValue::Proc(pr) = &p {
+                    pr.clear_literal_block();
+                }
+                super::leakcheck::created(&p);
+                unsafe { out.write(p) };
+                zeo_abi::abi::STATUS_OK
             }
-            super::leakcheck::created(&p);
-            unsafe { out.write(p) };
-            zeo_abi::abi::STATUS_OK
+            Ok(None) => {
+                unsafe { out.write(RubyValue::Nil) };
+                zeo_abi::abi::STATUS_OK
+            }
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                zeo_abi::abi::STATUS_SIGNAL
+            }
         }
-        Ok(None) => {
-            unsafe { out.write(RubyValue::Nil) };
-            zeo_abi::abi::STATUS_OK
-        }
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            zeo_abi::abi::STATUS_SIGNAL
-        }
-    }
+    })
 }
 
 /// `yield`: invoke the call-site block (`blk` is the method's borrowed
@@ -464,7 +466,7 @@ pub unsafe extern "C" fn zeo_rt_yield(
     } else {
         unsafe { std::slice::from_raw_parts(argv, argc) }
     };
-    let r = match unsafe { &*blk } {
+    let r = || match unsafe { &*blk } {
         RubyValue::Proc(p) => p.call(args),
         other => Err(crate::builtins::type_error!(
             "wrong block value (given {})",
@@ -507,7 +509,7 @@ pub unsafe extern "C" fn zeo_rt_yield_args(
             full.push(h.clone());
         }
     }
-    let r = match unsafe { &*blk } {
+    let r = || match unsafe { &*blk } {
         RubyValue::Proc(p) => p.call(&full),
         other => Err(crate::builtins::type_error!(
             "wrong block value (given {})",
@@ -538,7 +540,7 @@ pub unsafe extern "C" fn zeo_rt_proc_call(
         super::leakcheck::consumed(unsafe { &*blk });
         Some(unsafe { std::ptr::read(blk) })
     };
-    let r = match unsafe { &*p } {
+    let r = || match unsafe { &*p } {
         RubyValue::Proc(rp) => rp.call_with_block(args, block),
         other => Err(crate::builtins::type_error!(
             "no implicit conversion of {} into Proc",
@@ -640,7 +642,7 @@ pub unsafe extern "C" fn zeo_rt_proc_call_or_send(
         Some(unsafe { std::ptr::read(blk) })
     };
     let recv = unsafe { &*recv };
-    let r = match recv {
+    let r = || match recv {
         RubyValue::Proc(p) => p.call_with_block(args, block),
         other => crate::dispatch::send_value_explicit_in(
             0,

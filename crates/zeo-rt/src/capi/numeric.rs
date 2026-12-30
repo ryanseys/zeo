@@ -134,7 +134,7 @@ pub unsafe extern "C" fn zeo_rt_int_pow(
     b: *const RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    super::dispatch::status_out(unsafe { integer::int_pow(&*a, &*b) }, out)
+    super::dispatch::status_out(|| unsafe { integer::int_pow(&*a, &*b) }, out)
 }
 
 /// `a << b` -- fallible: a shift width beyond `u32` raises RangeError.
@@ -144,7 +144,7 @@ pub unsafe extern "C" fn zeo_rt_int_shl(
     b: *const RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    super::dispatch::status_out(unsafe { integer::int_shl(&*a, &*b) }, out)
+    super::dispatch::status_out(|| unsafe { integer::int_shl(&*a, &*b) }, out)
 }
 
 /// `a >> b` -- same contract as [`zeo_rt_int_shl`].
@@ -154,21 +154,21 @@ pub unsafe extern "C" fn zeo_rt_int_shr(
     b: *const RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    super::dispatch::status_out(unsafe { integer::int_shr(&*a, &*b) }, out)
+    super::dispatch::status_out(|| unsafe { integer::int_shr(&*a, &*b) }, out)
 }
 
 /// `Float#%` -- a zero divisor raises where every other Float operator is
 /// total, so it takes the fallible shape.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_float_mod_checked(a: f64, b: f64, out: *mut RubyValue) -> i32 {
-    super::dispatch::status_out(crate::arith::float_mod_checked(a, b), out)
+    super::dispatch::status_out(|| crate::arith::float_mod_checked(a, b), out)
 }
 
 /// `Float#**` -- a negative base to a fractional power leaves the reals,
 /// so the result may be a Complex.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_float_pow_checked(a: f64, b: f64, out: *mut RubyValue) -> i32 {
-    super::dispatch::status_out(crate::arith::float_pow_checked(a, b), out)
+    super::dispatch::status_out(|| crate::arith::float_pow_checked(a, b), out)
 }
 
 /// `Float#<=>` -- `nil` against a NaN, which is why it is not one of the

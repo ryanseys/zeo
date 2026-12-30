@@ -626,6 +626,37 @@ pub(crate) fn run_autoload_for(
     Ok(const_lookup(owner, name, Search::Inherited))
 }
 
+/// Runs the `autoload` a `const_get` of `name` on `cid` reaches first.
+///
+/// A pending autoload OCCUPIES its constant, so ruby's search stops at the
+/// scope that declared it even when a scope further out already holds a value
+/// of that name. Looking the value up first answered the outer one: temple
+/// declares `autoload :Encoding` in `Temple::Filters`, and
+/// `Filters.const_get(:Encoding)` gave the core `Encoding`.
+fn run_autoload_in_path(cid: crate::ClassId, name: &str, how: Search) -> Result<(), crate::Signal> {
+    if !ANY_PENDING_AUTOLOAD.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    let object = crate::ClassId(0);
+    let mut scopes = vec![cid];
+    if how != Search::Own {
+        let ancestors = crate::dispatch::ancestors_of_value(cid).iter();
+        scopes.extend(ancestors.copied().filter(|&a| a != cid && a != object));
+    }
+    if how == Search::Inherited && cid != object {
+        scopes.push(object);
+    }
+    for scope in scopes {
+        if has_pending_autoload(scope.0, name) {
+            return run_pending_autoload(scope.0, name);
+        }
+        if const_lookup(scope, name, Search::Own).is_some() {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 pub fn const_miss_signal(owner: crate::ClassId, name: &str, message: &str) -> crate::Signal {
     let pending = pending_autoloads().lock();
     if !pending.is_empty()
@@ -773,6 +804,7 @@ ruby_class! {
         // `private_constant`, and only the scope OPERATOR is gated.
         let mut path = ConstPath::new(recv, name, inherit_flag(inherit))?;
         while let Some(step) = path.step()? {
+            run_autoload_in_path(step.scope, &step.name, step.how)?;
             // A miss dispatches `const_missing` on the scope that failed to
             // answer; the default hook reports it qualified by that scope.
             path.scope = match const_lookup(step.scope, &step.name, step.how) {

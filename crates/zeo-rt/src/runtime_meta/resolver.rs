@@ -555,6 +555,24 @@ pub fn overlay_class_removed(id: ClassId, name: Symbol) -> bool {
     c.get(&id).is_some_and(gone)
 }
 
+/// The runtime classes `remove_const` took the name of. Such a class keeps its
+/// name for `inspect`, and no longer answers a lookup by it.
+static UNBOUND: std::sync::LazyLock<parking_lot::Mutex<crate::FSet<u32>>> =
+    std::sync::LazyLock::new(|| parking_lot::Mutex::new(crate::FSet::default()));
+
+/// Records that the constant naming `id` was removed, or was set again.
+pub fn set_name_bound(id: ClassId, bound: bool) {
+    if id.0 < RUNTIME_CLASS_ID_BASE {
+        return;
+    }
+    let mut unbound = UNBOUND.lock();
+    if bound {
+        unbound.remove(&id.0);
+    } else {
+        unbound.insert(id.0);
+    }
+}
+
 /// Reverse of [`overlay_class_name`]: the runtime class id whose Ruby-visible
 /// name is `name` (so `Marshal.load` can resolve a `Struct.new`-minted or
 /// otherwise runtime-defined class back to its id). Only real, named classes
@@ -563,9 +581,13 @@ pub fn runtime_class_id_by_name(name: &str) -> Option<ClassId> {
     if !is_live() {
         return None;
     }
+    let unbound = UNBOUND.lock();
     let c = maps().classes.read().unwrap();
     c.iter().find_map(|(&id, entry)| {
-        if entry.ancestors.is_empty() || crate::constants::class_concealed(id) {
+        if entry.ancestors.is_empty()
+            || unbound.contains(&id)
+            || crate::constants::class_concealed(id)
+        {
             return None;
         }
         (entry.name.read().unwrap().as_deref() == Some(name)).then_some(ClassId(id))

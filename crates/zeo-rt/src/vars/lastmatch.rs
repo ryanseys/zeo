@@ -62,16 +62,11 @@ pub(crate) fn svar_scope_pop_raw() {
     drop(SvarScope(()));
 }
 
-/// The fiber-switch handoff ([`crate::ec::swap`]): install a suspended
-/// context's base+scopes, returning the running one's.
-pub fn swap_svars(
-    base: Option<RMatchData>,
-    scopes: Vec<Option<RMatchData>>,
-) -> (Option<RMatchData>, Vec<Option<RMatchData>>) {
-    (
-        BASE.with(|c| std::mem::replace(&mut *c.borrow_mut(), base)),
-        SCOPES.with(|s| std::mem::replace(&mut *s.borrow_mut(), scopes)),
-    )
+/// The fiber-switch handoff ([`crate::ec::swap`]): exchange a
+/// suspended context's base and scopes with the running one's.
+pub fn swap_svars(base: &mut Option<RMatchData>, scopes: &mut Vec<Option<RMatchData>>) {
+    BASE.with_borrow_mut(|b| std::mem::swap(b, base));
+    SCOPES.with_borrow_mut(|s| std::mem::swap(s, scopes));
 }
 
 /// Records a successful match, or clears the slot on a failed one -- pass

@@ -16,8 +16,9 @@
 //! to the exact CRuby exception classes at its boundary.
 
 mod case;
-mod casefold;
+mod case_tables;
 mod coderange;
+mod ctype;
 mod defaults;
 mod inspect;
 mod printable;
@@ -29,10 +30,14 @@ mod single_byte;
 mod strbuf;
 mod table;
 mod transcode;
+mod walk;
 mod wide;
 
-pub(crate) use case::{CaseMode, check_case_options};
+#[cfg(test)]
+pub(crate) use case::CaseOptions;
+pub(crate) use case::{CaseError, CaseMode, cased, check_case_options};
 pub use coderange::CodeRange;
+pub(crate) use ctype::Alnum;
 pub use defaults::{
     default_external, default_internal, set_default_external, set_default_internal,
 };
@@ -51,9 +56,9 @@ pub use transcode::{
     TranscodeRun, TranscodeState, XmlMode, converter_not_found, encode_scalar, self_describing_bom,
     transcode, transcode_run,
 };
+pub(crate) use walk::{char_iter, encode_codepoint};
 pub(crate) mod mb_encode_delta;
-pub(crate) mod titlecase;
-pub(crate) use transcode::{Unit, decode, decode_spans};
+pub(crate) use transcode::{Unit, decode};
 
 #[cfg(test)]
 mod tests;

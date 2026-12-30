@@ -56,7 +56,15 @@ pub const NOT_PAYLOAD_ROOTS: &[ClassId] = &[
     // Likewise in the thread, so `Thread.current` inside one IS the instance
     // the subclass's constructor answered.
     THREAD_CLASS,
+    // And in the fiber, for `Fiber.current`.
+    FIBER_CLASS,
 ];
+
+/// The [`NOT_PAYLOAD_ROOTS`] whose subclass instances are bare values rather
+/// than objects: dispatch reaches their methods on the value channel alone.
+pub fn is_bare_value_root(id: ClassId) -> bool {
+    matches!(id, PROC_CLASS | THREAD_CLASS | FIBER_CLASS)
+}
 
 /// The builtins CRuby gives no instances: the immediates, and the pair whose
 /// allocator it undefines. A user subclass of one is a legal DEFINITION --

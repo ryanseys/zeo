@@ -25,7 +25,9 @@ pub(crate) fn lower_stmts(fx: &mut Fx, stmts: &[NodeId]) -> CResult<()> {
             {
                 j += 1;
             }
-            singleton_frame(fx, origin, &stmts[i..j], None)?;
+            super::frames::with_inner_frame(fx, |fx| {
+                singleton_frame(fx, origin, &stmts[i..j], None)
+            })?;
             i = j;
             continue;
         }
@@ -225,7 +227,9 @@ pub(crate) fn lower_value_body(fx: &mut Fx, stmts: &[NodeId], dest: Dest) -> CRe
         let Dest::Mem(dst) = dest else {
             unreachable!("a body with a singleton group has no int lane");
         };
-        return singleton_frame(fx, origin, &stmts[start..], Some(dst));
+        return super::frames::with_inner_frame(fx, |fx| {
+            singleton_frame(fx, origin, &stmts[start..], Some(dst))
+        });
     }
     lower_stmts(fx, init)?;
     stamp_line(fx, tail);
@@ -1129,7 +1133,7 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
             // module's own body stayed unrun, and its `included` hook fired
             // on a module that had not defined it yet.
             if let Some(mid) = super::boxes::resolve_class_here(fx, &module) {
-                super::consts::autoload_touch(fx, mid);
+                super::consts::class_read_for_effect(fx, &module, mid)?;
             }
             // The PRIMITIVE first when the module overrides it -- it is what
             // performs the mixin, and analyze suppressed the static edit on
@@ -2056,7 +2060,9 @@ fn class_body_site_run(
     // `class Sub < Super` READS `Super` before anything else here, and a read
     // is what runs an `autoload` target -- see `ClassBodyCall::superclass_touch`.
     if let Some(parent) = call.superclass_touch {
-        super::consts::autoload_touch(fx, crate::compiler::ClassId(parent));
+        let parent = crate::compiler::ClassId(parent);
+        let path = format!("::{}", fx.an.compiler.fq_name(parent));
+        super::consts::class_read_for_effect(fx, &path, parent)?;
     }
     // The frozen-reopen guard runs FIRST: a frozen class raises before the
     // body's declaration bookkeeping, let alone its statements.

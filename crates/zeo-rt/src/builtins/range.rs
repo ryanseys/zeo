@@ -678,20 +678,19 @@ ruby_class! {
             // loop of its own got wrong in both directions.
             Some(RubyValue::Str(s)) if matches!(end, Some(RubyValue::Str(_))) => {
                 let RubyValue::Str(e) = end.unwrap() else { unreachable!("the arm guard matched a Str end") };
-                let end = e.lock().to_utf8_lossy().into_owned();
-                let beg = s.lock().to_utf8_lossy().into_owned();
+                let end = e.lock().clone();
+                let beg = s.lock().clone();
                 crate::builtins::string::upto_each(&beg, &end, exclusive, &mut |v| {
-                    p.call(&[RubyValue::Str(crate::string_new(v.to_string()))]).map(|_| ())
+                    p.call(&[RubyValue::Str(crate::string_wrap(v))]).map(|_| ())
                 })?;
             }
             // Symbol ranges iterate by NAME succession (the same walk over
             // `rb_sym2str`), yielding Symbols: `(:a..:e)` walks :a..:e.
             Some(RubyValue::Symbol(s)) if matches!(end, Some(RubyValue::Symbol(_))) => {
                 let RubyValue::Symbol(e) = end.unwrap() else { unreachable!("the arm guard matched a Symbol end") };
-                let end = e.name();
-                let beg = s.name();
-                crate::builtins::string::upto_each(&beg, &end, exclusive, &mut |v| {
-                    p.call(&[RubyValue::Symbol(crate::Symbol::intern(v))]).map(|_| ())
+                crate::builtins::string::upto_each(&s.to_buf(), &e.to_buf(), exclusive, &mut |v| {
+                    let sym = crate::Symbol::intern_bytes(v.bytes(), v.encoding());
+                    p.call(&[RubyValue::Symbol(sym)]).map(|_| ())
                 })?;
             }
             // ANY value that answers `succ` walks -- CRuby's `range_each`

@@ -279,6 +279,7 @@ fn analyze_impl(compiler: &mut Compiler, root: NodeId) -> Result<AnalyzedParts, 
         let defs_before = compiler.top_level_defs.len();
         let classes_before = compiler.classes.len();
         let scopes_before = compiler.scopes.len();
+        compiler.claimed_shells.clear();
         for stmt in unit.body {
             if let Err(e) = process_top_stmt(compiler, stmt, false, &mut stmts, &mut unit_pre_exec)
             {
@@ -306,6 +307,9 @@ fn analyze_impl(compiler: &mut Compiler, root: NodeId) -> Result<AnalyzedParts, 
                     if c.unit == Some(crate::compiler::Compiler::UNIT_UNRESOLVED) {
                         c.unit = Some(uidx);
                     }
+                }
+                for cid in std::mem::take(&mut compiler.claimed_shells) {
+                    compiler.classes[cid.0 as usize].unit = Some(uidx);
                 }
                 // ...and the same for its METHODS, wherever they landed: a
                 // unit reopening a class the main file already defined adds

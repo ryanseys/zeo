@@ -4,7 +4,7 @@
 //! `th->ec` on fiber entry/exit (`cont.c`). This runtime keeps the same
 //! ambient state in plain thread-locals, each owned by its home module with
 //! a `swap_*` fn -- so a fiber switch swaps ALL of them as one unit:
-//! [`swap`] installs the suspended context and returns the running one.
+//! [`swap`] installs the suspended context and hands back the running one.
 //! Sound because a fiber never runs concurrently with its resumer (both
 //! swaps happen on the resumer's own stack, either side of the switch).
 //!
@@ -44,12 +44,12 @@ use crate::RubyValue;
 pub struct Ec {
     handling: Vec<RubyValue>,
     home_stack: crate::signal::HomeStack,
-    /// The in-flight `Signal::Return` target (`signal::RETURN_TARGET`):
-    /// per-coroutine by definition -- only one return is in flight per
+    /// The in-flight jump target (`signal::TARGET`):
+    /// per-coroutine by definition -- only one jump is in flight per
     /// coroutine, and it must not retarget another fiber's.
     jump_target: crate::signal::JumpHome,
     /// The C-ABI status protocol's pending signal (`signal::PENDING`):
-    /// per-coroutine for the same reason as `return_target` -- one signal
+    /// per-coroutine for the same reason as `jump_target` -- one signal
     /// in flight per coroutine, and a fiber switch must not let another
     /// fiber observe or consume it.
     pending: Option<crate::Signal>,
@@ -117,27 +117,31 @@ impl Default for Ec {
     }
 }
 
-/// Install `ec` as the ambient execution context, returning the previous
-/// one -- called either side of a fiber switch (`fiber::run_fiber`,
-/// `enumerator`'s internal resume).
-pub fn swap(ec: Ec) -> Ec {
-    let (svar_base, svar_scopes) = crate::lastmatch::swap_svars(ec.svar_base, ec.svar_scopes);
-    Ec {
-        handling: crate::handling::swap_handling(ec.handling),
-        home_stack: crate::signal::swap_home_stack(ec.home_stack),
-        jump_target: crate::signal::swap_target(ec.jump_target),
-        pending: crate::signal::swap_pending(ec.pending),
-        catch_tags: crate::catch::swap_catch_tags(ec.catch_tags),
-        pool: crate::release_pool::swap_pool(ec.pool),
-        frames: crate::frames::swap_stack(ec.frames),
-        stack_floor: crate::stack_guard::set_floor(ec.stack_floor),
-        fiber_locals: crate::thread::swap_fiber_locals(ec.fiber_locals),
-        svar_base,
-        svar_scopes,
-        eval_homes: crate::eval::swap_eval_homes(ec.eval_homes),
-        cref_stack: crate::eval::swap_cref_stack(ec.cref_stack),
-        mro_resume: crate::dispatch::swap_mro_resume(ec.mro_resume),
-        class_mro_resume: crate::dispatch::swap_class_mro_resume(ec.class_mro_resume),
-        execution: crate::thread::swap_execution_fiber(ec.execution),
+impl Ec {
+    /// The suspended backtrace, innermost frame first.
+    pub fn trace(&self) -> crate::thread::Trace {
+        crate::frames::rows_of(&self.frames, 0)
     }
+}
+
+/// Exchange `ec` with the ambient execution context -- called either side of
+/// a fiber switch (`fiber::enter`). In place, because a switch happens as
+/// often as a method call in a program built on fibers: the buffers are
+/// reused and nothing is allocated.
+pub fn swap(ec: &mut Ec) {
+    crate::lastmatch::swap_svars(&mut ec.svar_base, &mut ec.svar_scopes);
+    crate::handling::swap_handling(&mut ec.handling);
+    crate::signal::swap_home_stack(&mut ec.home_stack);
+    crate::signal::swap_target(&mut ec.jump_target);
+    crate::signal::swap_pending(&mut ec.pending);
+    crate::catch::swap_catch_tags(&mut ec.catch_tags);
+    crate::release_pool::swap_pool(&mut ec.pool);
+    crate::frames::swap_stack(&mut ec.frames);
+    ec.stack_floor = crate::stack_guard::set_floor(ec.stack_floor);
+    crate::thread::swap_fiber_locals(&mut ec.fiber_locals);
+    crate::eval::swap_eval_homes(&mut ec.eval_homes);
+    crate::eval::swap_cref_stack(&mut ec.cref_stack);
+    ec.mro_resume = crate::dispatch::swap_mro_resume(ec.mro_resume.take());
+    ec.class_mro_resume = crate::dispatch::swap_class_mro_resume(ec.class_mro_resume.take());
+    ec.execution = crate::thread::swap_execution_fiber(ec.execution);
 }

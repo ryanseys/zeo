@@ -1,0 +1,122 @@
+# The examples of ruby/spec's core/file that zeo does not pass.
+# `cargo xtask spec --write core/file` writes this file.
+absolute_path_spec.rb
+  File.absolute_path does not expand '~' to a home directory.
+  File.absolute_path does not expand '~' when given dir argument
+  File.absolute_path does not expand '~user' to a home directory.
+  File.absolute_path preserves the encoding of the path
+atime_spec.rb
+  File.atime returns the last access time for the named file with microseconds
+basename_spec.rb
+  File.basename preserves the encoding of the path
+  File.basename rejects strings encoded with non ASCII-compatible encodings
+birthtime_spec.rb
+  File.birthtime raises NotImplementedError for a filesystem that does not support birthtime
+directory_spec.rb
+  File.directory? calls #to_io to convert a non-IO object
+dirname_spec.rb
+  File.dirname ignores repeated leading / (edge cases on non-windows)
+  File.dirname preserves the encoding of the path
+  File.dirname rejects strings encoded with non ASCII-compatible encodings
+  File.dirname returns all the components of filename except the last one
+  File.dirname when level is passed calls #to_int if passed not numeric value
+  File.dirname when level is passed raises ArgumentError if the level is negative
+expand_path_spec.rb
+  File.expand_path converts a pathname to an absolute pathname
+  File.expand_path does not replace multiple '/' at the beginning of the path
+  File.expand_path expands a path when the default external encoding is BINARY
+  File.expand_path expands ~ENV['USER'] to the user's home directory
+  File.expand_path expands ~ENV['USER']/a to a in the user's home directory
+  File.expand_path preserves the encoding of the path
+  File.expand_path raises an Encoding::CompatibilityError if the external encoding is not compatible
+  File.expand_path when HOME is not set raises an ArgumentError when passed '~' if HOME == ''
+  File.expand_path with a non-absolute HOME raises an ArgumentError
+extname_spec.rb
+  File.extname preserves the encoding of the path
+flock_spec.rb
+  ! does not finish
+fnmatch_spec.rb
+  File.fnmatch does not match unterminated range of characters as a literal
+  File.fnmatch does not raise a TypeError if the third argument can be coerced to an Integer
+  File.fnmatch has special handling for ./ when using * and FNM_PATHNAME
+  File.fnmatch matches **/* with FNM_PATHNAME to recurse directories
+  File.fnmatch matches multiple directories with ** when flags includes File::FNM_PATHNAME
+  File.fnmatch raises a TypeError if the third argument is not an Integer
+  File.fnmatch returns true if '/' in pattern match '/' in path when flags includes FNM_PATHNAME
+grpowned_spec.rb
+  File.grpowned? takes non primary groups into account
+join_spec.rb
+  File.join inserts the separator in between empty strings and arrays
+  File.join prefers the separator of the right part if both parts have separators
+  File.join preserves the encoding of the path
+  File.join raises errors for null bytes
+mtime_spec.rb
+  File.mtime returns the modification Time of the file with microseconds
+new_spec.rb
+  File.new bitwise-ORs mode and flags option
+  File.new can't alter mode or permissions when opening a file
+  File.new creates a new file when use File::EXCL mode
+  File.new raises an Errno::EBADF if the first parameter is an invalid file descriptor
+  File.new raises an Errno::EEXIST if the file exists when create a new file with File::CREAT|File::EXCL
+  File.new returns a new read-only File when use File::CREAT mode
+  File.new returns a new read-only File when use File::RDONLY|File::CREAT mode
+open_spec.rb
+  File.open accepts extra flags as a keyword argument and combine with a string mode
+  File.open accepts extra flags as a keyword argument and combine with an integer mode
+  File.open can read and write in a block when call open with File::RDWR|File::EXCL mode
+  File.open can read in a block when call open with File::EXCL mode
+  File.open can't read in a block when call open with File::EXCL mode
+  File.open can't read in a block when call open with File::TRUNC mode
+  File.open can't write in a block when call open with File::TRUNC mode
+  File.open opens a file that no exists when use File::CREAT mode
+  File.open opens a file that no exists when use File::EXCL mode
+  File.open opens a file that no exists when use File::TRUNC mode
+  File.open raises ArgumentError if mixing :newline and binary mode
+  File.open raises a SystemCallError if passed an invalid Integer type
+  File.open raises an Errno::EEXIST if the file exists when open with File::CREAT|File::EXCL
+  File.open raises an Errno::EEXIST if the file exists when open with File::RDONLY|File::TRUNC
+  File.open raises an IOError if the file exists when open with File::RDONLY|File::APPEND
+  File.open raises an IOError when write in a block opened with File::RDONLY|File::APPEND mode
+  File.open truncates the file when passed File::TRUNC mode
+  File.open with a block propagates StandardErrors produced by close
+  File.open with a block propagates non-StandardErrors produced by close
+path_spec.rb
+  File.path preserves the encoding of the path
+  File.path raises ArgumentError for string argument contains NUL character
+  File.path raises ArgumentError when #to_path result contains NUL character
+  File.path raises Encoding::CompatibilityError for ASCII-incompatible string argument
+  File.path raises Encoding::CompatibilityError when #to_path result is ASCII-incompatible
+printf_spec.rb
+  File#printf other formats c raises TypeError if converting to Integer with to_int returns non-Integer
+  File#printf other formats c raises TypeError if converting to String with to_str returns non-String
+  File#printf other formats c tries to convert argument to Integer with to_int
+  File#printf other formats c tries to convert argument to String with to_str
+  File#printf other formats p displays argument.inspect value
+  File#printf other formats s does not try to convert with to_str
+realdirpath_spec.rb
+  File.realdirpath preserves the encoding of the path
+  File.realdirpath raises Errno::ENOENT if the symlink points to an absent directory
+  File.realdirpath raises an Errno::ELOOP if the symlink points to itself
+  File.realdirpath returns the real (absolute) pathname if the symlink points to an absent file
+realpath_spec.rb
+  File.realpath forces the encoding of the path when encoding conversion fails
+  File.realpath preserves the encoding of the path
+  File.realpath removes the file element when going one level up
+size_spec.rb
+  File.size calls #to_io to convert the argument to an IO
+  File.size? calls #to_io to convert the argument to an IO
+split_spec.rb
+  File.split preserves the encoding of the path
+stat/grpowned_spec.rb
+  File::Stat#grpowned? takes non primary groups into account
+stat/inspect_spec.rb
+  File::Stat#inspect produces a nicely formatted description of a File::Stat object
+stat/sticky_spec.rb
+  File::Stat#sticky? returns true if the named file has the sticky bit, otherwise false
+sticky_spec.rb
+  File.sticky? returns true if the named file has the sticky bit, otherwise false
+to_path_spec.rb
+  File#to_path preserves the encoding of the path
+truncate_spec.rb
+  File#truncate raises an Errno::EINVAL if the length argument is not valid
+  File.truncate raises an Errno::EINVAL if the length argument is not valid

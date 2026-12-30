@@ -7,6 +7,7 @@
 
 use crate::RubyValue;
 use crate::builtins::{need_block, thread_error};
+use crate::concurrency::scheduler::deliver_unblocks;
 use crate::thread::{
     WaitFailure, mutex_lock, mutex_locked, mutex_new, mutex_owned, mutex_try_lock, mutex_unlock,
 };
@@ -40,6 +41,7 @@ ruby_class! {
     def "unlock"(recv) {
         let m = recv.as_mutex_unchecked();
         mutex_unlock(&m).map_err(thread_error)?;
+        deliver_unblocks()?;
         Ok(RubyValue::Mutex(m))
     }
     // `#sleep(timeout = nil)` -- release the lock, sleep, re-acquire. Answers
@@ -50,7 +52,7 @@ ruby_class! {
             None => None,
         };
         let began = std::time::Instant::now();
-        let woken = crate::thread::mutex_sleep(&recv.as_mutex_unchecked(), deadline, |_| {})?;
+        let woken = crate::thread::mutex_sleep(&recv.as_mutex_unchecked(), deadline, timeout, |_| {})?;
         Ok(match woken {
             true => RubyValue::Int(began.elapsed().as_secs_f64().round() as i64),
             false => RubyValue::Nil,
@@ -79,6 +81,7 @@ ruby_class! {
         mutex_lock(&m).map_err(WaitFailure::signal)?;
         let r = blk.call(&[]);
         let _ = mutex_unlock(&m);
+        deliver_unblocks()?;
         r
     }
 }

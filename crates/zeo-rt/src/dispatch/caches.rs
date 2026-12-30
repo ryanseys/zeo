@@ -580,6 +580,10 @@ fn explicit_call_barrier(
     // A CLASS receiver's class methods keep their own visibility table; the
     // instance walk below reads Class/Module's, which says nothing about them.
     if let RubyValue::Class(cid) = recv {
+        let (gates, box_id) = (crate::runtime_meta::gates(), crate::boxes::current_box());
+        if method_table::class_fallthrough(gates, box_id, *cid, name).is_some_and(|r| r.public) {
+            return None;
+        }
         match class_vet(*cid, name) {
             ClassVet::Private => return Some(MissingReason::Private),
             ClassVet::Provided => return None,

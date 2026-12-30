@@ -82,7 +82,7 @@ impl EncodingId {
     pub fn name(self) -> &'static str {
         self.spec().name
     }
-    /// The `Encoding#inspect` display name. Normally the canonical name, but
+    /// The name error messages show, and `Encoding#inspect` builds on. Normally the canonical name, but
     /// ASCII-8BIT renders as `BINARY (ASCII-8BIT)` -- CRuby's own quirk, the
     /// encoding having been half-renamed to BINARY. (CRuby also tags
     /// not-yet-used encodings `(autoload)`; this engine loads every encoding
@@ -90,8 +90,6 @@ impl EncodingId {
     pub fn inspect_name(self) -> String {
         if self == ASCII_8BIT {
             "BINARY (ASCII-8BIT)".to_string()
-        } else if self.is_dummy() {
-            format!("{} (dummy)", self.name())
         } else {
             self.name().to_string()
         }

@@ -272,7 +272,7 @@ impl Template {
             self.at = after;
             args.unnumbered()?
         };
-        to_c_int(&value)
+        convert::to_c_int(&value)
     }
 
     /// The reference under the cursor, brackets and all; the cursor moves to
@@ -299,15 +299,6 @@ impl Template {
         self.at += length;
         Ok(start..self.at + 1)
     }
-}
-
-/// `NUM2INT`.
-fn to_c_int(v: &RubyValue) -> Result<i32, Signal> {
-    let n = convert::to_index(v)?;
-    i32::try_from(n).map_err(|_| {
-        let size = if n < 0 { "small" } else { "big" };
-        range_error!("integer {n} too {size} to convert to 'int'")
-    })
 }
 
 fn check_flag(flags: u8) -> Result<(), Signal> {
@@ -514,7 +505,7 @@ fn character(out: &mut Output, value: &RubyValue, flags: u8, width: i32) -> Resu
     if let Some(RubyValue::Str(s)) = convert::check_to_str(value)? {
         return out.string(&s.lock(), flags | PRECISION, width, 1);
     }
-    let code = to_c_int(value)?;
+    let code = convert::to_c_int(value)?;
     let invalid = || arg_error!("invalid character");
     if code < 0 {
         return Err(invalid());

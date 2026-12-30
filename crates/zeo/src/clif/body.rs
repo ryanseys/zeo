@@ -517,6 +517,7 @@ fn define_method_body_as(
         let args = [file_ptr, file_len, label_ptr, label_len, line_v, end_v];
         if needs_svar {
             super::frames::fetch_frame_hot(&mut fx);
+            super::frames::own_frame(&mut fx);
             super::frames::emit_frame_push(&mut fx, &args);
             fx.call("zeo_rt_svar_scope_push", &[]);
             fx.check_ints();
@@ -526,6 +527,7 @@ fn define_method_body_as(
             let first_line = (deferred.is_empty() && def.hir_params.destructures.is_empty())
                 .then(|| super::stmt::claim_first_line(&mut fx, def.body, file))
                 .flatten();
+            super::frames::own_frame(&mut fx);
             super::frames::emit_frame_enter(&mut fx, &args, first_line);
         }
     } else {
