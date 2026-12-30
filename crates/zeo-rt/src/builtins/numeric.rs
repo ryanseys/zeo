@@ -348,7 +348,11 @@ pub(crate) fn step_walk(
         // An infinite stride takes one step at most, and `0 * Infinity` is no
         // way to say where it starts; a zero stride never leaves.
         if unit.is_infinite() {
-            return if n > 0.0 { f(&RubyValue::Float(beg)) } else { Ok(()) };
+            return if n > 0.0 {
+                f(&RubyValue::Float(beg))
+            } else {
+                Ok(())
+            };
         }
         let mut i = 0.0f64;
         while i < n {
@@ -1126,8 +1130,7 @@ pub(crate) fn num_coerce_bit(
 ) -> Result<RubyValue, Signal> {
     let failed = || coercion_error(recv, arg);
     let (x, y) = do_coerce(recv, arg, true)?.ok_or_else(failed)?;
-    crate::dispatch::check_send(&x, crate::Symbol::intern(op), &[y])?
-        .ok_or_else(failed)
+    crate::dispatch::check_send(&x, crate::Symbol::intern(op), &[y])?.ok_or_else(failed)
 }
 
 /// CRuby's `rb_num_coerce_cmp`: a `<=>` whose operand is outside the native

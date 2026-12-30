@@ -1720,7 +1720,9 @@ fn join_into(
                     let to_s = crate::symbol::wk::to_s();
                     let part = match crate::dispatch::send_value(other, to_s, &[], None)? {
                         RubyValue::Str(s) => s.lock().clone(),
-                        _ => crate::string_new(crate::value::default_to_s(other)?).lock().clone(),
+                        _ => crate::string_new(crate::value::default_to_s(other)?)
+                            .lock()
+                            .clone(),
                     };
                     push_first_or_raise(out, &part, i == 0)?;
                 }
@@ -1781,7 +1783,9 @@ fn deep_eql(a: &RubyValue, b: &RubyValue) -> Result<bool, crate::Signal> {
                 return Ok(true);
             }
             let eql = crate::Symbol::intern("eql?");
-            return Ok(crate::dispatch::send_value(a, eql, std::slice::from_ref(b), None)?.truthy());
+            return Ok(
+                crate::dispatch::send_value(a, eql, std::slice::from_ref(b), None)?.truthy(),
+            );
         }
         _ => return Ok(crate::collections::hash_key(a) == crate::collections::hash_key(b)),
     };
@@ -1824,9 +1828,9 @@ fn uniq_dedup(
     let mut i = 0usize;
     while let Some(e) = { arr.lock().get(i).cloned() } {
         let key = match block {
-            Some(b) => crate::collections::hash_key(
-                &b.as_proc_unchecked().call(std::slice::from_ref(&e))?,
-            ),
+            Some(b) => {
+                crate::collections::hash_key(&b.as_proc_unchecked().call(std::slice::from_ref(&e))?)
+            }
             None => crate::collections::hash_key(&e),
         };
         if seen.insert(key) {

@@ -507,8 +507,14 @@ pub(crate) fn cpx_mul(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal>
     let (arz, aiz) = (comp_zero(&ar)?, comp_zero(&ai)?);
     let (brz, biz) = (comp_zero(&br)?, comp_zero(&bi)?);
     // (ar + ai*i)(br + bi*i) = (ar*br - ai*bi) + (ar*bi + ai*br)i
-    let real = comp_sub(&safe_mul(&ar, &br, arz, brz)?, &safe_mul(&ai, &bi, aiz, biz)?)?;
-    let imag = comp_add(&safe_mul(&ar, &bi, arz, biz)?, &safe_mul(&ai, &br, aiz, brz)?)?;
+    let real = comp_sub(
+        &safe_mul(&ar, &br, arz, brz)?,
+        &safe_mul(&ai, &bi, aiz, biz)?,
+    )?;
+    let imag = comp_add(
+        &safe_mul(&ar, &bi, arz, biz)?,
+        &safe_mul(&ai, &br, aiz, brz)?,
+    )?;
     complex_new(real, imag)
 }
 

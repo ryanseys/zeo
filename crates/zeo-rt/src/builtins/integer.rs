@@ -288,10 +288,13 @@ fn int_mask_arg(v: &RubyValue) -> Result<BigInt, Signal> {
 /// raises `comparison of Integer with String failed` before anything is
 /// yielded.
 fn walk_is_past(i: &RubyValue, limit: &RubyValue, op: &str) -> Result<bool, Signal> {
-    Ok(
-        crate::dispatch::send_value(i, crate::Symbol::intern(op), std::slice::from_ref(limit), None)?
-            .truthy(),
-    )
+    Ok(crate::dispatch::send_value(
+        i,
+        crate::Symbol::intern(op),
+        std::slice::from_ref(limit),
+        None,
+    )?
+    .truthy())
 }
 
 /// `Integer#[]`: extracts bit(s) from `recv`'s two's-complement (infinite for
@@ -1084,8 +1087,14 @@ pub(crate) fn int_round_family(
     };
     let toward_zero = match mode {
         RoundMode::HalfAway | RoundMode::Trunc => true,
-        RoundMode::Floor => matches!(int_ord(recv, &RubyValue::Int(0)), Ordering::Greater | Ordering::Equal),
-        RoundMode::Ceil => matches!(int_ord(recv, &RubyValue::Int(0)), Ordering::Less | Ordering::Equal),
+        RoundMode::Floor => matches!(
+            int_ord(recv, &RubyValue::Int(0)),
+            Ordering::Greater | Ordering::Equal
+        ),
+        RoundMode::Ceil => matches!(
+            int_ord(recv, &RubyValue::Int(0)),
+            Ordering::Less | Ordering::Equal
+        ),
     };
     if toward_zero && -0.415241 * ndigits as f64 - 0.125 > bytes {
         return Ok(RubyValue::Int(0));

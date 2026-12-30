@@ -53,11 +53,7 @@ fn within(
     Ok(RubyValue::Float(f(x)))
 }
 
-fn check_domain(
-    x: f64,
-    domain: &std::ops::RangeInclusive<f64>,
-    name: &str,
-) -> Result<(), Signal> {
+fn check_domain(x: f64, domain: &std::ops::RangeInclusive<f64>, name: &str) -> Result<(), Signal> {
     if x.is_nan() || domain.contains(&x) {
         return Ok(());
     }
@@ -89,7 +85,11 @@ fn math_log(x: &RubyValue, base: Option<&RubyValue>) -> Result<f64, Signal> {
     };
     let (b, base_shift) = log_parts(base, "log")?;
     Ok(if d == 0.0 {
-        if b == 0.0 { f64::NAN } else { f64::NEG_INFINITY }
+        if b == 0.0 {
+            f64::NAN
+        } else {
+            f64::NEG_INFINITY
+        }
     } else if b == 0.0 {
         -0.0
     } else {

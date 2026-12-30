@@ -9,9 +9,8 @@
 use crate::RubyValue;
 use crate::array_new;
 use crate::builtins::rstruct::{
-    bind_members, build_inspect, build_members, deconstruct_keys,
-    define_value_class, frozen_error, meta_of, slots_of, struct_construct, struct_eql,
-    struct_equal, struct_hash, struct_to_h,
+    bind_members, build_inspect, build_members, deconstruct_keys, define_value_class, frozen_error,
+    meta_of, slots_of, struct_construct, struct_eql, struct_equal, struct_hash, struct_to_h,
 };
 use zeo_abi::DATA_CLASS;
 use zeo_macros::ruby_class;

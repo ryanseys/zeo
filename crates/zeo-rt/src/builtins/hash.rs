@@ -3,9 +3,7 @@
 
 use crate::RubyValue;
 use crate::builtins::enumerable::{self, own_row};
-use crate::builtins::{
-    arg_error, block_or_enum, convert, inherited_row, recv_hash, type_error,
-};
+use crate::builtins::{arg_error, block_or_enum, convert, inherited_row, recv_hash, type_error};
 use zeo_macros::ruby_class;
 
 /// CRuby's `rb_hash_modify` guard: a frozen Hash raises before any in-place

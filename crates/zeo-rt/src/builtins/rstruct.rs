@@ -379,7 +379,10 @@ fn member_index(recv: &RubyValue, key: &RubyValue) -> Result<usize, Signal> {
 
 /// [`member_index`] for a caller that takes an offset only, never a name.
 fn member_offset(recv: &RubyValue, key: &RubyValue) -> Result<usize, Signal> {
-    member_index(recv, &RubyValue::Int(crate::builtins::convert::to_index(key)?))
+    member_index(
+        recv,
+        &RubyValue::Int(crate::builtins::convert::to_index(key)?),
+    )
 }
 
 /// [`member_index`] without the miss error: `Ok(None)` for a member this struct

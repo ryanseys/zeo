@@ -235,7 +235,9 @@ pub(crate) fn is_exception(recv: &RObj) -> bool {
 /// message shape.
 fn guard_frozen(recv: &RObj, e: &RubyException) -> Result<(), Signal> {
     if e.is_frozen() {
-        return Err(crate::builtins::frozen_refusal(&RubyValue::Object(recv.clone())));
+        return Err(crate::builtins::frozen_refusal(&RubyValue::Object(
+            recv.clone(),
+        )));
     }
     Ok(())
 }

@@ -506,20 +506,15 @@ pub(crate) fn any_all(
         Quantifier::All => (false, 1),
         Quantifier::One => (true, 2),
     };
-    let hits = fold_each(
-        src,
-        0u8,
-        test,
-        move |n: &mut u8, passed| {
-            if passed == counts_hits {
-                *n += 1;
-                if *n >= enough {
-                    return Err(Signal::Break(RubyValue::Nil));
-                }
+    let hits = fold_each(src, 0u8, test, move |n: &mut u8, passed| {
+        if passed == counts_hits {
+            *n += 1;
+            if *n >= enough {
+                return Err(Signal::Break(RubyValue::Nil));
             }
-            Ok(())
-        },
-    )?;
+        }
+        Ok(())
+    })?;
     let answer = match q {
         Quantifier::Any | Quantifier::One => hits == 1,
         Quantifier::None | Quantifier::All => hits == 0,
@@ -1053,7 +1048,10 @@ fn chunked(recv: &RubyValue, categorize: RProc) -> RubyValue {
             if !same {
                 flush()?;
             }
-            cur.lock().get_or_insert_with(|| (key, Vec::new())).1.push(e);
+            cur.lock()
+                .get_or_insert_with(|| (key, Vec::new()))
+                .1
+                .push(e);
             Ok(RubyValue::Nil)
         })?;
         out.settle()?;
@@ -1206,7 +1204,9 @@ pub enum SumAcc {
 /// A bignum or a Rational as the `f64` ruby's compensated `sum` adds.
 fn exact_to_f64(v: &RubyValue) -> Option<f64> {
     match v {
-        RubyValue::BigInt(_) | RubyValue::Rational(_) => Some(crate::builtins::numeric::num_to_f64_unchecked(v)),
+        RubyValue::BigInt(_) | RubyValue::Rational(_) => {
+            Some(crate::builtins::numeric::num_to_f64_unchecked(v))
+        }
         _ => None,
     }
 }

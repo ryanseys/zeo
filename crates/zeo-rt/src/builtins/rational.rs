@@ -203,7 +203,11 @@ pub(crate) fn rat_pow(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal>
             return whole(1);
         }
         if an == BigInt::from(-1) && integral {
-            return whole(if num_integer::Integer::is_odd(&en) { -1 } else { 1 });
+            return whole(if num_integer::Integer::is_odd(&en) {
+                -1
+            } else {
+                1
+            });
         }
         if an.is_zero() {
             return if en.is_negative() {
