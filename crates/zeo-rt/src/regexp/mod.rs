@@ -26,8 +26,8 @@ use crate::{RProc, RubyValue, Signal};
 use std::sync::Arc;
 
 pub(crate) use translate::named_group_positions;
-pub use translate::{RegexpSite, regexp_new, regexp_new_enc};
 pub(crate) use translate::warn_pattern;
+pub use translate::{RegexpSite, regexp_new, regexp_new_enc};
 
 pub struct RegexpData {
     pub engine: Engine,
@@ -385,7 +385,8 @@ impl Engine {
     fn pick(&self, bytes: bool) -> &onig::Regex {
         if bytes && !self.text.is_empty() {
             let twin = self.ascii.get_or_init(|| {
-                onig::Regex::with_options(&self.text, ascii_only(self.opts), onig::Syntax::ruby()).ok()
+                onig::Regex::with_options(&self.text, ascii_only(self.opts), onig::Syntax::ruby())
+                    .ok()
             });
             if let Some(twin) = twin {
                 return twin;
@@ -428,7 +429,12 @@ impl Engine {
     /// `start` from the full buffer, so `^`/`$`/`\A`/`\Z`/`\G` anchor against
     /// the true string, and a fresh `Region` holds the byte spans of every
     /// group (`None` for a non-participating group).
-    fn captures_at(&self, haystack: &str, start: usize, bytes: bool) -> Result<Option<Caps>, Signal> {
+    fn captures_at(
+        &self,
+        haystack: &str,
+        start: usize,
+        bytes: bool,
+    ) -> Result<Option<Caps>, Signal> {
         let mut region = onig::Region::new();
         let Some(at) = onig_search(self, haystack, start, Some(&mut region), bytes)? else {
             return Ok(None);
@@ -591,7 +597,10 @@ pub fn regexp_is_match_at(
     enc: crate::encoding::EncodingId,
 ) -> Result<bool, Signal> {
     let bytes = enter(re, haystack, enc)?;
-    Ok(re.engine.captures_at(haystack, byte_start, bytes)?.is_some())
+    Ok(re
+        .engine
+        .captures_at(haystack, byte_start, bytes)?
+        .is_some())
 }
 
 /// [`regexp_match`] starting at a BYTE offset, over the whole haystack.
@@ -695,7 +704,9 @@ pub(crate) fn subject_text_offset(
     enc: crate::encoding::EncodingId,
 ) -> Option<usize> {
     if enc == crate::encoding::UTF_8 || haystack.is_ascii() {
-        return haystack.is_char_boundary(raw.min(haystack.len())).then_some(raw);
+        return haystack
+            .is_char_boundary(raw.min(haystack.len()))
+            .then_some(raw);
     }
     let mut seen = 0usize;
     for (at, c) in haystack.char_indices() {
@@ -810,7 +821,10 @@ pub fn regexp_find(
     enc: crate::encoding::EncodingId,
 ) -> Result<Option<(usize, usize)>, Signal> {
     let bytes = enter(re, haystack, enc)?;
-    Ok(re.engine.captures_first(haystack, bytes)?.and_then(|c| c.get(0)))
+    Ok(re
+        .engine
+        .captures_first(haystack, bytes)?
+        .and_then(|c| c.get(0)))
 }
 
 /// One `StringScanner` hit -- everything the scanner's match surface needs, and
@@ -1090,7 +1104,12 @@ pub fn regexp_byterindex(
     byterindex(re, haystack, before, bytes)
 }
 
-fn byterindex(re: &RRegexp, haystack: &str, before: usize, bytes: bool) -> Result<Option<usize>, Signal> {
+fn byterindex(
+    re: &RRegexp,
+    haystack: &str,
+    before: usize,
+    bytes: bool,
+) -> Result<Option<usize>, Signal> {
     let mut p = before.min(haystack.len());
     loop {
         if haystack.is_char_boundary(p) && anchored_len(re, &haystack[p..], bytes)?.is_some() {

@@ -570,14 +570,18 @@ pub fn const_set_at(
             Some(owner) if owner_class_id != 0 => format!("{owner}::{name}"),
             _ => name.to_string(),
         };
-        let mut lines =
-            format!("{file}:{line}: warning: already initialized constant {qualified}\n");
+        crate::builtins::warning::rb_warn_at(
+            file,
+            line,
+            &format!("already initialized constant {qualified}"),
+        );
         if let Some((prev_file, prev_line)) = const_location(owner_class_id, name, true) {
-            lines += &format!(
-                "{prev_file}:{prev_line}: warning: previous definition of {name} was here\n"
+            crate::builtins::warning::rb_warn_at(
+                prev_file,
+                prev_line,
+                &format!("previous definition of {name} was here"),
             );
         }
-        crate::builtins::warning::write_warning(&lines);
     }
     const_set(owner_class_id, name, value);
     record_const_location(owner_class_id, name, file, line);

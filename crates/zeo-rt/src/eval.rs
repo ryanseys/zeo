@@ -461,7 +461,9 @@ pub fn class_open(
     let not_a = || {
         let at = crate::constants::const_location(owner_id, name, true)
             .map_or_else(|| ":".to_string(), |(file, line)| format!("{file}:{line}"));
-        crate::builtins::type_error!("{name} is not a {kind}\n{at}: previous definition of {name} was here")
+        crate::builtins::type_error!(
+            "{name} is not a {kind}\n{at}: previous definition of {name} was here"
+        )
     };
     crate::builtins::rmodule::run_pending_autoload(owner_id, name)?;
     // A `class` keyword reopens what its owner OWNS. A name the owner only
@@ -510,7 +512,9 @@ pub fn class_open(
         if let (false, Some(RubyValue::Class(want))) = (is_module, superclass)
             && crate::runtime_meta::superclass_of(cid) != Some(*want)
         {
-            return Err(crate::builtins::type_error!("superclass mismatch for class {name}"));
+            return Err(crate::builtins::type_error!(
+                "superclass mismatch for class {name}"
+            ));
         }
         return Ok(RubyValue::Class(cid));
     }

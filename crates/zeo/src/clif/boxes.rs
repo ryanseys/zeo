@@ -197,9 +197,10 @@ pub(super) fn inline_accessor(
 }
 
 /// An explicit-receiver accessor site the analyzer nominated
-/// (`Compiler::accessor_sites`): one call to the guarded runtime attr
-/// entry, whose fast arm is a bare slot access and whose slow arm is
-/// the full explicit send. Operands lower once, in ruby's order.
+/// (`Compiler::accessor_sites`): the slot itself where the receiver is an
+/// instance of exactly the nominated class, laid out inline; else one call to
+/// the guarded runtime attr entry, whose slow arm is the full explicit send.
+/// Operands lower once, in ruby's order.
 pub(super) fn explicit_accessor(
     fx: &mut Fx,
     id: crate::hir::NodeId,
@@ -230,12 +231,40 @@ pub(super) fn explicit_accessor(
         None
     };
     super::stmt::stamp_call_line(fx, id);
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let cont = fx.b.create_block();
+    if site.cid.0 < zeo_abi::abi::PATCHED_BITS_IDS {
+        let ask = fx.b.create_block();
+        super::call::guard_exact_class(fx, recv_ptr, site.cid, ask);
+        if let Some(at) = super::ivars::inline_object(fx, recv_ptr, site.cid) {
+            let slot = site.slot as usize;
+            match vptr {
+                None => super::ivars::read_slot(fx, &at, slot, out, cont),
+                Some(v) => {
+                    // The assignment answers its value, uncounted like the
+                    // one just stored.
+                    let stored = fx.b.create_block();
+                    super::ivars::write_slot(fx, &at, slot, v, TagInfo::Unknown, stored);
+                    fx.b.switch_to_block(stored);
+                    let same = Operand::Ptr {
+                        addr: v,
+                        owned: false,
+                        tag: TagInfo::Unknown,
+                    };
+                    ownership::write_borrow(fx, &same, out);
+                    fx.b.ins().jump(cont, &[]);
+                }
+            }
+            fx.b.switch_to_block(at.miss);
+        }
+        fx.b.ins().jump(ask, &[]);
+        fx.b.switch_to_block(ask);
+    }
     let sym = fx.sym_id(name);
     let cid_v = fx.cid_value(site.cid.0);
     let slot_v = fx.b.ins().iconst(fx.em.ptr, i64::from(site.slot));
     let caller = super::call::caller_class(fx, bypass);
-    let ss = fx.temp_slot();
-    let out = fx.slot_addr(ss, 0);
     let status = match vptr {
         Some(v) => fx.call_status(
             "zeo_rt_attr_write",
@@ -247,6 +276,8 @@ pub(super) fn explicit_accessor(
         ),
     };
     fx.fallible(status);
+    fx.b.ins().jump(cont, &[]);
+    fx.b.switch_to_block(cont);
     fx.owned_created += 1;
     Ok(Operand::Slot {
         ss,

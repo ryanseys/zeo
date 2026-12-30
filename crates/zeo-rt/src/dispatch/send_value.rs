@@ -427,6 +427,10 @@ fn send_value_in_reason_inner(
     // methods, and a `RubyValue::Class`'s own chain runs over Class/Module --
     // it would never reach File's or Math's rows.
     if let RubyValue::Class(cid) = recv {
+        // Already walked, and nothing below had the name.
+        if let Some(hit) = method_table::class_fallthrough(g, box_id, *cid, name) {
+            return with_c_frame(hit.frame_label, || hit.f.call(recv, args, block));
+        }
         // Retired by an `undef` inside `class << self` -- checked before any
         // table, so an ancestor's still-live `def self.x` cannot answer past
         // it. See `OverlayEntry::class_undefs`.
@@ -730,6 +734,9 @@ fn send_value_in_reason_inner(
     if box_id == 0 && !crate::runtime_meta::gates_live(g) {
         if let Some(hit) = REGISTRY.get().and_then(|r| r.flat_value_hit(cid, name)) {
             if let Some(hit) = hit {
+                if let RubyValue::Class(cid) = recv {
+                    method_table::record_class_fallthrough(g, *cid, name, &hit);
+                }
                 return with_c_frame(hit.frame_label, || hit.f.call(recv, args, block));
             }
             // A genuine flat miss: fall through to the alias tail below.

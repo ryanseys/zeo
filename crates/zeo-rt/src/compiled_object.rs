@@ -89,9 +89,11 @@ pub struct CompiledObject {
 
 /// The small-layout twin: the same object with its ivar storage INLINE in
 /// the `Arc` allocation (`IvarCell<N>`), so `.new` is one malloc instead of
-/// three. `N` is a ladder rung, not the exact slot count -- the factory
+/// three. `repr(C)` because emitted code reads and writes the slots itself
+/// (offsets in `zeo_abi::abi::OBJ_*`). `N` is a ladder rung, not the exact slot count -- the factory
 /// rounds up, every access bound-checks against the LAYOUT, and a trailing
 /// never-assigned `Nil` costs nothing in `gc_visit`/`Drop`.
+#[repr(C)]
 struct CompiledObjN<const N: usize> {
     class_id: AtomicU32,
     frozen: AtomicBool,
@@ -99,21 +101,74 @@ struct CompiledObjN<const N: usize> {
     ivars: IvarCell<N>,
 }
 
+impl<const N: usize> CompiledObjN<N> {
+    /// Every instance becomes an [`RObj`] here and nowhere else: a second
+    /// coercion site may name a second copy of the vtable, and an object
+    /// carrying one would miss emitted code's shape test forever.
+    #[inline(never)]
+    fn erase(self) -> RObj {
+        std::sync::Arc::new(self)
+    }
+
+    fn shape() -> usize {
+        static NONE: ClassLayout = ClassLayout {
+            names: &[],
+            hidden: 0,
+        };
+        let v = RubyValue::Object(
+            Self {
+                class_id: AtomicU32::new(0),
+                frozen: AtomicBool::new(false),
+                layout: &NONE,
+                ivars: IvarCell::new(),
+            }
+            .erase(),
+        );
+        // SAFETY: an Object value is tag, data pointer, vtable -- the
+        // `emitted_offsets_match_a_real_object` test below.
+        unsafe { (&raw const v).cast::<usize>().add(2).read() }
+    }
+}
+
+/// The vtable word of each [`zeo_abi::abi::IVAR_RUNGS`] storage size, for
+/// the thread header.
+pub(crate) fn inline_shapes() -> [usize; zeo_abi::abi::IVAR_RUNGS.len()] {
+    static SHAPES: std::sync::OnceLock<[usize; zeo_abi::abi::IVAR_RUNGS.len()]> =
+        std::sync::OnceLock::new();
+    *SHAPES.get_or_init(|| {
+        [
+            CompiledObjN::<0>::shape(),
+            CompiledObjN::<1>::shape(),
+            CompiledObjN::<2>::shape(),
+            CompiledObjN::<3>::shape(),
+            CompiledObjN::<4>::shape(),
+            CompiledObjN::<6>::shape(),
+            CompiledObjN::<8>::shape(),
+        ]
+    })
+}
+
 impl CompiledObject {
+    fn erase(self) -> RObj {
+        std::sync::Arc::new(self)
+    }
+
     /// A fresh instance of `id`: every slot `Nil`/unassigned, unfrozen.
     /// Small layouts get an inline-storage [`CompiledObjN`]; only a class
     /// with more than 8 slots pays the size-erased boxed-slice shape.
     pub fn alloc(id: ClassId, layout: &'static ClassLayout) -> RObj {
         fn small<const N: usize>(id: ClassId, layout: &'static ClassLayout) -> RObj {
-            let o: RObj = std::sync::Arc::new(CompiledObjN::<N> {
+            let o = CompiledObjN::<N> {
                 class_id: AtomicU32::new(id.0),
                 frozen: AtomicBool::new(false),
                 layout,
                 ivars: IvarCell::new(),
-            });
+            }
+            .erase();
             crate::gc::record_object(&o);
             o
         }
+        // The arms are `zeo_abi::abi::ivar_rung`'s answers.
         match layout.slots() {
             0 => small::<0>(id, layout),
             1 => small::<1>(id, layout),
@@ -205,22 +260,22 @@ macro_rules! compiled_object_impl {
                 true
             }
 
-            fn ivar_slot_get(&self, slot: usize) -> RubyValue {
+            fn ivar_slot_get(&self, slot: usize) -> Option<RubyValue> {
                 if slot >= self.layout.slots() {
-                    return RubyValue::Nil;
+                    return Some(RubyValue::Nil);
                 }
-                self.ivars.get(slot)
+                Some(self.ivars.get(slot))
             }
 
             fn has_ivar_slots(&self) -> bool {
                 true
             }
 
-            fn ivar_slot_set(&self, slot: usize, value: RubyValue) -> bool {
+            fn ivar_slot_set(&self, slot: usize, value: RubyValue) -> Result<(), RubyValue> {
                 if slot < self.layout.slots() {
                     self.ivars.set(slot, value);
                 }
-                true
+                Ok(())
             }
 
             fn take_linked_ivars(&self, out: &mut Vec<RubyValue>) {
@@ -228,12 +283,13 @@ macro_rules! compiled_object_impl {
             }
 
             fn dup_object(&self, copy_frozen: bool) -> RObj {
-                let copy: RObj = std::sync::Arc::new(Self {
+                let copy = Self {
                     class_id: AtomicU32::new(self.class_id.load(Ordering::Relaxed)),
                     frozen: AtomicBool::new(copy_frozen && self.is_frozen()),
                     layout: self.layout,
                     ivars: self.ivars.duplicate(),
-                });
+                }
+                .erase();
                 crate::gc::record_object(&copy);
                 copy
             }
@@ -249,3 +305,50 @@ macro_rules! compiled_object_impl {
 
 compiled_object_impl!(CompiledObject);
 compiled_object_impl!({const N: usize} CompiledObjN<N>);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zeo_abi::abi;
+
+    static NAMES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
+
+    /// Emitted code reads and writes these objects by raw offset. Drive a
+    /// real one of every size through the runtime and look at the bytes.
+    #[test]
+    fn emitted_offsets_match_a_real_object() {
+        let shapes = inline_shapes();
+        for n in 1..=8 {
+            let layout: &'static ClassLayout = Box::leak(Box::new(ClassLayout {
+                names: &NAMES[..n],
+                hidden: 0,
+            }));
+            let rung = abi::ivar_rung(n).expect("8 slots or fewer are inline");
+            let o = CompiledObject::alloc(ClassId(77), layout);
+            let last = n - 1;
+            for o in [o.dup_object(false), o] {
+                o.ivar_slot_set(last, RubyValue::Int(41));
+                let v = RubyValue::Object(o.clone());
+                let words = (&raw const v).cast::<usize>();
+                // SAFETY: the layout under test, inside a live allocation.
+                unsafe {
+                    assert_eq!(words.add(2).read(), shapes[rung], "shape of {n} slots");
+                    let base = words.add(1).read() as *const u8;
+                    let stamp = base.add(abi::OBJ_IVAR_STAMPS);
+                    assert_eq!(stamp.add(last).read(), 1);
+                    if n > 1 {
+                        assert_eq!(stamp.read(), 0, "slot 0 was never assigned");
+                    }
+                    let slot = base.add(abi::obj_ivar_slots(rung) + last * abi::VALUE_SIZE);
+                    assert_eq!(slot.read(), abi::ValueTag::Int as u8);
+                    assert_eq!(slot.add(8).cast::<i64>().read(), 41);
+                    assert_eq!(base.add(abi::OBJ_CLASS_ID).cast::<u32>().read(), 77);
+                    assert_eq!(base.add(abi::OBJ_FROZEN).read(), 0);
+                    o.set_frozen();
+                    assert_eq!(base.add(abi::OBJ_FROZEN).read(), 1);
+                }
+            }
+        }
+        assert_eq!(abi::ivar_rung(9), None);
+    }
+}

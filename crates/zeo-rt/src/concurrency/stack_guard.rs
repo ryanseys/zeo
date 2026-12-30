@@ -4,24 +4,23 @@
 //! MACHINE stack overflow -- a hardware fault no `rescue` sees and no
 //! `ensure` runs through -- because Ruby frames are native frames here.
 //!
-//! The floor lives in a thread-local `Cell` that [`crate::ec::swap`] carries
-//! per fiber (a fiber runs on its own coroutine stack, with its own floor).
-//! `0` means unchecked: bounds unavailable, fail open rather than misfire.
+//! The floor lives in the thread's [`crate::frames::FrameHot`] header, which
+//! emitted prologues already hold, so their check is one load and one compare
+//! with no call. [`crate::ec::swap`] carries it per fiber (a fiber runs on its
+//! own coroutine stack, with its own floor).
 
 use crate::signal::Signal;
-use std::cell::Cell;
+use crate::frames::STACK;
 
-// `0` = uninitialized: the first `stack_check` on a thread derives the
-// floor from its pthread bounds -- no per-thread init call sites to keep in
-// sync. `UNAVAILABLE` = bounds could not be read; fail open (no real SP is
-// below 1). A FIBER never lazy-inits: its entry installs its own floor
+// `UNSET` = uninitialized: every SP is below it, so the first check on a
+// thread takes the cold path, which derives the floor from the pthread bounds
+// -- no per-thread init call sites to keep in sync, and no second compare on
+// the fast path. `UNAVAILABLE` = bounds could not be read; fail open (no real
+// SP is below 1). A FIBER never lazy-inits: its entry installs its own floor
 // (`fiber_floor_here`, carried by `Ec::swap` across suspensions) before any
 // check runs on the coroutine stack, where the thread's bounds would be
 // wrong.
-thread_local! {
-    static FLOOR: Cell<usize> = const { Cell::new(0) };
-}
-
+pub(crate) const UNSET: usize = usize::MAX;
 const UNAVAILABLE: usize = 1;
 
 /// Headroom kept under the check line: enough native stack for the raise
@@ -70,7 +69,7 @@ fn current_thread_floor() -> usize {
 /// derives itself, returning the previous floor. Paired with [`set_floor`]
 /// on exit by the caller, or carried through `Ec::swap`.
 pub fn set_floor(floor: usize) -> usize {
-    FLOOR.with(|f| f.replace(floor))
+    STACK.with(|s| s.stack_floor.replace(floor))
 }
 
 /// A fiber's floor, derived at its entry: the entry stack pointer minus the
@@ -84,22 +83,31 @@ pub fn fiber_floor_here() -> usize {
 }
 
 /// The per-call check: one TLS read, one compare, a never-taken branch.
-/// Emitted by codegen in every compiled method prologue and proc body, and
-/// taken by `send_value`'s dynamic entry -- the three carriers recursion can
-/// ride.
+/// Compiled method prologues emit the same compare inline and call
+/// `zeo_rt_stack_check` only when it fails; `send_value`'s dynamic entry
+/// takes this one.
 #[inline(always)]
 pub fn stack_check() -> Result<(), Signal> {
     let probe = 0u8;
     let sp = std::ptr::addr_of!(probe) as usize;
-    let floor = FLOOR.with(|f| f.get());
-    if floor == 0 {
-        FLOOR.with(|f| f.set(current_thread_floor()));
-        return Ok(());
-    }
-    if sp < floor {
-        return Err(stack_overflow());
+    if sp < STACK.with(|s| s.stack_floor.get()) {
+        return below_floor(sp);
     }
     Ok(())
+}
+
+/// Below the floor, or on a thread that has none yet.
+#[cold]
+#[inline(never)]
+fn below_floor(sp: usize) -> Result<(), Signal> {
+    if STACK.with(|s| s.stack_floor.get()) == UNSET {
+        let floor = current_thread_floor();
+        set_floor(floor);
+        if sp >= floor {
+            return Ok(());
+        }
+    }
+    Err(stack_overflow())
 }
 
 /// `SystemStackError` as an ORDINARY rescuable Signal: `rescue` catches it,

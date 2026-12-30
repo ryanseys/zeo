@@ -120,10 +120,16 @@ fn note(v: &RubyValue, delta: i64) {
 }
 
 /// An owned heap value crossed INTO compiled code.
+#[inline]
 pub(crate) fn created(v: &RubyValue) {
-    if !enabled() {
-        return;
+    if enabled() {
+        note_created(v);
     }
+}
+
+#[cold]
+#[inline(never)]
+fn note_created(v: &RubyValue) {
     let t = tag_of(v);
     if t >= FIRST_HEAP_TAG {
         row(t, "created").fetch_add(1, Ordering::Relaxed);
@@ -135,10 +141,16 @@ pub(crate) fn created(v: &RubyValue) {
 
 /// An owned heap value crossed BACK OUT of compiled code (released,
 /// pooled, or moved into runtime storage).
+#[inline]
 pub(crate) fn consumed(v: &RubyValue) {
-    if !enabled() {
-        return;
+    if enabled() {
+        note_consumed(v);
     }
+}
+
+#[cold]
+#[inline(never)]
+fn note_consumed(v: &RubyValue) {
     let t = tag_of(v);
     if t >= FIRST_HEAP_TAG {
         row(t, "consumed").fetch_sub(1, Ordering::Relaxed);

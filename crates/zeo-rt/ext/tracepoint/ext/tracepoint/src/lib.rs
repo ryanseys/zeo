@@ -400,7 +400,7 @@ fn dispatch(mut snap: Snapshot) {
     IN_HANDLER.set(true);
     CURRENT.with(|c| *c.borrow_mut() = Some(snap.clone()));
     let fatal = |exc: RubyValue| -> ! {
-        crate::run_at_exit();
+        crate::run_at_exit(Some(exc.clone()));
         crate::run_finalizers();
         if let Some(code) = crate::system_exit_status(&exc) {
             std::process::exit(code);

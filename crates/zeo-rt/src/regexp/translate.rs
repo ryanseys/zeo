@@ -72,12 +72,18 @@ fn wrap_zero_width(source: &str, extended: bool) -> String {
                 i = end;
             }
             b'#' if extended => {
-                let end = b[i..].iter().position(|&x| x == b'\n').map_or(b.len(), |p| i + p);
+                let end = b[i..]
+                    .iter()
+                    .position(|&x| x == b'\n')
+                    .map_or(b.len(), |p| i + p);
                 out.extend_from_slice(&b[i..end]);
                 i = end;
             }
             b'(' if b[i..].starts_with(b"(?#") => {
-                let end = b[i..].iter().position(|&x| x == b')').map_or(b.len(), |p| i + p + 1);
+                let end = b[i..]
+                    .iter()
+                    .position(|&x| x == b')')
+                    .map_or(b.len(), |p| i + p + 1);
                 out.extend_from_slice(&b[i..end]);
                 i = end;
             }
@@ -124,7 +130,10 @@ type Renamed<'a> = (Cow<'a, str>, Vec<(String, String)>);
 /// -- its definition and every reference -- and the engine maps it back
 /// ([`Engine::with_renames`]). Answers `(engine name, name as written)` pairs.
 fn rename_groups(source: &str) -> Result<Renamed<'_>, String> {
-    if !["(?<", "(?'", "\\k", "\\g", "(?("].iter().any(|p| source.contains(p)) {
+    if !["(?<", "(?'", "\\k", "\\g", "(?("]
+        .iter()
+        .any(|p| source.contains(p))
+    {
         return Ok((Cow::Borrowed(source), Vec::new()));
     }
     let b = source.as_bytes();
@@ -182,7 +191,9 @@ fn rename_groups(source: &str) -> Result<Renamed<'_>, String> {
         // A reference may carry a nesting level, `\k<n+1>`.
         let bare = name
             .rfind(['+', '-'])
-            .filter(|&at| at > 0 && name[at + 1..].bytes().all(|d| d.is_ascii_digit()) && at + 1 < name.len())
+            .filter(|&at| {
+                at > 0 && name[at + 1..].bytes().all(|d| d.is_ascii_digit()) && at + 1 < name.len()
+            })
             .map_or(name, |at| &name[..at]);
         out.extend_from_slice(&b[i..start]);
         if bare.starts_with(['(', ')']) {
@@ -208,7 +219,8 @@ fn rename_groups(source: &str) -> Result<Renamed<'_>, String> {
         return Ok((Cow::Borrowed(source), renames));
     }
     // Every byte came from `source` or is ASCII.
-    let text = String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let text = String::from_utf8(out)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     Ok((Cow::Owned(text), renames))
 }
 
@@ -221,7 +233,6 @@ fn utf8_width(lead: u8) -> usize {
         _ => 4,
     }
 }
-
 
 /// `read_escaped_byte`: one `\M-X` / `\C-X` / `\cX` run, as the BYTE it
 /// stands for. `pos` is left just past what was consumed.
@@ -732,7 +743,8 @@ pub fn regexp_new_enc(
         }
         built => (built, ranged.into_owned()),
     };
-    let built = built.map_err(|e| cruby_regex_error(written, &e, ignore_case, extended, multiline))?;
+    let built =
+        built.map_err(|e| cruby_regex_error(written, &e, ignore_case, extended, multiline))?;
     let mut engine = Engine::new(built).with_renames(renames);
     if !fixed_binary {
         engine = engine.with_text(text, opts);
@@ -755,8 +767,12 @@ pub fn regexp_new_enc(
 /// caller's line. Ruby prints them for a pattern built at run time
 /// (`Regexp.new`, an interpolated literal) and none for a static literal.
 pub(crate) fn warn_pattern(source: &str, extended: bool, binary: bool) {
-    let Ok(expanded) = preprocess_unicode(source) else { return };
-    let Ok(escaped) = preprocess_control_escapes(&expanded, binary) else { return };
+    let Ok(expanded) = preprocess_unicode(source) else {
+        return;
+    };
+    let Ok(escaped) = preprocess_control_escapes(&expanded, binary) else {
+        return;
+    };
     for warning in super::lint::warnings(&escaped, extended, binary) {
         crate::builtins::warning::rb_warn(&warning);
     }
@@ -842,7 +858,10 @@ mod tests {
     #[test]
     fn a_zero_width_atom_is_wrapped_atomic_outside_a_lookbehind() {
         assert_eq!(wrap_zero_width(r"(?:(?!a))*b?", false), r"(?:(?>(?!a)))*b?");
-        assert_eq!(wrap_zero_width(r"^\b[$^\b]\$", false), r"(?>^)(?>\b)[$^\b]\$");
+        assert_eq!(
+            wrap_zero_width(r"^\b[$^\b]\$", false),
+            r"(?>^)(?>\b)[$^\b]\$"
+        );
         assert_eq!(wrap_zero_width(r"(?<=a\b)c", false), r"(?>(?<=a\b))c");
         assert_eq!(wrap_zero_width(r"(?<n>x)(?#^)", false), r"(?<n>x)(?#^)");
         assert_eq!(wrap_zero_width("# ^\n$", true), "# ^\n(?>$)");
@@ -851,10 +870,19 @@ mod tests {
     #[test]
     fn a_name_opening_with_a_paren_is_renamed_everywhere() {
         let (text, renames) = rename_groups(r"(?<)>x)\k<)+0>\g')'(?(<)>)y|z)(?<a>b)\k<a>").unwrap();
-        assert_eq!(text, r"(?<zeo_group_0>x)\k<zeo_group_0+0>\g'zeo_group_0'(?(<zeo_group_0>)y|z)(?<a>b)\k<a>");
+        assert_eq!(
+            text,
+            r"(?<zeo_group_0>x)\k<zeo_group_0+0>\g'zeo_group_0'(?(<zeo_group_0>)y|z)(?<a>b)\k<a>"
+        );
         assert_eq!(renames, vec![("zeo_group_0".to_string(), ")".to_string())]);
-        assert_eq!(rename_groups(r"(?<a)>x)yz").unwrap_err(), "invalid group name <a)>x)yz>");
-        assert!(matches!(rename_groups(r"[(?<)>](?<n>.)"), Ok((Cow::Borrowed(_), _))));
+        assert_eq!(
+            rename_groups(r"(?<a)>x)yz").unwrap_err(),
+            "invalid group name <a)>x)yz>"
+        );
+        assert!(matches!(
+            rename_groups(r"[(?<)>](?<n>.)"),
+            Ok((Cow::Borrowed(_), _))
+        ));
     }
 
     #[test]

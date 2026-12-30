@@ -967,6 +967,12 @@ pub(crate) fn kw_check_unknown(src: Option<&RubyValue>, known: &[&str]) -> Resul
     let Some(RubyValue::Hash(h)) = src else {
         return Ok(());
     };
+    // Every call with keywords comes through here, so the good case must not
+    // build a Hash of what is left over.
+    let declared = |k: &RubyValue| matches!(k, RubyValue::Symbol(s) if known.contains(&s.name_str()));
+    if h.lock().iter().all(|(_, (k, _))| declared(k)) {
+        return Ok(());
+    }
     let extra = crate::collections::hash_except_keys(h, known);
     let names = crate::collections::hash_keys(&extra);
     let RubyValue::Array(a) = names else {
@@ -1414,9 +1420,7 @@ pub(crate) mod gate {
     /// dispatch table built from the reflection list would lose the hidden
     /// rows, whose whole purpose is to be called.
     pub(crate) fn dispatch_names(id: ClassId, side: super::Side) -> &'static [&'static str] {
-        super::side_of(id, side)
-            .map(|m| (m.names)())
-            .unwrap_or(&[])
+        super::side_of(id, side).map(|m| (m.names)()).unwrap_or(&[])
     }
 
     /// One gated class's six filtered fn-pointer views: the class's own

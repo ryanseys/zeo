@@ -990,8 +990,8 @@ fn enum_size(e: &EnumeratorData) -> RubyValue {
             | "reject" | "sort_by" | "min_by" | "max_by" | "group_by" | "partition"
             | "flat_map" | "collect_concat" | "each_with_index" | "each_with_object"
             | "with_index" | "with_object" | "each_char" | "each_key" | "each_value"
-            | "each_pair" | "each_index" | "map!" | "select!" | "reject!" | "transform_keys"
-            | "transform_values" => receiver_size(recv),
+            | "each_pair" | "each_index" | "map!" | "select!" | "reject!" | "delete_if"
+            | "keep_if" | "transform_keys" | "transform_values" => receiver_size(recv),
             "times" => recv.clone(),
             // `then`/`yield_self` yields the receiver exactly once.
             "then" | "yield_self" => RubyValue::Int(1),
@@ -1077,6 +1077,9 @@ fn receiver_size(recv: &RubyValue) -> RubyValue {
             send_value(recv, Symbol::intern("size"), &[], None).unwrap_or(RubyValue::Nil)
         }
         RubyValue::Enumerator(inner) => enum_size(inner),
+        RubyValue::Object(o) if crate::builtins::env::is_env_obj(o) => {
+            RubyValue::Int(crate::builtins::env::size())
+        }
         _ => RubyValue::Nil,
     }
 }

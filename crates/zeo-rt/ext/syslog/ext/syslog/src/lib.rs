@@ -81,11 +81,9 @@ fn log_with(pri: i64, args: &[RubyValue]) -> Result<RubyValue, Signal> {
     if STATE.lock().ident.is_none() {
         return Err(runtime_error!("must open syslog before write"));
     }
-    let fmt = convert::to_rstr(&args[0])?
-        .lock()
-        .to_utf8_lossy()
-        .into_owned();
-    let msg = crate::builtins::format::sprintf(&fmt, &args[1..])?;
+    let fmt = convert::to_rstr(&args[0])?;
+    let msg = crate::builtins::format::sprintf(&fmt, &args[1..], None)?;
+    let msg = msg.lock().bytes().to_vec();
     let c_msg = std::ffi::CString::new(msg).map_err(|_| arg_error!("string contains null byte"))?;
     // SAFETY: both strings are live NUL-terminated buffers for the call.
     unsafe { libc::syslog(pri as libc::c_int, c"%s".as_ptr(), c_msg.as_ptr()) };

@@ -4,6 +4,7 @@
 
 use super::ctx::{Fx, LoopCtl, VALUE_SIZE};
 use super::expr::lower_expr;
+use super::operand::Dest;
 use super::ownership;
 use crate::diagnostics::clif::CResult;
 use crate::hir::{ArrayElem, HirNode, NodeId};
@@ -112,7 +113,10 @@ pub(super) fn literal_box_eval(
     stamp_line(fx, call);
     let (cptr, clen) = super::expr::rodata_name(fx, "Ruby::Box#eval");
     let pushed = fx.call_status("zeo_rt_synthetic_c_frame_push", &[cptr, clen]);
-    let line = body.first().and_then(|&s| fx.location(s)).map_or(1, |(_, l)| l);
+    let line = body
+        .first()
+        .and_then(|&s| fx.location(s))
+        .map_or(1, |(_, l)| l);
     let end_line = body.last().map_or(line, |&s| {
         crate::analyze::source::source_end_line(&fx.an.compiler, s)
     });
@@ -185,8 +189,21 @@ pub(crate) fn lower_value_body_into(
     stmts: &[NodeId],
     dst: cranelift_codegen::ir::Value,
 ) -> CResult<()> {
+    lower_value_body(fx, stmts, Dest::Mem(dst))
+}
+
+/// `op`, owned by whatever `dest` names.
+pub(crate) fn deliver(fx: &mut Fx, op: &super::operand::Operand, dest: Dest) {
+    match dest {
+        Dest::Mem(dst) => ownership::write_move_into(fx, op, dst),
+        Dest::Lane => super::int_lane::answer(fx, op),
+    }
+}
+
+/// [`lower_value_body_into`] for a body whose value may leave in registers.
+pub(crate) fn lower_value_body(fx: &mut Fx, stmts: &[NodeId], dest: Dest) -> CResult<()> {
     let Some((&tail, init)) = stmts.split_last() else {
-        ownership::write_move_into(fx, &super::operand::Operand::Nil, dst);
+        deliver(fx, &super::operand::Operand::Nil, dest);
         return Ok(());
     };
     // A tail inside a `class << self` group supplies the body's value, so
@@ -205,12 +222,37 @@ pub(crate) fn lower_value_body_into(
             start -= 1;
         }
         lower_stmts(fx, &stmts[..start])?;
+        let Dest::Mem(dst) = dest else {
+            unreachable!("a body with a singleton group has no int lane");
+        };
         return singleton_frame(fx, origin, &stmts[start..], Some(dst));
     }
     lower_stmts(fx, init)?;
     stamp_line(fx, tail);
+    // Each arm of a tail `if` delivers its own value, with no slot between.
+    if let HirNode::If {
+        cond,
+        then_body,
+        else_body,
+    } = &fx.an.compiler.hir[tail]
+        && static_cond(fx, *cond).is_none()
+    {
+        let (cond, then_body, else_body) = (*cond, then_body.clone(), else_body.clone());
+        let t = super::expr::lower_condition(fx, cond)?;
+        let b_then = fx.b.create_block();
+        let b_else = fx.b.create_block();
+        let join = fx.b.create_block();
+        fx.b.ins().brif(t, b_then, &[], b_else, &[]);
+        for (block, body) in [(b_then, then_body), (b_else, else_body)] {
+            fx.b.switch_to_block(block);
+            lower_value_body(fx, &body, dest)?;
+            fx.b.ins().jump(join, &[]);
+        }
+        fx.b.switch_to_block(join);
+        return Ok(());
+    }
     let op = lower_tail_expr(fx, tail)?;
-    ownership::write_move_into(fx, &op, dst);
+    deliver(fx, &op, dest);
     Ok(())
 }
 
@@ -513,7 +555,7 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
                 // no yielding call left to break out of, and CRuby's rule
                 // for a block-turned-method is the lambda one.
                 if fx.define_method_body
-                    && let Some((out, ret_ok)) = fx.ret.or(fx.block_next)
+                    && let Some((out, ret_ok)) = fx.ret.or(fx.block_next.map(|(out, b)| (Dest::Mem(out), b)))
                 {
                     if fx.ensure_depth != 0 {
                         return signal_jump(fx, value, zeo_abi::abi::SignalKind::Next);
@@ -522,7 +564,7 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
                         Some(v) => lower_expr(fx, v)?,
                         None => super::operand::Operand::Nil,
                     };
-                    ownership::write_move_into(fx, &op, out);
+                    deliver(fx, &op, out);
                     fx.pop_handling_to(0);
                     fx.b.ins().jump(ret_ok, &[]);
                     fx.continue_unreachable();
@@ -752,7 +794,7 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
                 return Ok(());
             }
             fx.pop_handling_to(0);
-            ownership::write_move_into(fx, &op, out);
+            deliver(fx, &op, out);
             fx.b.ins().jump(ret_ok, &[]);
             fx.continue_unreachable();
             Ok(())
@@ -884,7 +926,11 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
             }) else {
                 return Ok(());
             };
-            let pushed = if an.compiler.hir.has_flag(stmt, crate::hir::NodeFlag::ALIAS_METHOD_CALL) {
+            let pushed = if an
+                .compiler
+                .hir
+                .has_flag(stmt, crate::hir::NodeFlag::ALIAS_METHOD_CALL)
+            {
                 let (lptr, llen) = super::expr::rodata_name(fx, "Module#alias_method");
                 fx.call("zeo_rt_synthetic_c_frame_push", &[lptr, llen])
             } else {
@@ -1536,7 +1582,8 @@ fn lower_puts(fx: &mut Fx, stmt: NodeId, args: &[ArrayElem]) -> CResult<()> {
         let ArrayElem::Single(id) = arg else {
             return fx.unsupported(stmt, "a splat argument");
         };
-        let op = lower_expr(fx, *id)?;
+        let later = super::expr::later_nodes(&args[i + 1..], &[], None);
+        let op = super::expr::lower_arg(fx, *id, &later)?;
         if op.owned() {
             let tag = op.tag();
             let addr = ownership::addr_of(fx, &op);
@@ -1810,6 +1857,34 @@ pub(crate) fn stamp_call_line(fx: &mut Fx, site: NodeId) {
     super::frames::emit_set_line(fx, v);
 }
 
+/// The line `body`'s first statement would stamp, claimed for the frame push
+/// that runs right before it: the statement's own [`stamp_line`] then finds
+/// the line already current. `None` where that stamp does more than write a
+/// line (coverage), writes none (an endless `def`), or belongs to another
+/// file or frame.
+pub(super) fn claim_first_line(fx: &mut Fx, body: &[NodeId], file: &str) -> Option<u32> {
+    let &first = body.first()?;
+    if fx.em.cov_active
+        || fx.skip_line_stamps
+        || matches!(fx.an.compiler.hir[first], HirNode::FileEnd(_))
+        || fx
+            .an
+            .compiler
+            .hir
+            .singleton_frame_stmts
+            .contains_key(&first)
+    {
+        return None;
+    }
+    let (at, line) = fx.location(first)?;
+    if at != file {
+        return None;
+    }
+    fx.prev_line = Some(line);
+    fx.prev_file = Some(file.to_string());
+    Some(line)
+}
+
 /// Stamp a `set_line` only when the statement's line differs from the
 /// previous stamp.
 pub(super) fn stamp_line(fx: &mut Fx, stmt: NodeId) {
@@ -2063,7 +2138,7 @@ fn class_body_site_run(
     }
     let tag =
         fx.b.ins()
-            .iconst(types::I8, i64::from(zeo_abi::abi::ValueTag::Class as u8));
+            .iconst(types::I64, i64::from(zeo_abi::abi::ValueTag::Class as u8));
     fx.b.ins()
         .store(fl, tag, self_addr, zeo_abi::abi::TAG_OFFSET as i32);
     let cid = fx.cid_value(call.class);

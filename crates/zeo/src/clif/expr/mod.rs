@@ -19,10 +19,10 @@ pub(in crate::clif) use branching::lower_condition;
 use branching::*;
 use calls::*;
 pub(crate) use calls::{
-    bypasses_visibility, later_nodes, method_class_shadows, park_reassignable, site_decided_call,
+    bypasses_visibility, later_nodes, lower_arg, method_class_shadows, park_reassignable, site_decided_call,
 };
-use literals::*;
 pub(crate) use literals::rodata_name;
+use literals::*;
 use runtime::*;
 pub(crate) use runtime::{binding_value, binding_value_at};
 
@@ -914,7 +914,12 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
             let ss = fx.temp_slot();
             let dst = fx.slot_addr(ss, 0);
             let was = std::mem::replace(&mut fx.box_id, box_id);
-            let r = if fx.an.compiler.hir.has_flag(id, crate::hir::NodeFlag::LITERAL_BOX_EVAL) {
+            let r = if fx
+                .an
+                .compiler
+                .hir
+                .has_flag(id, crate::hir::NodeFlag::LITERAL_BOX_EVAL)
+            {
                 super::stmt::literal_box_eval(fx, id, &body, dst)
             } else {
                 super::stmt::lower_value_body_into(fx, &body, dst)
@@ -1199,9 +1204,9 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
             // one inside the runtime (`nil..5` IS `..5`), and the
             // construction runs CRuby's `begin <=> end` comparability
             // check, so the call is fallible.
-            let park = |fx: &mut Fx, n: Option<NodeId>| -> CResult<Option<Operand>> {
+            let park = |fx: &mut Fx, n: Option<NodeId>, later: &[NodeId]| {
                 let Some(n) = n else { return Ok(None) };
-                let op = lower_expr(fx, n)?;
+                let op = lower_arg(fx, n, later)?;
                 let tag = op.tag();
                 let ptr = ownership::borrow_ptr(fx, &op);
                 if op.owned() {
@@ -1213,8 +1218,8 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                     tag,
                 }))
             };
-            let s_op = park(fx, start)?;
-            let e_op = park(fx, end)?;
+            let s_op: Option<Operand> = park(fx, start, end.as_slice())?;
+            let e_op = park(fx, end, &[])?;
             let null = fx.b.ins().iconst(fx.em.ptr, 0);
             let s_ptr = match &s_op {
                 Some(op) => ownership::move_ptr(fx, op),

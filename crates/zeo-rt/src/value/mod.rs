@@ -619,9 +619,7 @@ impl RubyValue {
             // iteration.
             RubyValue::Enumerator(e) => crate::builtins::enumerator::enum_to_s(e),
             RubyValue::Yielder(_) => "#<Enumerator::Yielder>".to_string(),
-            RubyValue::Thread(t) => {
-                crate::thread::thread_inspect(t)
-            }
+            RubyValue::Thread(t) => crate::thread::thread_inspect(t),
             // `Object#to_s`'s address form (CRuby defines no `to_s`/`inspect`
             // on these, so the default applies to both -- inspect_with's
             // catch-all lands here too).

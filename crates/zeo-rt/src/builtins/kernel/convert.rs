@@ -87,8 +87,9 @@ pub(crate) fn integer_impl(args: &[RubyValue]) -> Result<RubyValue, Signal> {
             // Base 0 is strtol's "detect from the prefix" -- exactly the
             // no-base rule (0x/0o/0b, leading-0 octal, else decimal).
             let base = base.filter(|&b| b != 0);
-            parse_integer_strict(&text, base)
-                .ok_or_else(|| arg_error!("invalid value for Integer(): {:?}", text))
+            parse_integer_strict(&text, base).ok_or_else(|| {
+                arg_error!("invalid value for Integer(): {}", args[0].inspect_string())
+            })
         }
         // A `to_int` duck converts, and a `to_i` one behind it -- CRuby's
         // `rb_Integer` tries both in that order (`Integer(Time.at(5))` is 5,
@@ -181,7 +182,7 @@ pub(crate) fn float_impl(args: &[RubyValue]) -> Result<RubyValue, Signal> {
         RubyValue::Str(s) => {
             let text = s.lock().to_utf8_lossy().into_owned();
             let trimmed = text.trim();
-            let invalid = || arg_error!("invalid value for Float(): {:?}", text);
+            let invalid = || arg_error!("invalid value for Float(): {}", args[0].inspect_string());
             // Underscores are only legal BETWEEN two digits (hex digits for a
             // `0x` float): a leading/trailing/doubled `_`, or one adjacent to
             // `.`/`e`/`p`/a sign, is rejected (`"1__0"`, `"1_"`, `"1_e3"`).
@@ -209,24 +210,16 @@ pub(crate) fn float_impl(args: &[RubyValue]) -> Result<RubyValue, Signal> {
         // user `class Temp < Numeric` that defines only `to_f`. `nil` has no
         // `to_f` for this purpose -- CRuby rejects it before asking.
         other => {
-            let to_f = crate::Symbol::intern("to_f");
-            let refuse = || {
+            let float = match other {
+                RubyValue::Nil => None,
+                _ => crate::builtins::convert::check_convert(other, "Float", "to_f")?,
+            };
+            float.ok_or_else(|| {
                 type_error!(
                     "can't convert {} into Float",
                     crate::builtins::convert_name_of(other)
                 )
-            };
-            if matches!(other, RubyValue::Nil)
-                || !crate::dispatch::responds_to(other.class_id(), to_f, false)
-            {
-                return Err(refuse());
-            }
-            match crate::dispatch::send_value(other, to_f, &[], None)? {
-                f @ RubyValue::Float(_) => Ok(f),
-                // A `to_f` that answers something else is a broken conversion,
-                // not a Float -- CRuby reports the same refusal.
-                _ => Err(refuse()),
-            }
+            })
         }
     }
 }
