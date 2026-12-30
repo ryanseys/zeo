@@ -21,7 +21,7 @@
 //! live there.
 
 use crate::builtins::{convert_name_of, type_error};
-use crate::dispatch::{responds_to_value, send_value};
+use crate::dispatch::check_send;
 use crate::{ClassId, RubyValue, Signal, Symbol};
 
 /// The class behind a conversion target name -- the types this protocol
@@ -121,11 +121,9 @@ fn try_convert(v: &RubyValue, target: &str, meth: &str) -> Result<Option<RubyVal
 /// result and handing it back as it came -- a `to_str` answering a String
 /// SUBCLASS satisfies the check and stays that subclass.
 fn try_convert_raw(v: &RubyValue, target: &str, meth: &str) -> Result<Option<RubyValue>, Signal> {
-    let sym = Symbol::intern(meth);
-    if !responds_to_value(v, sym, true) {
+    let Some(answer) = check_send(v, Symbol::intern(meth), &[])? else {
         return Ok(None);
-    }
-    let answer = send_value(v, sym, &[], None)?;
+    };
     if matches!(answer, RubyValue::Nil) {
         return Ok(None);
     }
@@ -185,6 +183,11 @@ pub fn to_hash(v: &RubyValue) -> Result<RubyValue, Signal> {
 
 pub fn check_to_hash(v: &RubyValue) -> Result<Option<RubyValue>, Signal> {
     check_convert(v, "Hash", "to_hash")
+}
+
+/// `rb_check_to_array`, the splat's own protocol: `to_a` rather than `to_ary`.
+pub fn check_to_a(v: &RubyValue) -> Result<Option<RubyValue>, Signal> {
+    check_convert(v, "Array", "to_a")
 }
 
 /// `rb_num2long` over the protocol: an integer-argument site's value as

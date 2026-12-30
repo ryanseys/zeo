@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 mod alloc;
 mod caches;
+mod check_call;
 mod classmeta;
 pub(crate) mod concealed;
 mod define;
@@ -41,6 +42,7 @@ pub use caches::{
     send_class_cached, send_value_cached, send_value_dyn_cached, send_value_explicit_in,
     send_value_vcall_cached,
 };
+pub use check_call::check_send;
 pub(crate) use classmeta::{box_of_surrogate_class, box_surrogate_class, highest_compile_time_box};
 pub use classmeta::{
     class_frozen, class_id_by_name, class_is_module, class_is_refinement, class_set_frozen,

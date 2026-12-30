@@ -169,11 +169,11 @@ crate::cext_fn! {
     fn rb_check_funcall(recv: Value, mid: Id, argc: c_int, argv: *const Value) -> Value {
         let r = unsafe { value_of(recv) };
         let name = symbol_of(mid);
-        if !zeo_rt::dispatch::responds_to_value(&r, name, true) {
-            return Ok(value::Q_UNDEF);
-        }
         let args = unsafe { args_of(argc, argv) };
-        to_value(&zeo_rt::dispatch::send_value(&r, name, &args, None)?)
+        match zeo_rt::dispatch::check_send(&r, name, &args)? {
+            Some(v) => to_value(&v),
+            None => Ok(value::Q_UNDEF),
+        }
     }
 
     fn rb_check_funcall_kw(
