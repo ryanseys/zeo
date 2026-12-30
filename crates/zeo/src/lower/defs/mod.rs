@@ -1732,6 +1732,7 @@ pub(crate) fn try_lower_definition(
                         hir.const_binding_in_scope(&n),
                         Some(crate::hir::ConstBinding::Values(_))
                     ) || superclass_is_const_set(hir, &n)
+                        || hir.rival_parent_classes.contains(&name)
                 }
             };
             if runtime_parent {

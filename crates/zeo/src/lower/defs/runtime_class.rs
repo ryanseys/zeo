@@ -94,6 +94,49 @@ pub(crate) fn superclass_is_const_set(hir: &Hir, name: &str) -> bool {
         && !hir.class_defined_here(name)
 }
 
+/// The classes `begin` defines in its body and again, under a different
+/// parent, in one of its `rescue` clauses:
+///
+/// ```ruby
+/// begin
+///   class Fixed < Test::Unit::AssertionFailedError; end
+/// rescue
+///   class Fixed < StandardError; end
+/// end
+/// ```
+///
+/// Which parent the class gets depends on whether the first one's file has
+/// been loaded when this runs. A class compiled ahead of time has one parent,
+/// so both definitions are built when they run.
+pub(crate) fn rival_parents(begin: &ruby_prism::BeginNode<'_>) -> Vec<String> {
+    fn classes<'pr>(
+        stmts: Option<ruby_prism::StatementsNode<'pr>>,
+    ) -> impl Iterator<Item = (String, String)> {
+        let text = |n: &Node<'_>| String::from_utf8_lossy(n.location().as_slice()).into_owned();
+        let nodes: Vec<Node<'pr>> = stmts.map_or_else(Vec::new, |s| s.body().iter().collect());
+        nodes.into_iter().filter_map(move |n| {
+            let class = n.as_class_node()?;
+            Some((text(&class.constant_path()), text(&class.superclass()?)))
+        })
+    }
+    let mut clause = begin.rescue_clause();
+    if clause.is_none() {
+        return Vec::new();
+    }
+    let first: Vec<(String, String)> = classes(begin.statements()).collect();
+    let mut rivals = Vec::new();
+    while let Some(c) = clause {
+        rivals.extend(classes(c.statements()).filter_map(|(name, parent)| {
+            first
+                .iter()
+                .any(|(n, p)| *n == name && *p != parent)
+                .then_some(name)
+        }));
+        clause = c.subsequent();
+    }
+    rivals
+}
+
 /// The member list of a `Struct.new(:a, :b)` zeo can compile to a REAL class,
 /// or `None` to leave it on the runtime path.
 ///

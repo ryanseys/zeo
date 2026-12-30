@@ -223,6 +223,9 @@ pub struct Hir {
     /// on is a run-time fact (`subclass.const_set(:Node, ...)` in an
     /// `inherited` hook), so a `class X < NAME` asks when it runs.
     pub const_set_names: std::collections::HashSet<String>,
+    /// The classes the `begin ... rescue` statements being lowered define
+    /// twice, under different parents. See `lower::defs::rival_parents`.
+    pub rival_parent_classes: Vec<String>,
     /// A bare constant read written in the body of a class the run time
     /// builds (`class C < expr`), mapped to the expression that answers that
     /// class. What the read means is decided at codegen: a name nothing
