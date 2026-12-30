@@ -89,6 +89,33 @@ fn wrong_const_name(name: RubyValue, scope: &RubyValue) -> crate::Signal {
     crate::Signal::Raise(crate::dispatch::stamp_backtrace(exc))
 }
 
+/// Whether `text` could be the name of a class a constant path reaches: `A`,
+/// `A::B` or `::A`. `Fake::x` is not one, and neither is `Fake Name`.
+fn is_constant_path(text: &str) -> bool {
+    text.strip_prefix("::")
+        .unwrap_or(text)
+        .split("::")
+        .all(crate::dispatch::names::is_const_segment)
+}
+
+/// The one frozen String `Module#name` answers for `cid` for as long as the
+/// class keeps that name. `to_s` answers a fresh, unfrozen copy.
+fn shared_name(cid: crate::ClassId, name: String) -> RubyValue {
+    static NAMES: std::sync::LazyLock<parking_lot::Mutex<crate::FMap<u32, (String, RubyValue)>>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut names = NAMES.lock();
+    if let Some((text, shared)) = names.get(&cid.0)
+        && *text == name
+    {
+        return shared.clone();
+    }
+    let text = crate::string_new(name.clone());
+    text.set_frozen();
+    let shared = RubyValue::Str(text);
+    names.insert(cid.0, (name, shared.clone()));
+    shared
+}
+
 /// One segment of a [`ConstPath`]: where to look, for what, and how.
 struct ConstStep {
     scope: crate::ClassId,
@@ -686,7 +713,7 @@ ruby_class! {
     // still renders each of them, which is the whole distinction.
     def "name" (recv) {
         Ok(match crate::dispatch::class_real_name(recv_cid(recv)) {
-            Some(n) => RubyValue::Str(crate::string_new(n)),
+            Some(n) => shared_name(recv_cid(recv), n),
             None => RubyValue::Nil,
         })
     }
@@ -1502,7 +1529,7 @@ ruby_class! {
                 if text.is_empty() {
                     return Err(crate::builtins::arg_error!("empty class/module name"));
                 }
-                if text.contains("::") || text.starts_with(|c: char| c.is_ascii_uppercase()) {
+                if is_constant_path(&text) {
                     return Err(crate::builtins::arg_error!(
                         "the temporary name must not be a constant path to avoid confusion"
                     ));

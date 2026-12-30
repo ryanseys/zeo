@@ -593,14 +593,6 @@ pub fn class_open(
     // bare -- `M2` written in a box is called `M2`, exactly as ruby names
     // it, and `REG_MARK_BOX_CLASS` is what keeps main from reaching it.
     let box_top = crate::boxes::box_of_surrogate_class(crate::ClassId(owner_id)).is_some();
-    let qualified = if owner_id == zeo_abi::OBJECT_CLASS.0 || box_top {
-        name.to_string()
-    } else {
-        format!(
-            "{}::{name}",
-            crate::dispatch::class_name(zeo_abi::ClassId(owner_id)).unwrap_or_default()
-        )
-    };
     // The `class` KEYWORD names the class and binds its constant BEFORE
     // `inherited` fires (CRuby's `rb_define_class_id_under`) -- rss's
     // `Element.inherited` reads `klass.name`. Only `Class.new` shows the
@@ -613,6 +605,9 @@ pub fn class_open(
         if owning_box != 0 {
             crate::boxes::mark_box_class(cid, owning_box);
         }
+        if box_top {
+            crate::runtime_meta::name_runtime_class_if_anonymous(cid, name);
+        }
     };
     let val = if is_module {
         let val = crate::runtime_meta::runtime_module_new(None)?;
@@ -620,13 +615,11 @@ pub fn class_open(
             unreachable!("runtime_module_new answers a Class")
         };
         mark(cid);
-        crate::runtime_meta::name_runtime_class_if_anonymous(cid, &qualified);
         crate::constants::const_set(owner_id, name, val.clone());
         val
     } else {
         crate::runtime_meta::runtime_class_new_with(superclass.cloned(), None, |cid| {
             mark(cid);
-            crate::runtime_meta::name_runtime_class_if_anonymous(cid, &qualified);
             crate::constants::const_set(owner_id, name, RubyValue::Class(cid));
             Ok(())
         })?

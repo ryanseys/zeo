@@ -393,10 +393,11 @@ pub fn class_name(id: ClassId) -> Option<String> {
     None
 }
 
-/// The name `Module#name` reports: `None` unless the class is really reachable
-/// by a CONSTANT PATH. [`class_name`] always answers something printable, so an
+/// The name `Module#name` reports: `None` unless a constant or
+/// `set_temporary_name` gave the class one. [`class_name`] always answers something printable, so an
 /// anonymous or singleton class gets a `#<Class:...>` rendering there -- which
 /// is exactly what tells the two apart, since no constant path begins with `#`.
 pub fn class_real_name(id: ClassId) -> Option<String> {
-    class_name(id).filter(|n| !n.starts_with('#'))
+    crate::runtime_meta::temporary_class_name(id)
+        .or_else(|| class_name(id).filter(|n| !n.starts_with('#')))
 }

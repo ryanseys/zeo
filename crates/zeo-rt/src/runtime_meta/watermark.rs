@@ -1436,21 +1436,81 @@ pub fn intern_native_class(
     new_id
 }
 
-/// Name a runtime class the first time it's assigned to a constant
-/// (`Foo = Class.new`). A no-op for a frozen id or an already-named runtime
-/// class (CRuby names on FIRST binding only).
+/// Give a runtime class a permanent name of its own. A no-op for a frozen id
+/// or a class that already has one, and it replaces a temporary name. A
+/// constant assignment goes through [`name_class_bound_to`] instead, which
+/// works the name out from the owner.
 pub fn name_runtime_class_if_anonymous(id: ClassId, name: &str) {
+    if !class_name_is_permanent(id) {
+        write_class_name(id, Some(name.to_string()), false);
+    }
+}
+
+/// Whether `id`'s name can no longer change: every compile-time class, and any
+/// runtime class a constant path reaches.
+fn class_name_is_permanent(id: ClassId) -> bool {
     if id.0 < RUNTIME_CLASS_ID_BASE || !is_live() {
+        return true;
+    }
+    let classes = maps().classes.read().unwrap();
+    let Some(entry) = classes.get(&id.0) else {
+        return true;
+    };
+    entry.name.read().unwrap().is_some() && !TEMPORARY_NAMES.lock().contains(&id.0)
+}
+
+fn write_class_name(id: ClassId, name: Option<String>, temporary: bool) {
+    if let Some(entry) = maps().classes.read().unwrap().get(&id.0) {
+        let mut marks = TEMPORARY_NAMES.lock();
+        if temporary && name.is_some() {
+            marks.insert(id.0);
+        } else {
+            marks.remove(&id.0);
+        }
+        *entry.name.write().unwrap() = name;
+    }
+    // A named class is reachable as a nested constant of its namespace
+    // (`constants::nested_class_of` asks the registry, not the table), so
+    // naming one changes what a constant lookup can find.
+    crate::constants::bump_const_epoch();
+}
+
+/// The name `id` was given while no constant path reached it: by
+/// `set_temporary_name`, or by a constant of an anonymous module.
+pub(crate) fn temporary_class_name(id: ClassId) -> Option<String> {
+    if id.0 < RUNTIME_CLASS_ID_BASE || !is_live() || !TEMPORARY_NAMES.lock().contains(&id.0) {
+        return None;
+    }
+    let classes = maps().classes.read().unwrap();
+    classes.get(&id.0)?.name.read().unwrap().clone()
+}
+
+/// Name the class `id` for the constant `owner::name` it is being assigned to
+/// (`rb_const_set`). An owner with a permanent name passes a permanent name on,
+/// to `id` and to every class `id`'s own constants reach. An anonymous owner
+/// gives a name that `Module#name` shows but that a later assignment replaces.
+pub(crate) fn name_class_bound_to(id: ClassId, owner: ClassId, name: &str) {
+    if class_name_is_permanent(id) {
         return;
     }
-    if let Some(entry) = maps().classes.read().unwrap().get(&id.0) {
-        let mut slot = entry.name.write().unwrap();
-        if slot.is_none() {
-            *slot = Some(name.to_string());
-            // A named class is reachable as a nested constant of its namespace
-            // (`constants::nested_class_of` asks the registry, not the table),
-            // so naming one changes what a constant lookup can find.
-            crate::constants::bump_const_epoch();
+    if owner == zeo_abi::OBJECT_CLASS {
+        return name_permanently(id, name.to_string());
+    }
+    let owner_path = crate::dispatch::class_name(owner).unwrap_or_default();
+    let path = format!("{owner_path}::{name}");
+    if class_name_is_permanent(owner) {
+        name_permanently(id, path);
+    } else if temporary_class_name(id).is_none() {
+        write_class_name(id, Some(path), true);
+    }
+}
+
+fn name_permanently(id: ClassId, path: String) {
+    write_class_name(id, Some(path.clone()), false);
+    // The names just written are permanent, so a cycle of constants ends here.
+    for (name, child) in crate::constants::classes_bound_in(id) {
+        if !class_name_is_permanent(child) {
+            name_permanently(child, format!("{path}::{name}"));
         }
     }
 }
@@ -1464,31 +1524,24 @@ static TEMPORARY_NAMES: std::sync::LazyLock<parking_lot::Mutex<crate::FSet<u32>>
     std::sync::LazyLock::new(|| parking_lot::Mutex::new(crate::FSet::default()));
 
 /// `Module#set_temporary_name`'s storage half. `false` when the class already
-/// carries a PERMANENT name (every compile-time class, and any runtime class
-/// already bound to a constant), which the caller turns into CRuby's
+/// carries a permanent name, which the caller turns into CRuby's
 /// `RuntimeError: can't change permanent name`. `None` clears the name, making
-/// the class anonymous again.
+/// the class anonymous again. The classes its constants reach follow it.
 pub fn set_temporary_class_name(id: ClassId, name: Option<String>) -> bool {
-    if id.0 < RUNTIME_CLASS_ID_BASE || !is_live() {
+    if class_name_is_permanent(id) {
         return false;
     }
-    let classes = maps().classes.read().unwrap();
-    let Some(entry) = classes.get(&id.0) else {
-        return false;
-    };
-    let mut temporary = TEMPORARY_NAMES.lock();
-    let mut slot = entry.name.write().unwrap();
-    if slot.is_some() && !temporary.contains(&id.0) {
-        return false;
-    }
-    match &name {
-        Some(_) => temporary.insert(id.0),
-        None => temporary.remove(&id.0),
-    };
-    *slot = name;
-    drop(slot);
-    drop(temporary);
-    drop(classes);
-    crate::constants::bump_const_epoch();
+    rename_temporarily(id, name, &mut vec![]);
     true
+}
+
+fn rename_temporarily(id: ClassId, name: Option<String>, seen: &mut Vec<ClassId>) {
+    seen.push(id);
+    write_class_name(id, name.clone(), true);
+    for (constant, child) in crate::constants::classes_bound_in(id) {
+        if !seen.contains(&child) && !class_name_is_permanent(child) {
+            let path = name.as_ref().map(|n| format!("{n}::{constant}"));
+            rename_temporarily(child, path, seen);
+        }
+    }
 }

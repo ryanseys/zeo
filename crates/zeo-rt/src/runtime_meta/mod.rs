@@ -75,6 +75,7 @@ pub use resolver::{
     per_object_method_home, resolve_dynamic, runtime_allocate, runtime_class_id_by_name, set_name_bound,
     singleton_prepends_of,
 };
+pub(crate) use watermark::{name_class_bound_to, temporary_class_name};
 pub use watermark::{
     any_pending, call_value_body, class_is_uninitialized, fire_const_added, global_def_hook_owner,
     intern_native_class, module_owner_class, module_subclass_construct,
