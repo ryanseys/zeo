@@ -88,8 +88,9 @@ attempt("contended lock hands over") do
 end
 attempt("value") { Thread.new { 7 }.value }
 attempt("stop and wake") do
-  # A rendezvous rather than a spin on `#status`: under load the status
-  # poll is a race, and what this row is about is the park and the wake.
+  # The rendezvous says the thread is past its push, so the one place left for
+  # it to sleep is `Thread.stop`. A `#run` before that is no use: one that lands
+  # between the poll and the park ends the thread, and the next `#run` raises.
   ready = Queue.new
   t = Thread.new do
     ready << :parking
@@ -97,7 +98,7 @@ attempt("stop and wake") do
     :woke
   end
   ready.pop
-  t.run until t.status == false || t.stop?
+  Thread.pass until t.stop?
   t.run
   t.value
 end

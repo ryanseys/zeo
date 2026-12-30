@@ -595,6 +595,17 @@ pub fn without_gvl<R>(f: impl FnOnce() -> R) -> R {
     process_gvl().without(f)
 }
 
+/// [`without_gvl`] for a primitive that usually does not wait: the Gvl is
+/// released, but the thread is not marked asleep. The caller takes
+/// [`crate::thread::block_guard`] itself, once it really has to park.
+///
+/// A `Queue#<<` with room is the case that needs it. Marking it asleep let a
+/// thread that had just pushed answer `stop?` with true on its way to
+/// `Thread.stop`, so a `#run` aimed at the park landed before it and was lost.
+pub(crate) fn without_gvl_awake<R>(f: impl FnOnce() -> R) -> R {
+    process_gvl().without(f)
+}
+
 std::thread_local! {
     static CTX: std::cell::RefCell<Option<Arc<ThreadCtx>>> =
         const { std::cell::RefCell::new(None) };
