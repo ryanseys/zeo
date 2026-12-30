@@ -967,6 +967,12 @@ pub(crate) fn kw_check_unknown(src: Option<&RubyValue>, known: &[&str]) -> Resul
     let Some(RubyValue::Hash(h)) = src else {
         return Ok(());
     };
+    // Every call with keywords comes through here, so the good case must not
+    // build a Hash of what is left over.
+    let declared = |k: &RubyValue| matches!(k, RubyValue::Symbol(s) if known.contains(&s.name_str()));
+    if h.lock().iter().all(|(_, (k, _))| declared(k)) {
+        return Ok(());
+    }
     let extra = crate::collections::hash_except_keys(h, known);
     let names = crate::collections::hash_keys(&extra);
     let RubyValue::Array(a) = names else {
