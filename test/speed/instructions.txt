@@ -9,13 +9,13 @@ class_ivar                713.2
 four_classes              721.9
 hash_index                627.9
 object_new               1129.3
-string_append            1649.3
+string_append            1548.3
 string_getbyte            527.6
 struct_member             214.1
 user_method               501.2
 bm_binary_trees       321084652
 bm_fannkuch            44466546
-bm_huffman            798219909
+bm_huffman            768766902
 bm_jekyll_lite          7920257
 bm_micro_lisp           7836551
 bm_nbody              105702682
