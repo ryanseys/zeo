@@ -521,6 +521,37 @@ pub(crate) fn run_autoload_for(
     Ok(const_lookup(owner, name, Search::Inherited))
 }
 
+/// Runs the `autoload` a `const_get` of `name` on `cid` reaches first.
+///
+/// A pending autoload OCCUPIES its constant, so ruby's search stops at the
+/// scope that declared it even when a scope further out already holds a value
+/// of that name. Looking the value up first answered the outer one: temple
+/// declares `autoload :Encoding` in `Temple::Filters`, and
+/// `Filters.const_get(:Encoding)` gave the core `Encoding`.
+fn run_autoload_in_path(cid: crate::ClassId, name: &str, how: Search) -> Result<(), crate::Signal> {
+    if !ANY_PENDING_AUTOLOAD.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    let object = crate::ClassId(0);
+    let mut scopes = vec![cid];
+    if how != Search::Own {
+        let ancestors = crate::dispatch::ancestors_of_value(cid).iter();
+        scopes.extend(ancestors.copied().filter(|&a| a != cid && a != object));
+    }
+    if how == Search::Inherited && cid != object {
+        scopes.push(object);
+    }
+    for scope in scopes {
+        if has_pending_autoload(scope.0, name) {
+            return run_pending_autoload(scope.0, name);
+        }
+        if const_lookup(scope, name, Search::Own).is_some() {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 pub fn const_miss_signal(owner: crate::ClassId, name: &str, message: &str) -> crate::Signal {
     let pending = pending_autoloads().lock();
     if !pending.is_empty()
@@ -679,6 +710,7 @@ ruby_class! {
                 _ => Search::Scoped,
             };
             check_const_name(head, recv)?;
+            run_autoload_in_path(cid, head, head_search)?;
             let mut cur = const_lookup(cid, head, head_search)
                 .ok_or_else(|| name_error!("uninitialized constant {head}"))?;
             // A miss past the head dispatches `const_missing` on the scope
@@ -689,6 +721,7 @@ ruby_class! {
                     return Err(type_error!("{} is not a class/module", cur.inspect_string()));
                 };
                 check_const_name(seg, &cur)?;
+                run_autoload_in_path(scope, seg, rest_search)?;
                 cur = match const_lookup(scope, seg, rest_search) {
                     Some(v) => v,
                     None => crate::dispatch::const_miss(scope, seg)?,
@@ -700,6 +733,7 @@ ruby_class! {
         // the default hook raises qualified by it, which is what tells a
         // miss on `Foo.const_get(:X)` apart from one on a bare `X`.
         check_const_name(&name, recv)?;
+        run_autoload_in_path(cid, &name, inherit_search(inherit))?;
         match const_lookup(cid, &name, inherit_search(inherit)) {
             Some(v) => Ok(v),
             None => crate::dispatch::const_miss(cid, &name),
