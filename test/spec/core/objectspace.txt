@@ -1,7 +1,5 @@
 # The examples of ruby/spec's core/objectspace that zeo does not pass.
 # `cargo xtask spec --write core/objectspace` writes this file.
-_id2ref_spec.rb
-  ObjectSpace._id2ref is deprecated
 define_finalizer_spec.rb
   ObjectSpace.define_finalizer accepts an object and a block
   ObjectSpace.define_finalizer accepts an object and a bound method

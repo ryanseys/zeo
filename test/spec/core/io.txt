@@ -32,27 +32,70 @@ binwrite_spec.rb
   IO.binwrite doesn't truncate and writes at the given offset after passing empty opts
   IO.binwrite doesn't truncate the file and writes the given string if an offset is given
   IO.binwrite raises an error if readonly mode is specified
+buffer/advance_spec.rb
+  IO::Buffer#advance advances a String-backed buffer without changing its source
+  IO::Buffer#advance advances nested slices relative to their immediate parents
+  IO::Buffer#advance allows advancing by the full size
+  IO::Buffer#advance allows advancing read-only views
+  IO::Buffer#advance allows advancing while the source allocation is locked
+  IO::Buffer#advance keeps progress when an exception unwinds the caller
+  IO::Buffer#advance rejects advancing a frozen view
+  IO::Buffer#advance rejects advancing an invalid view without changing it
+  IO::Buffer#advance rejects advancing an owning buffer
+  IO::Buffer#advance rejects negative and out-of-bounds amounts without changing the view
+buffer/bit_count_spec.rb
+  IO::Buffer#bit_count accepts an offset and length to restrict the counted region
+  IO::Buffer#bit_count accepts an offset to start counting from (length defaults to remaining bytes)
+  IO::Buffer#bit_count counts all set bits in the whole buffer
+  IO::Buffer#bit_count handles 8-byte aligned buffers efficiently
+  IO::Buffer#bit_count raises ArgumentError when offset + length exceeds buffer size
+  IO::Buffer#bit_count returns 0 for a buffer of all zero bytes
+  IO::Buffer#bit_count returns 0 for an empty buffer
+  IO::Buffer#bit_count returns 8 * size for a buffer of all 0xFF bytes
+  IO::Buffer#bit_count returns an Integer
 buffer/empty_spec.rb
   IO::Buffer#empty? is false for an invalid slice with a non-zero size
 buffer/for_spec.rb
   IO::Buffer.for with a block if string is frozen creates a read-only string-backed buffer
+  IO::Buffer.for with a block if string is not frozen creates a modifiable string-backed buffer
   IO::Buffer.for with a block if string is not frozen locks the original string to prevent modification
+  IO::Buffer.for with a block invalidates slices when the block ends
   IO::Buffer.for without a block copies string's contents, creating a separate read-only buffer
 buffer/free_spec.rb
-  IO::Buffer#free with a String-backed buffer created with .string disassociates the buffer from the string and nullifies the buffer
+  IO::Buffer#free raises FrozenError without freeing a frozen buffer
+  IO::Buffer#free with a String-backed buffer created with .for with a block is disallowed for a mutable String, raising IO::Buffer::LockedError
+  IO::Buffer#free with a String-backed buffer created with .string is disallowed, raising IO::Buffer::LockedError
   IO::Buffer#free with a slice of a buffer nullifies buffer, invalidating the slice
 buffer/initialize_spec.rb
+  IO::Buffer#initialize with size and flags arguments infers IO::Buffer::MAPPED from IO::Buffer::PRIVATE
+  IO::Buffer#initialize with size and flags arguments infers IO::Buffer::MAPPED from IO::Buffer::SHARED
+  IO::Buffer#initialize with size and flags arguments infers the allocation mode if neither IO::Buffer::MAPPED nor IO::Buffer::INTERNAL is given
+  IO::Buffer#initialize with size and flags arguments raises ArgumentError if IO::Buffer::EXTERNAL is given
+  IO::Buffer#initialize with size and flags arguments raises ArgumentError if both IO::Buffer::MAPPED and IO::Buffer::INTERNAL are given
+  IO::Buffer#initialize with size and flags arguments raises ArgumentError if both IO::Buffer::SHARED and IO::Buffer::PRIVATE are given
   IO::Buffer#initialize with size and flags arguments raises ArgumentError if flags is negative
-  IO::Buffer#initialize with size and flags arguments raises IO::Buffer::AllocationError if neither IO::Buffer::MAPPED nor IO::Buffer::INTERNAL is given
+  IO::Buffer#initialize with size and flags arguments raises ArgumentError if mapping flags are given with IO::Buffer::INTERNAL
   IO::Buffer#initialize with size and flags arguments raises TypeError with non-Integer flags
   IO::Buffer#initialize with size argument raises TypeError if size is not an Integer
+buffer/locked_spec.rb
+  IO::Buffer#locked allows nested locking
+  IO::Buffer#locked propagates backwards from buffer's slices
+  IO::Buffer#locked propagates to buffer's slices
+  IO::Buffer#locked shares locks with string-backed slices
+  IO::Buffer#locked validates a slice before locking its source
 buffer/map_spec.rb
   IO::Buffer.map is shareable across processes
   IO::Buffer.map with an empty file raises ArgumentError
+  IO::Buffer.map with flags argument raises ArgumentError if EXTERNAL is specified
+  IO::Buffer.map with flags argument raises ArgumentError if INTERNAL is specified
+  IO::Buffer.map with flags argument raises ArgumentError if both SHARED and PRIVATE are specified
   IO::Buffer.map with flags argument when PRIVATE is specified allows mapping read-only files and modifying the buffer
   IO::Buffer.map with flags argument when PRIVATE is specified is not shared across processes
   IO::Buffer.map with flags argument when PRIVATE is specified sets private flag on the buffer, making it freely modifiable
+  IO::Buffer.map with size and offset arguments maps a file from an offset aligned to MAP_ALIGNMENT
+  IO::Buffer.map with size and offset arguments maps the rest of a file from an offset aligned to MAP_ALIGNMENT
   IO::Buffer.map with size and offset arguments raises ArgumentError if offset is negative
+  IO::Buffer.map with size and offset arguments raises ArgumentError if offset is not aligned to MAP_ALIGNMENT
   IO::Buffer.map with size and offset arguments raises ArgumentError if offset+size is larger than file size
   IO::Buffer.map with size argument if size is 0 raises ArgumentError
   IO::Buffer.map with size argument raises ArgumentError if size is larger than file size
@@ -64,28 +107,86 @@ buffer/null_spec.rb
   IO::Buffer#null? is false for a 0-length slice of a buffer with size > 0
   IO::Buffer#null? reflects an invalid slice whose source was freed
 buffer/overlap_spec.rb
+  IO::Buffer#and! range checking accepts an empty destination at the start, inside, or end of the mask
   IO::Buffer#and! range checking rejects actual overlap in either address order
+  IO::Buffer#or! range checking accepts an empty destination at the start, inside, or end of the mask
   IO::Buffer#or! range checking rejects actual overlap in either address order
+  IO::Buffer#xor! range checking accepts an empty destination at the start, inside, or end of the mask
   IO::Buffer#xor! range checking rejects actual overlap in either address order
+buffer/readonly_spec.rb
+  IO::Buffer#readonly? is true for a slice whose source is frozen
+  IO::Buffer#readonly? reflects its source's current permissions
 buffer/resize_spec.rb
   IO::Buffer#resize always clears extra memory
+  IO::Buffer#resize raises FrozenError without resizing a frozen buffer
   IO::Buffer#resize raises TypeError if size is not an Integer
   IO::Buffer#resize with a String-backed buffer created with .for with a block disallows resizing, raising IO::Buffer::AccessError
   IO::Buffer#resize with a String-backed buffer created with .string disallows resizing, raising IO::Buffer::AccessError
   IO::Buffer#resize with a file-backed buffer created with .map resizes private buffer, discarding excess contents
+  IO::Buffer#resize with a slice of a buffer can be resized while the source allocation is locked
+  IO::Buffer#resize with a slice of a buffer changes the size of the view without modifying the source
+  IO::Buffer#resize with a slice of a buffer does not allocate when resized to zero
+  IO::Buffer#resize with a slice of a buffer keeps an empty view valid when its source is null
+  IO::Buffer#resize with a slice of a buffer preserves read-only access
+  IO::Buffer#resize with a slice of a buffer raises ArgumentError when the resized view exceeds the source
+  IO::Buffer#resize with a slice of a buffer rejects resizing a slice whose offset is beyond a null source
+  IO::Buffer#resize with a slice of a buffer restores validity by resizing an offset-zero slice to zero
+  IO::Buffer#resize with a slice of a buffer uses the immediate parent as the boundary for nested slices
+buffer/slice_spec.rb
+  IO::Buffer#slice with a slice parent becomes invalid when advancing the parent leaves too little room
+  IO::Buffer#slice with a slice parent becomes valid again when a shrunken parent regrows
+  IO::Buffer#slice with a slice parent does not expose allocation-management methods
+  IO::Buffer#slice with a slice parent moves with its immediate parent when the parent advances
+  IO::Buffer#slice with a slice parent remains a view of its parent when resized to zero and grown again
+  IO::Buffer#slice with a slice parent requires every ancestor's complete view to be valid
+  IO::Buffer#slice with a slice parent respects write restrictions on an intermediate parent
+  IO::Buffer#slice with a slice parent shares the root allocation lock through the parent chain
+buffer/source_spec.rb
+  IO::Buffer#source clears a Buffer's source when freed, without detaching its slices
+  IO::Buffer#source invalidates descendants when a parent is freed
+  IO::Buffer#source keeps a String-backed buffer's source alive
+  IO::Buffer#source moves a Buffer's source reference when its storage is transferred
+  IO::Buffer#source resolves deeply nested sources without recursion
+  IO::Buffer#source retains a mutable String source while yielding a writable buffer
+  IO::Buffer#source retains its immediate parent
+  IO::Buffer#source returns a Ruby-visible frozen snapshot for a mutable String source
+  IO::Buffer#source returns a visible String source
+  IO::Buffer#source returns each slice's immediate parent
+  IO::Buffer#source returns nil for a source-less buffer
+  IO::Buffer#source validates descendants against each current parent view
 buffer/string_spec.rb
   IO::Buffer.string creates a modifiable buffer for the duration of the block
   IO::Buffer.string creates an external buffer
   IO::Buffer.string raises ArgumentError if size is negative
 buffer/transfer_spec.rb
+  IO::Buffer#transfer raises FrozenError without transferring a frozen buffer
+  IO::Buffer#transfer with a String-backed buffer created with .for with a block raises IO::Buffer::LockedError for a mutable String, without nullifying the buffer
+  IO::Buffer#transfer with a String-backed buffer created with .string raises IO::Buffer::LockedError without nullifying the buffer
   IO::Buffer#transfer with a slice of a buffer nullifies buffer, invalidating the slice
 buffer/valid_spec.rb
   IO::Buffer#valid? with a slice can be true for a non-null empty slice
+  IO::Buffer#valid? with a slice can become valid again when the source grows to include its range
   IO::Buffer#valid? with a slice is false for a slice of a freed buffer
   IO::Buffer#valid? with a slice is false for a slice of a freed file-backed buffer
+  IO::Buffer#valid? with a slice is false for a slice of a freed string-backed buffer
   IO::Buffer#valid? with a slice is false for a slice of a transferred buffer
+  IO::Buffer#valid? with a slice is false when its empty range no longer belongs to the source
   IO::Buffer#valid? with a slice is independent of null? and empty?
   IO::Buffer#valid? with a slice when buffer is resized is false when slice becomes outside the buffer
+buffer/view_spec.rb
+  IO::Buffer::Slice byte-access protocol locks the backing allocation for the scope
+  IO::Buffer::Storage and IO::Buffer::Slice are Buffer subclasses while Buffer.new is a Storage factory
+  IO::Buffer::Storage and IO::Buffer::Slice constructs a Slice relative to an explicit parent
+  IO::Buffer::Storage and IO::Buffer::Slice does not detach or reallocate a Slice when resized to zero
+  IO::Buffer::Storage and IO::Buffer::Slice does not expose storage factories on Slice
+  IO::Buffer::Storage and IO::Buffer::Slice duplicates Buffer storage independently
+  IO::Buffer::Storage and IO::Buffer::Slice duplicates a Slice's view without copying the bytes
+  IO::Buffer::Storage and IO::Buffer::Slice exposes allocation predicates and lifecycle methods only on Storage
+  IO::Buffer::Storage and IO::Buffer::Slice preserves the concrete Storage subclass in mapping factories
+buffer/write_spec.rb
+  IO::Buffer#write writes 0 bytes when length is 0
+  IO::Buffer#write writes 0 bytes when length is 0 and offset is given
+  IO::Buffer#write writes only the given length, starting at the given offset
 close_read_spec.rb
   IO#close_read closes the read end of a duplex I/O stream
 close_spec.rb
@@ -247,8 +348,6 @@ open_spec.rb
   IO.open raises an error if passed matching binary/text mode two ways
   IO.open raises an error if passed modes two ways
   IO.open raises an error when trying to set both binmode and textmode
-output_spec.rb
-  IO#<< returns self
 pid_spec.rb
   IO#pid raises an IOError on closed stream
 pipe_spec.rb
@@ -431,28 +530,4 @@ write_nonblock_spec.rb
   IO#write_nonblock invokes to_s on non-String argument
   IO#write_nonblock raises an ArgumentError if exception: is not true or false
 write_spec.rb
-  IO#write coerces the argument to a string using to_s
-  IO#write invokes to_s on non-String argument
-  IO#write on STDOUT raises SignalException SIGPIPE if the stream is closed instead of Errno::EPIPE like other IOs
-  IO#write on a file does not check if the file is writable if writing zero bytes
-  IO#write on a file does not modify the passed argument
-  IO#write on a file raises a invalid byte sequence error if invalid bytes are being written
-  IO#write on a file uses the encoding from the given option for non-ascii encoding
-  IO#write on a file uses the encoding from the given option for non-ascii encoding even if in binary mode
-  IO#write on a file uses the encoding from the given option for non-ascii encoding when multiple arguments passes
-  IO#write on a file writes binary data with newline conversion if encoding is ASCII-8BIT
-  IO#write on a file writes binary data with newline conversion if no encoding is given
-  IO#write transcodes the given string when the external encoding is set and neither is BINARY
-  IO#write transcodes the given string when the external encoding is set and the string encoding is BINARY
-  IO#write with Fiber scheduler lets another fiber write to the IO while one waits for it to become writable
-  IO#write with Fiber scheduler waits for the IO to become writable through the scheduler
-  IO.write accepts a :mode option
-  IO.write accepts options as a keyword argument
-  IO.write coerces the argument to a string using to_s
-  IO.write disregards other options if :open_args is given
-  IO.write raises ArgumentError if encoding is specified in mode parameter and is given as :encoding option
-  IO.write raises an error if readonly mode is specified
-  IO.write requires mode to be specified in :open_args
-  IO.write requires mode to be specified in :open_args even if flags option passed
-  IO.write uses an :open_args option
-  IO.write uses the given encoding and returns the number of bytes written
+  ! does not finish

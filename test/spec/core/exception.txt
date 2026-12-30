@@ -21,6 +21,8 @@ full_message_spec.rb
   Exception#full_message passes all its own keyword arguments (with :highlight default value and without :order default value) to #detailed_message
   Exception#full_message uses class name if #detailed_message returns nil
   Exception#full_message uses class name if exception object doesn't respond to #detailed_message
+hierarchy_spec.rb
+  Exception has the right class hierarchy
 name_error_spec.rb
   NameError.new accepts a :receiver keyword argument
 name_spec.rb

@@ -19,11 +19,9 @@ dump_spec.rb
   Marshal.dump with a Regexp dumps a Regexp in another encoding
   Marshal.dump with a Regexp dumps a Regexp subclass
   Marshal.dump with a Regexp dumps a Regexp subclass with instance variables
-  Marshal.dump with a Regexp dumps a Regexp with instance variables
   Marshal.dump with a Regexp dumps a UTF-8 Regexp
   Marshal.dump with a Regexp dumps a binary Regexp
   Marshal.dump with a Regexp dumps an ascii-compatible Regexp
-  Marshal.dump with a Regexp dumps an extended Regexp
   Marshal.dump with a Regexp dumps an extended Regexp subclass
   Marshal.dump with a Regexp ignores overridden name method when dumps a Regexp subclass
   Marshal.dump with a String dumps a String extended with a Module
@@ -64,6 +62,8 @@ load_spec.rb
   Marshal.load for a Module loads an old module
   Marshal.load for a Module raises ArgumentError if given the name of a non-Class
   Marshal.load for a Regexp preserves Regexp encoding
+  Marshal.load for a Regexp raises FrozenError for an extended Regexp
+  Marshal.load for a Regexp raises FrozenError when regexp has instance variables
   Marshal.load for a String does not leak the extending module to instance variables when loading an extended String
   Marshal.load for a String isolates extending modules between an extended String and an instance variable extended with another module
   Marshal.load for a String sets binmode if it is loading through StringIO stream
@@ -90,9 +90,6 @@ load_spec.rb
   Marshal.load loads an array containing objects having _dump method, and with proc
   Marshal.load loads an array containing objects having marshal_dump method, and with proc
   Marshal.load raises EOFError on loading an empty file
-  Marshal.load raises an ArgumentError when the dumped class is missing
-  Marshal.load raises an ArgumentError with full constant name when the dumped constant is missing
-  Marshal.load when a class does not exist in the namespace raises an ArgumentError
   Marshal.load when called with a proc call the proc with extended objects
   Marshal.load when called with a proc calls the proc for recursively visited data
   Marshal.load when called with a proc loads an Array with proc

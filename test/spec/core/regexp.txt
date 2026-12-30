@@ -18,6 +18,8 @@ equal_value_spec.rb
   Regexp#== is true if self and other have the same character set code
 fixed_encoding_spec.rb
   Regexp#fixed_encoding? returns true if the Regexp contains a \u escape
+initialize_spec.rb
+  Regexp#initialize raises a TypeError on an initialized non-literal Regexp subclass
 linear_time_spec.rb
   Regexp.linear_time? warns about flags being ignored for regexp arguments
 match_spec.rb
@@ -31,15 +33,10 @@ new_spec.rb
   Regexp.new given a String with escaped characters returns a Regexp with source String having the input String's encoding
   Regexp.new given a String with escaped characters returns a Regexp with the input String's encoding
 quote_spec.rb
+  Regexp.quote raises a RegexpError for broken strings
   Regexp.quote sets the encoding of the result to US-ASCII if there are only US-ASCII characters present in the input String
 source_spec.rb
   Regexp#source has UTF-8 encoding when created from a non-ASCII-only \u{} literal
-to_s_spec.rb
-  Regexp#to_s displays options if included
-  Regexp#to_s displays single group with same options as main regex as the main regex
-  Regexp#to_s handles abusive option groups
-  Regexp#to_s returns a string in (?xxx:yyy) notation
-  Regexp#to_s shows the pattern after the options
 union_spec.rb
   Regexp.union accepts a Symbol as argument
   Regexp.union raises ArgumentError if the arguments include an ASCII-incompatible Regexp and a Regexp containing non-ASCII-compatible characters in a different encoding

@@ -11,6 +11,7 @@ array_spec.rb
 block_spec.rb
   A block yielded a single Array raises error when required keyword arguments are present
   A block yielded a single Object calls #respond_to? on a BasicObject to check if object has method #to_ary
+  `it` calls without arguments in a block works alongside disallowed block argument
 break_spec.rb
   Executing break from within a block returns from the original invoking method even in case of chained calls
   The break statement in a block captured and delegated to another method repeatedly breaks out of the block
@@ -75,12 +76,10 @@ delegation_spec.rb
 encoding_spec.rb
   The __ENCODING__ pseudo-variable is the evaluated strings's one inside an eval
 ensure_spec.rb
-  ! does not finish
+  An ensure block inside 'do end' block does not introduce extra backtrace entries
 execution_spec.rb
   %x can be redefined and receive a frozen string as argument
   `` can be redefined and receive a frozen string as argument
-file_spec.rb
-  The __FILE__ pseudo-variable with require equals the absolute path of a file loaded by a relative path
 for_spec.rb
   The for expression allows an attribute with safe navigation as an iterator name
   The for expression allows an attribute with safe navigation on a nil base as an iterator name
@@ -133,8 +132,6 @@ lambda_spec.rb
   A lambda expression 'lambda { ... }' calls the #lambda method
   A lambda literal -> () { } for definition '@a = -> (**nil) { :ok }'
   A lambda literal -> () { } for definition '@a = -> (a, **nil) { a }'
-line_spec.rb
-  The __LINE__ pseudo-variable equals the line number of the text in a loaded file
 magic_comment_spec.rb
   Magic comments in a loaded file are case-insensitive
   Magic comments in a loaded file can be after the shebang
@@ -193,6 +190,7 @@ metaclass_spec.rb
 method_spec.rb
   A method assigns local variables from method parameters for definition      def m(a, b = nil, c = nil, d, e: nil, **f)       [a, b, c, d, e, f]     end
   A method assigns local variables from method parameters for definition 'def m(**nil); :ok; end;'
+  A method assigns local variables from method parameters for definition 'def m(a, &nil); a end;'
   A method assigns local variables from method parameters for definition 'def m(a, **nil); a end;'
   A method assigns local variables from method parameters for definition 'def m(a:) a end'
   A method assigns local variables from method parameters for definition 'def m(a:, b: 1) [a, b] end'
@@ -307,7 +305,6 @@ regexp/back-references_spec.rb
   Regexps with back-references returns nil for numbered variable with too large index
 regexp/character_classes_spec.rb
   Regexp with character classes matches Unicode join control characters with [[:word:]]
-  Regexp with character classes supports [[:alpha:][:digit:][:etc:]] (predefined character classes)
 regexp/empty_checks_spec.rb
   empty checks in Regexps shouldn't cause the Regexp parser to get stuck in a loop
 regexp/encoding_spec.rb
@@ -331,7 +328,9 @@ regexp/repetition_spec.rb
 regexp_spec.rb
   Literal Regexps matches against $_ (last input) in a conditional if no explicit matchee provided
 rescue_spec.rb
-  ! does not finish
+  The rescue keyword does not introduce extra backtrace entries
+  The rescue keyword suppresses exception from block when raises one from rescue expression
+  The rescue keyword will not rescue errors raised in an else block in the rescue block above it
 return_spec.rb
   The return keyword at top level return with argument warns but does not affect exit status
   The return keyword at top level within a block within a class is not allowed
@@ -367,7 +366,6 @@ super_spec.rb
   The super keyword without explicit arguments that are '_'
   The super keyword without explicit arguments that are '_' including any modifications
 symbol_spec.rb
-  A Symbol literal can contain null in the string
   A Symbol literal inherits the encoding of the magic comment and can have a binary encoding
 variables_spec.rb
   Allowed characters allows non-ASCII lowercased characters at the beginning

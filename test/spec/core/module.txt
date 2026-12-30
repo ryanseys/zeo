@@ -19,6 +19,21 @@ attr_spec.rb
   Module#attr with a boolean argument emits a warning when $VERBOSE is true
 attr_writer_spec.rb
   Module#attr_writer raises FrozenError if the receiver if frozen
+autoload_relative_spec.rb
+  Module#autoload_relative calls #to_path on non-String filenames
+  Module#autoload_relative calls #to_str on non-String filenames
+  Module#autoload_relative can autoload in instance_eval with a file context
+  Module#autoload_relative can load nested directory paths
+  Module#autoload_relative interoperability with autoload? returns the absolute path with autoload?
+  Module#autoload_relative is a public method
+  Module#autoload_relative loads the registered file when the constant is accessed
+  Module#autoload_relative raises LoadError if called from eval without file context
+  Module#autoload_relative raises a TypeError if the filename argument is not a String or pathname
+  Module#autoload_relative registers a file to load relative to the current file the first time the named constant is accessed
+  Module#autoload_relative registers a file to load the first time the named constant is accessed
+  Module#autoload_relative resolves paths relative to the file where it's called
+  Module#autoload_relative returns nil
+  Module#autoload_relative sets the autoload constant in the constants table
 autoload_spec.rb
   ! does not finish
 const_added_spec.rb
@@ -53,6 +68,20 @@ deprecate_constant_spec.rb
   Module#deprecate_constant when accessing the deprecated module passes the accessing
   Module#deprecate_constant when accessing the deprecated module warns with a message
   Module#deprecate_constant when removing the deprecated module warns with a message
+descendants_spec.rb
+  Module#descendants does not return modules and classes including a clone of self
+  Module#descendants does not return refinements
+  Module#descendants does not return self
+  Module#descendants does not return singleton classes
+  Module#descendants does not return the internal nodes created by prepend
+  Module#descendants has 1 entry per module or class
+  Module#descendants returns a list of classes inheriting from self
+  Module#descendants returns a list of modules and classes including self
+  Module#descendants returns an empty Array if there is no descendant
+  Module#descendants returns modules and classes including self after prepending another module
+  Module#descendants returns modules and classes into which self is included later
+  Module#descendants returns modules and classes prepending self
+  Module#descendants returns the modules and classes whose ancestors include self
 extend_object_spec.rb
   Module#extend_object on Class is undefined
   Module#extend_object on Class raises a TypeError if calling after rebinded to Class
@@ -71,6 +100,8 @@ include_spec.rb
 initialize_copy_spec.rb
   Module#initialize_copy should produce a duped module with inspectable class methods
   Module#initialize_copy should retain singleton methods when duped
+method_defined_spec.rb
+  Module#method_defined? when passed true as a third optional argument returns true for private methods as well
 module_eval_spec.rb
   Module#module_eval activates refinements from the eval scope
   Module#module_eval activates refinements from the eval scope with block
@@ -98,10 +129,12 @@ prepend_features_spec.rb
   Module#prepend_features on Class raises a TypeError if calling after rebinded to Class
   Module#prepend_features raises an ArgumentError on a cyclic prepend
 prepend_spec.rb
+  Module#prepend causes the prepended module's method to be aliased by alias_method
   Module#prepend detects cyclic prepends
   Module#prepend does not raise a TypeError when the argument is an instance of a subclass of Module
   Module#prepend doesn't accept no-arguments
   Module#prepend raises a TypeError when the argument is a refinement
+  Module#prepend reports the class for the owner of a method aliased from the prepended module
   Module#prepend updates the constant when a module is included in a prepended module and the constant is defined later
   Module#prepend updates the constant when a module is prepended
   Module#prepend updates the constant when a module is prepended after another and the constant is defined later on that module

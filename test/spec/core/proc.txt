@@ -25,11 +25,67 @@ new_spec.rb
   Proc.new with an associated block raises a LocalJumpError when context of the block no longer exists
 parameters_spec.rb
   Proc#parameters handles the usage of `it` as a parameter
+  Proc#parameters returns :noblock for &nil parameter
   Proc#parameters returns :nokey for **nil parameter
+refined_spec.rb
+  Proc#refined activates the refinements of all the given modules
+  Proc#refined activates the refinements of all the given modules when chained
+  Proc#refined allows calling refine inside the body
+  Proc#refined applies the refinements to Symbol#to_proc blocks created inside the body
+  Proc#refined applies the refinements to operators and element access
+  Proc#refined does not change the receiver
+  Proc#refined does not copy singleton methods of the receiver
+  Proc#refined gives precedence to the module applied last for the same refined method, as with nested using
+  Proc#refined gives precedence to the module applied last when chained
+  Proc#refined keeps its hash and equality when first called, so it stays usable as a Hash key
+  Proc#refined keeps the refinements active in a class body opened with the class keyword inside the body
+  Proc#refined keeps the refinements active in blocks nested inside the body
+  Proc#refined keeps the refinements active in instance methods defined inside the body
+  Proc#refined keeps the refinements active in methods defined inside the body
+  Proc#refined keeps the refinements active when called via instance_eval, instance_exec and class_eval
+  Proc#refined keeps the refinements on dup and clone
+  Proc#refined preserves lambda-ness and arity
+  Proc#refined preserves the class of a Proc subclass instance
+  Proc#refined raises ArgumentError for a Proc not created from a Ruby block
+  Proc#refined raises ArgumentError when the result is passed to define_method
+  Proc#refined raises RuntimeError when the body calls using
+  Proc#refined raises TypeError when called with a non-Module argument
+  Proc#refined returns Procs that are not equal for different modules
+  Proc#refined returns a Proc that is not equal to the receiver
+  Proc#refined returns a new Proc with the refinements of the given module activated inside its body
+  Proc#refined returns the receiver when called with no modules
+  Proc#refined shares the closure environment with the receiver
 ruby2_keywords_spec.rb
   Proc#ruby2_keywords applies to the underlying method and applies across duplication
   Proc#ruby2_keywords marks the final hash argument as keyword hash
   Proc#ruby2_keywords prints warning when a proc accepts post arguments
+source_range_spec.rb
+  Proc#source_range considers eval's start line
+  Proc#source_range returns nil for a core method that has been proc-ified
+  Proc#source_range returns the same range for a proc-ified method as the method reports
+  Proc#source_range sets #absolute_path to nil even if an absolute path is given to eval
+  Proc#source_range sets #path when #absolute_path is nil
+  Proc#source_range sets absolute_path to the real path of the source file
+  Proc#source_range sets path to the source location path
+  Proc#source_range uses the '}' as the end bound for a Proc with a heredoc inside
+  Proc#source_range works for -> {}
+  Proc#source_range works for Proc.new {}
+  Proc#source_range works for blocks passed to calls with receivers
+  Proc#source_range works for define_method & to_proc
+  Proc#source_range works for for-loop body procs
+  Proc#source_range works for lambda {}
+  Proc#source_range works for multi-line procs
+  Proc#source_range works for proc {}
+  Proc#source_range works for returned blocks
+  Proc#source_range works with multibyte characters and return byte columns
+syntax_tree_spec.rb
+  Proc#syntax_tree returns a BlockNode and not the CallNode for a block
+  Proc#syntax_tree returns a BlockNode for a block with rescue
+  Proc#syntax_tree returns a ForNode for a for-loop block
+  Proc#syntax_tree returns a LambdaNode for a stabby lambda
+  Proc#syntax_tree returns a node at the same location as #source_range
+  Proc#syntax_tree returns nil for a proc created with Method#to_proc of a method not written in Ruby
+  Proc#syntax_tree returns the DefNode of the method for a proc created with Method#to_proc
 to_s_spec.rb
   Proc#to_s for a proc created with Proc.new has a binary encoding
   Proc#to_s for a proc created with Symbol#to_proc has a binary encoding
