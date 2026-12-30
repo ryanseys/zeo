@@ -543,6 +543,11 @@ pub(crate) fn lower_using(
     let [arg] = arg_list.as_slice() else {
         return Ok(None);
     };
+    // A block runs when it is called, if at all, so its `using` does too.
+    let (in_block, _) = hir.using_scope(crate::lower::span_of(hir, node));
+    if in_block {
+        return Ok(None);
+    }
     if let Ok(module) = constant_path_name(arg) {
         hir.push_span(crate::lower::span_of(hir, node));
         let id = hir.push(HirNode::Using(module));
@@ -604,6 +609,26 @@ pub(crate) fn record_body_text(
 }
 
 pub(crate) fn lower_class_body(
+    result: &ParseResult,
+    hir: &mut Hir,
+    body: Option<Node<'_>>,
+    superclass: Option<&str>,
+    cref: Option<&str>,
+) -> PResult<Vec<NodeId>> {
+    let Some(span) = body.as_ref().map(|b| crate::lower::span_of(hir, b)) else {
+        return lower_class_statements(result, hir, body, superclass, cref);
+    };
+    let scope = crate::hir::UsingScope {
+        span,
+        block: false,
+        closed: true,
+    };
+    hir.in_using_scope(scope, |hir| {
+        lower_class_statements(result, hir, body, superclass, cref)
+    })
+}
+
+fn lower_class_statements(
     result: &ParseResult,
     hir: &mut Hir,
     body: Option<Node<'_>>,

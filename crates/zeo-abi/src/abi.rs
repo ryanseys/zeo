@@ -629,7 +629,8 @@ pub const REFLECT_BLOCK_ARG: u8 = 8;
 /// A `refine` HOLDER class: `class` = the holder, `ids[0]` = the refining
 /// module, `ids[1]` = the refined target. The holder is a module in every
 /// respect but one -- its own `.class` is `Refinement`, which is what a
-/// refined `Method#owner` reports.
+/// refined `Method#owner` reports. `flag` = 1 when it refines the target's
+/// singleton class.
 pub const REG_MARK_REFINEMENT: u8 = 16;
 
 /// Binds a merged package's virtual source root to the real gem root the

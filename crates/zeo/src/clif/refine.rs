@@ -31,6 +31,38 @@ pub(crate) fn candidates(fx: &Fx, site: NodeId, name: &str) -> Vec<(ClassId, Cla
         .collect()
 }
 
+/// A run-time `using mod`, or the note a run-time `refine` needs before its own
+/// call: both fill the slot analyze gave the site. `Some` is the finished
+/// `using`; a `refine` goes on to its ordinary send.
+pub(crate) fn runtime_using(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>> {
+    let Some(slot) = fx.an.compiler.eval_activation_slot(site) else {
+        return Ok(None);
+    };
+    let HirNode::Call { name, args, .. } = &fx.an.compiler.hir[site] else {
+        return Ok(None);
+    };
+    let using = name == "using";
+    let args = args.clone();
+    let slot = fx.b.ins().iconst(types::I32, i64::from(fx.using_base + slot));
+    if !using {
+        fx.call("zeo_rt_refine_slot", &[slot]);
+        return Ok(None);
+    }
+    let argv = super::call::build_argv(fx, site, &args)?;
+    let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
+    let zero_box = fx.box_v();
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let status = fx.call_status("zeo_rt_using_value", &[zero_box, self_ptr, argv, slot, out]);
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Some(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Unknown,
+    }))
+}
+
 /// The refined lowering for one `HirNode::Call`, or `None` when no
 /// refinement covers it.
 pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>> {
@@ -62,7 +94,7 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
     // compile-time fact, and neither is whether the receiver's own chain
     // shadows the entry.
     let active = fx.an.compiler.refinements_active_at(site);
-    let reflect_slots = fx.an.compiler.eval_activations_at(site);
+    let reflect_slots = fx.an.compiler.eval_activations_at(site, None);
     if !(active.is_empty() && reflect_slots.is_empty())
         && let Some(entry) = reflect_entry(&name, &args, &kwargs, block, block_arg)
     {
@@ -73,11 +105,11 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
         };
         return lower_reflect(fx, site, receiver, entry, &args, block, set).map(Some);
     }
-    // In a SNIPPET the candidates are a run-time question: the module a
+    // Under a run-time `using` the candidates are a run-time question: the module a
     // `using` names is a run-time constant, and what it refines lives in
     // the running program's registry. The site carries the ACTIVATION
     // SLOTS the `using`s covering it filled instead.
-    let slots = fx.an.compiler.eval_activations_at(site);
+    let slots = fx.an.compiler.eval_activations_at(site, Some(&name));
     let cands = candidates(fx, site, &name);
     if cands.is_empty() && slots.is_empty() {
         return Ok(None);
@@ -356,13 +388,14 @@ pub(crate) fn block_arg_status(
     value: cranelift_codegen::ir::Value,
     out: cranelift_codegen::ir::Value,
 ) -> Option<cranelift_codegen::ir::Value> {
-    let slots = fx.an.compiler.eval_activations_at(site);
-    let active = match &fx.an.compiler.hir[site] {
-        HirNode::SymbolLit(name) => {
-            let name = name.clone();
-            candidates(fx, site, &name)
-        }
-        _ => fx.an.compiler.refinements_active_at(site),
+    let name = match &fx.an.compiler.hir[site] {
+        HirNode::SymbolLit(name) => Some(name.clone()),
+        _ => None,
+    };
+    let slots = fx.an.compiler.eval_activations_at(site, name.as_deref());
+    let active = match &name {
+        Some(name) => candidates(fx, site, name),
+        None => fx.an.compiler.refinements_active_at(site),
     };
     let set = match (slots.is_empty(), active.is_empty()) {
         (false, _) => Cands::Slots(&slots),

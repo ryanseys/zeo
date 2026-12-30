@@ -248,7 +248,16 @@ ruby_module! {
     //
     // A frame label starting with `<` is a genuine toplevel or class body
     // (`<main>`, `<class:K>`); anything else is a method.
-    private def "using" hidden (_recv, _module) {
+    private def "using" hidden (recv, module) {
+        if !matches!(recv, crate::RubyValue::Object(o) if crate::dispatch::is_main_object(o)) {
+            return crate::dispatch::missing_or_raise(
+                recv,
+                crate::Symbol::intern("using"),
+                std::slice::from_ref(module),
+                None,
+                crate::dispatch::MissingReason::NoEntry,
+            );
+        }
         if crate::frames::current_frame_label().is_some_and(|l| !l.starts_with('<')) {
             return Err(crate::dispatch::raise_error(
                 "RuntimeError",

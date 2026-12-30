@@ -372,12 +372,13 @@ pub fn class_name(id: ClassId) -> Option<String> {
     // A `refine` holder renders as ruby renders it, from the pair it refines
     // -- not as the unwritable `#refinement:String` the compiler keys it by.
     // Still leading-`#`, so `Module#name` keeps answering nil.
-    if let Some((module, target)) = refinement_of(id) {
-        return Some(format!(
-            "#<refinement:{}@{}>",
-            class_name(target).unwrap_or_default(),
-            class_name(module).unwrap_or_default(),
-        ));
+    if let Some((module, _)) = refinement_of(id)
+        && let Some((class, singleton)) = refined_class(id)
+    {
+        let class = class_name(class).unwrap_or_default();
+        let target = if singleton { format!("#<Class:{class}>") } else { class };
+        let module = class_name(module).unwrap_or_default();
+        return Some(format!("#<refinement:{target}@{module}>"));
     }
     if let Some(name) = REGISTRY
         .get()

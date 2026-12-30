@@ -786,7 +786,11 @@ pub(crate) fn site_decided_call(fx: &Fx, id: NodeId) -> bool {
     let HirNode::Call { receiver, name, .. } = &fx.an.compiler.hir[id] else {
         return false;
     };
-    if !fx.an.compiler.refinements_active_at(id).is_empty() {
+    let compiler = &fx.an.compiler;
+    if !compiler.refinements_active_at(id).is_empty()
+        || !compiler.eval_activations_at(id, None).is_empty()
+        || compiler.eval_activation_slot(id).is_some()
+    {
         return true;
     }
     name == "new"

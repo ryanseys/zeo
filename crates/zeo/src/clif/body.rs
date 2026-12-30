@@ -848,6 +848,11 @@ pub(super) fn define_toplevel(
     );
     fx.self_ptr = Some(self_addr);
 
+    let usings = analyzed.compiler.eval_activations.len();
+    if usings > 0 {
+        let n = fx.b.ins().iconst(types::I32, usings as i64);
+        fx.call("zeo_rt_using_slots_ensure", &[n]);
+    }
     match scope {
         TopScope::Main { hoisted } => super::emit::main_installs(&mut fx, analyzed, hoisted)?,
         // The unit's `def`s registered at startup and were CONCEALED there

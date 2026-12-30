@@ -398,17 +398,7 @@ fn process_top_stmt_inner(
         // refinements live in the running program's registry, so the
         // activation above resolves nothing: the site is recorded by span
         // and RUNS, filling a slot the covered call sites read.
-        if compiler.hir.mode.is_eval()
-            && let Some(span) = compiler.hir.span(stmt).and_then(|s| s.known())
-        {
-            compiler
-                .eval_activations
-                .push(crate::compiler::EvalActivation {
-                    marker: stmt,
-                    file: span.file,
-                    start: span.start,
-                    end: u32::MAX,
-                });
+        if compiler.record_eval_using(stmt, u32::MAX) {
             main_statements.push(stmt);
         }
     } else if let HirNode::Undef(names) = &compiler.hir[stmt] {

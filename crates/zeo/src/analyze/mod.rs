@@ -95,6 +95,7 @@ fn analyze_impl(compiler: &mut Compiler, root: NodeId) -> Result<AnalyzedParts, 
         return Err("expected a Program root".into());
     };
     let statements = statements.clone();
+    compiler.record_runtime_usings();
     let builtin_exceptions_len = compiler.hir.builtin_exceptions_len;
 
     // Whole-program kind map for forward-container resolution (see

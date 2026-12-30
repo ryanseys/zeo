@@ -975,6 +975,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: None,
     },
     CapiSig {
+        name: "zeo_rt_refine_slot",
+        params: &[U32],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_refined_send_args_in",
         params: &[U32, Ptr, U32, Ptr, U8, Ptr, Ptr, Ptr, Usize, U32, Ptr],
         ret: Some(I32),
@@ -1308,6 +1313,11 @@ pub const CAPI: &[CapiSig] = &[
         name: "zeo_rt_using_slots_ensure",
         params: &[U32],
         ret: None,
+    },
+    CapiSig {
+        name: "zeo_rt_using_value",
+        params: &[U32, Ptr, Ptr, U32, Ptr],
+        ret: Some(I32),
     },
     CapiSig {
         name: "zeo_rt_validate_alias_source",

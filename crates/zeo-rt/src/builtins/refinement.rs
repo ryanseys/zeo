@@ -27,10 +27,13 @@ ruby_class! {
     // not a holder cannot reach this row: `Refinement` has no instances but
     // the holders themselves.
     def "target"(recv) {
-        Ok(match crate::dispatch::refinement_of(recv_cid(recv)) {
-            Some((_, target)) => RubyValue::Class(target),
-            None => RubyValue::Nil,
-        })
+        match crate::dispatch::refined_class(recv_cid(recv)) {
+            Some((class, false)) => Ok(RubyValue::Class(class)),
+            Some((class, true)) => {
+                crate::runtime_meta::runtime_singleton_class(&RubyValue::Class(class))
+            }
+            None => Ok(RubyValue::Nil),
+        }
     }
 
     // Private `Refinement#import_methods(*modules)` -- each module's OWN

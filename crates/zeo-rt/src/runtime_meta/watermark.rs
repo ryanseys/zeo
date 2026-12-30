@@ -1107,6 +1107,7 @@ pub fn runtime_refine(
     }
     mark_live();
     let val = RubyValue::Class(new_id);
+    crate::eval::refinement_minted(module);
     with_body_frame(new_id, || body.call_with_self(&val, &[]))?;
     Ok(val)
 }

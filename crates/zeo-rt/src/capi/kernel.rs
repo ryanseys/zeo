@@ -262,6 +262,30 @@ pub unsafe extern "C" fn zeo_rt_eval_using(module: *const RubyValue, slot: u32) 
     })
 }
 
+/// `using mod` a program resolves when it runs: `slot` is the site's, and
+/// `module` holds the one argument.
+///
+/// # Safety
+/// `recv` and `module` are live values; `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_using_value(
+    box_id: u32,
+    recv: *const RubyValue,
+    module: *const RubyValue,
+    slot: u32,
+    out: *mut RubyValue,
+) -> i32 {
+    let (recv, module) = unsafe { (&*recv, &*module) };
+    status_out(crate::eval::using_value(box_id, recv, module, slot), out)
+}
+
+/// The next `Module#refine` this thread runs is the site `slot` belongs to:
+/// the refinement is active inside its own block.
+#[unsafe(no_mangle)]
+pub extern "C" fn zeo_rt_refine_slot(slot: u32) {
+    crate::eval::expect_refine(slot);
+}
+
 /// A call site in a snippet that one or more `using`s cover: the refined
 /// bodies win where the receiver is of a refined class, and everything
 /// else is the ordinary send. Same shape as `zeo_rt_refined_send_in`,

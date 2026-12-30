@@ -19,6 +19,7 @@ mod params;
 mod pattern;
 mod source;
 
+pub(crate) use arena::{RuntimeUsing, UsingScope};
 pub use arena::{
     ActivatedBundled, ConstBinding, FeatureUnit, Hir, LoadedFile, NodeFlag, NodeId,
     is_internal_local,

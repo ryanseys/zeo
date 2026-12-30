@@ -36,11 +36,15 @@ pub(crate) struct Activation {
     pub end: u32,
 }
 
-/// One `using` written in a SNIPPET. The module is a run-time constant and
-/// what it refines lives in the running program's registry, so nothing here
-/// names either: the site is recorded by SPAN, reserves an activation slot
-/// (`zeo_rt::eval::reserve_using_slots`) and fills it when it runs. Every
+/// One `using` resolved when it RUNS: every one written in a SNIPPET, and in a
+/// program each [`crate::hir::RuntimeUsing`]. The module is a run-time value
+/// and what it refines lives in the running program's registry, so nothing
+/// here names either: the site is recorded by SPAN, reserves an activation
+/// slot (`zeo_rt::eval::reserve_using_slots`) and fills it when it runs. Every
 /// call site the span covers reads the slot.
+///
+/// A site reads slots or compile-time candidates, never both, so a program
+/// with one run-time `using` or `refine` records its `using CONST`s here too.
 pub(crate) struct EvalActivation {
     pub marker: crate::hir::NodeId,
     pub file: crate::hir::FileId,
@@ -251,22 +255,126 @@ impl Compiler {
         out
     }
 
-    /// The `using` sites covering `node` in a SNIPPET, outermost first --
-    /// the activation SLOT ids a refined call there reads. Empty for a
-    /// program, where refinements resolve at compile time.
-    pub(crate) fn eval_activations_at(&self, node: crate::hir::NodeId) -> Vec<u32> {
-        if self.eval_activations.is_empty() {
+    /// The run-time `using` sites covering `node`, first written first -- the
+    /// activation SLOT ids a refined call of `name` there reads. `None` asks
+    /// for a name only the run time knows. Empty at nearly every site of a
+    /// program, whose refinements resolve at compile time.
+    pub(crate) fn eval_activations_at(
+        &self,
+        node: crate::hir::NodeId,
+        name: Option<&str>,
+    ) -> Vec<u32> {
+        if self.eval_activations.is_empty() || !self.may_be_refined(name) {
             return Vec::new();
         }
         let Some(span) = self.hir.span(node).and_then(|s| s.known()) else {
             return Vec::new();
         };
-        self.eval_activations
+        let mut slots: Vec<u32> = self
+            .eval_activations
             .iter()
             .enumerate()
             .filter(|(_, a)| a.file == span.file && span.start >= a.start && span.start < a.end)
             .map(|(i, _)| i as u32)
-            .collect()
+            .collect();
+        slots.sort_by_key(|&i| self.eval_activations[i as usize].start);
+        slots
+    }
+
+    /// Whether some `refine` in the program defines `name`, or any name at all
+    /// for `None`. It is what keeps a DSL's own `using` method, or a `using`
+    /// that never runs, from slowing every call after it. A snippet always
+    /// answers yes: the program it runs in is not here to ask.
+    fn may_be_refined(&self, name: Option<&str>) -> bool {
+        if self.hir.mode.is_eval() {
+            return true;
+        }
+        let run_time = &self.runtime_refined_names;
+        match (run_time, name) {
+            (None, _) => true,
+            (Some(names), None) => !names.is_empty() || !self.refinements.is_empty(),
+            (Some(names), Some(name)) => {
+                names.contains(name)
+                    || self
+                        .refinements
+                        .iter()
+                        .any(|r| self.refinement_defines(r.holder, name))
+            }
+        }
+    }
+
+    /// Gives every run-time `using` and `refine` of the program a slot, and
+    /// collects the names those `refine` blocks define. A package's slots
+    /// could not be numbered beside its host's, so it keeps none.
+    pub(crate) fn record_runtime_usings(&mut self) {
+        use crate::hir::HirNode;
+        if self.hir.pkg_build.is_some() {
+            return;
+        }
+        let mut names = FSet::default();
+        let mut any = false;
+        for site in std::mem::take(&mut self.hir.runtime_usings) {
+            let Some(span) = self.hir.span(site.marker).and_then(|s| s.known()) else {
+                continue;
+            };
+            self.eval_activations.push(EvalActivation {
+                marker: site.marker,
+                file: span.file,
+                start: site.start,
+                end: site.end,
+            });
+            let mut work = match &self.hir[site.marker] {
+                HirNode::Call { block, .. } => block.iter().copied().collect(),
+                _ => Vec::new(),
+            };
+            while let Some(id) = work.pop() {
+                match &self.hir[id] {
+                    HirNode::DefMethod { name, .. } => drop(names.insert(name.clone())),
+                    HirNode::AliasMethod { new_name, .. } => drop(names.insert(new_name.clone())),
+                    HirNode::Call { name, .. } => {
+                        any |= matches!(
+                            name.as_str(),
+                            "define_method"
+                                | "alias_method"
+                                | "import_methods"
+                                | "attr"
+                                | "attr_reader"
+                                | "attr_writer"
+                                | "attr_accessor"
+                                | "class_eval"
+                                | "module_eval"
+                                | "instance_eval"
+                                | "eval"
+                                | "send"
+                                | "__send__"
+                        );
+                    }
+                    _ => {}
+                }
+                self.hir[id].for_each_child(&mut |c| work.push(c));
+            }
+        }
+        self.runtime_refined_names = (!any).then_some(names);
+    }
+
+    /// Records `using CONST` as a run-time site too when this is a snippet or
+    /// the program has such sites: the constant may hold a module that refines
+    /// only when it runs. Answers whether it did, and so whether the statement
+    /// has to run.
+    pub(crate) fn record_eval_using(&mut self, marker: crate::hir::NodeId, end: u32) -> bool {
+        let Some(span) = self.hir.span(marker).and_then(|s| s.known()) else {
+            return false;
+        };
+        let wanted = self.hir.mode.is_eval() || !self.eval_activations.is_empty();
+        if wanted {
+            self.eval_activations.push(EvalActivation {
+                marker,
+                file: span.file,
+                start: span.start,
+                end,
+            });
+        }
+        wanted
     }
 
     /// The slot index one `using` marker reserved.
@@ -277,14 +385,11 @@ impl Compiler {
             .map(|i| i as u32)
     }
 
-    /// `(refining module, refined target)` for a `refine` holder -- what
+    /// What a `refine` holder refines -- what
     /// codegen registers so `Module#refinements` and `Refinement#target` can
     /// answer at run time. `None` for an ordinary module.
-    pub(crate) fn refinement_of(&self, holder: ClassId) -> Option<(ClassId, ClassId)> {
-        self.refinements
-            .iter()
-            .find(|r| r.holder == holder)
-            .map(|r| (r.module, r.target))
+    pub(crate) fn refinement_of(&self, holder: ClassId) -> Option<&Refinement> {
+        self.refinements.iter().find(|r| r.holder == holder)
     }
 
     /// Whether `node` is a `refine` marker registration already consumed --

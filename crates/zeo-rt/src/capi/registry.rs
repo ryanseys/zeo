@@ -247,6 +247,9 @@ pub(crate) unsafe fn register_program(desc: &ProgramDesc) {
                 let module = unsafe { *r.ids };
                 let target = unsafe { *r.ids.add(1) };
                 registry.mark_refinement(ClassId(r.class), ClassId(module), ClassId(target));
+                if r.flag != 0 {
+                    registry.mark_refines_singleton(ClassId(r.class));
+                }
             }
             abi::REG_BIND_PKG_ROOT => {
                 crate::frames::bind_pkg_root(text(r.a), text(r.b));

@@ -256,10 +256,75 @@ pub fn reserve_flip_flops(n: u32) -> u32 {
 /// latch's), fills it when it runs, and every call site the `using` covers
 /// reads it. A slot outlives the call, which is what lets a `def` written
 /// after the `using` in the same snippet still see the refinement.
-/// One slot's activations: `(refined class, refinement module, is class side)`.
+///
+/// A program's own `using` takes the same road when its module is a value.
+///
+/// The activations are `(refined class, refinement module, is class side)`.
 type Activations = Vec<(zeo_abi::ClassId, zeo_abi::ClassId, bool)>;
 
-static USING_SLOTS: std::sync::LazyLock<std::sync::Mutex<Vec<Activations>>> =
+#[derive(Clone, Default)]
+struct UsingSlot {
+    active: Activations,
+    /// The module whose `refine` block this slot covers. The block sees each
+    /// refinement the module gains, later ones included, where a `using` sees
+    /// those there when it ran.
+    refining: Option<zeo_abi::ClassId>,
+}
+
+thread_local! {
+    /// See [`expect_refine`].
+    static REFINE_SLOT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Notes that the `Module#refine` about to run is the call `slot` belongs to.
+pub(crate) fn expect_refine(slot: u32) {
+    REFINE_SLOT.set(Some(slot));
+}
+
+/// `module` has just gained a refinement, whose block has not run yet: the
+/// slots of its `refine` blocks see it from here on.
+pub(crate) fn refinement_minted(module: zeo_abi::ClassId) {
+    let site = REFINE_SLOT.take();
+    let mut slots = USING_SLOTS
+        .lock()
+        .expect("the using table is never poisoned");
+    if let Some(slot) = site.and_then(|s| slots.get_mut(s as usize)) {
+        slot.refining = Some(module);
+    }
+    for slot in slots.iter_mut().filter(|s| s.refining == Some(module)) {
+        slot.active = activations_of(module);
+    }
+}
+
+/// `using module` in a program, run as the call it is: ruby activates for
+/// `main` and for a module, and `using` is any other method elsewhere.
+pub(crate) fn using_value(
+    box_id: u32,
+    recv: &RubyValue,
+    module: &RubyValue,
+    slot: u32,
+) -> Result<RubyValue, Signal> {
+    let name = crate::Symbol::intern("using");
+    let own = match recv {
+        RubyValue::Class(c) => crate::dispatch::class_method_owner(*c, name).is_some(),
+        RubyValue::Object(o) => {
+            !crate::dispatch::is_main_object(o)
+                || crate::dispatch::object_singleton_visibility(recv, name).is_some()
+        }
+        _ => true,
+    };
+    let builtin = matches!(
+        crate::dispatch::method_owner(recv.class_id(), name),
+        None | Some(zeo_abi::KERNEL_CLASS | zeo_abi::MODULE_CLASS)
+    );
+    if own || !builtin {
+        return crate::dispatch::send_value_in(box_id, recv, name, &[module.clone()], None);
+    }
+    using_activate(slot, module)?;
+    Ok(recv.clone())
+}
+
+static USING_SLOTS: std::sync::LazyLock<std::sync::Mutex<Vec<UsingSlot>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 
 /// Reserve `n` consecutive activation slots for one compiled snippet.
@@ -269,7 +334,7 @@ pub fn reserve_using_slots(n: u32) -> u32 {
         .lock()
         .expect("the using table is never poisoned");
     let base = slots.len();
-    slots.resize(base + n as usize, Vec::new());
+    slots.resize(base + n as usize, UsingSlot::default());
     base as u32
 }
 
@@ -282,7 +347,7 @@ pub fn ensure_using_slots(n: u32) {
         .lock()
         .expect("the using table is never poisoned");
     if slots.len() < n as usize {
-        slots.resize(n as usize, Vec::new());
+        slots.resize(n as usize, UsingSlot::default());
     }
 }
 
@@ -299,29 +364,27 @@ pub fn using_activate(slot: u32, module: &RubyValue) -> Result<(), Signal> {
             "wrong argument type Class (expected Module)"
         ));
     }
-    // `(target, holder, singleton)`, the shape `refinement_home` matches.
-    // `refine C.singleton_class` records C's SINGLETON class as the target,
-    // so the pair is read back through the singleton's owner: a covered site
-    // then matches a Class receiver descending from C, which is what the
-    // singleton form refines.
-    let candidates: Vec<(zeo_abi::ClassId, zeo_abi::ClassId, bool)> =
-        crate::dispatch::refinements_of(*mid)
-            .into_iter()
-            .filter_map(|holder| {
-                let (_, target) = crate::dispatch::refinement_of(holder)?;
-                Some(match crate::runtime_meta::singleton_owner_value(target) {
-                    Some(RubyValue::Class(owner)) => (owner, holder, true),
-                    _ => (target, holder, false),
-                })
-            })
-            .collect();
+    let active = activations_of(*mid);
     let mut slots = USING_SLOTS
         .lock()
         .expect("the using table is never poisoned");
     if let Some(entry) = slots.get_mut(slot as usize) {
-        *entry = candidates;
+        entry.active = active;
     }
     Ok(())
+}
+
+/// What `using module` activates, last first: the module's own refinements,
+/// then those of the modules it includes.
+fn activations_of(module: zeo_abi::ClassId) -> Activations {
+    crate::dispatch::ancestors_of_value(module)
+        .iter()
+        .flat_map(|&m| crate::dispatch::refinements_of(m))
+        .filter_map(|holder| {
+            let (target, singleton) = crate::dispatch::refined_class(holder)?;
+            Some((target, holder, singleton))
+        })
+        .collect()
 }
 
 /// The refinements active at one call site: every slot the `using`s
@@ -331,10 +394,18 @@ pub fn using_candidates(slots: &[u32]) -> Vec<(zeo_abi::ClassId, zeo_abi::ClassI
     let table = USING_SLOTS
         .lock()
         .expect("the using table is never poisoned");
-    let mut out = Vec::new();
+    let mut out: Activations = Vec::new();
     for &slot in slots.iter().rev() {
         if let Some(entry) = table.get(slot as usize) {
-            out.extend(entry.iter().copied());
+            out.extend(entry.active.iter().copied());
+        }
+    }
+    // A module already in use keeps its place when a second `using` names it.
+    let mut at = 0;
+    while at < out.len() {
+        match out[at + 1..].contains(&out[at]) {
+            true => drop(out.remove(at)),
+            false => at += 1,
         }
     }
     out

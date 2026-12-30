@@ -47,7 +47,7 @@ pub use check_call::check_send;
 pub(crate) use classmeta::{box_of_surrogate_class, box_surrogate_class, highest_compile_time_box};
 pub use classmeta::{
     class_frozen, class_id_by_name, class_is_module, class_is_refinement, class_set_frozen,
-    frozen_class_error, guard_class_reopen, nested_class_names, refinement_of, refinements_of,
+    frozen_class_error, guard_class_reopen, nested_class_names, refined_class, refinement_of, refinements_of,
     registered_class_id_by_name,
 };
 pub(crate) use define::{PARSE_SPECIAL_KERNEL, alias_target, class_alias_target};

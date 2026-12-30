@@ -128,6 +128,9 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
     // fast path below -- a refinement may well override one of them
     // (`String#size` is both a refinable name and an inlined length read),
     // and the fold would devirtualize straight past the runtime match.
+    if let Some(op) = super::refine::runtime_using(fx, id)? {
+        return Ok(op);
+    }
     if let Some(op) = super::refine::refined_call(fx, id)? {
         return Ok(op);
     }

@@ -364,20 +364,15 @@ pub(super) fn refine(
     {
         let arg_list: Vec<_> = args.arguments().iter().collect();
         if let (1, Some(block)) = (arg_list.len(), block.as_block_node()) {
-            // A refinement is resolved and installed at COMPILE time, so
-            // its target has to be one zeo can name: a constant, a
-            // constant's `.singleton_class` (aixm refines
-            // `Range.singleton_class` -- class methods), or a constant's
-            // `.class` (acpc_table_manager's `refine Time.class()`, which
-            // IS `refine Class`). A genuinely computed one is a real
-            // limitation rather than a syntax question, and saying so
-            // beats "expected a constant name or path", which reads as
-            // though the argument were misspelled.
-            let (target, singleton) = refine_target(&arg_list[0]).ok_or(
-                "`refine` needs a class or module zeo can name at compile time (a constant, \
-                     or a constant's `.singleton_class`), not a computed one -- refinements are \
-                     resolved and installed at compile time (zeo limitation)",
-            )?;
+            // A refinement is installed at COMPILE time where zeo can name its
+            // target: a constant, a constant's `.singleton_class` (aixm
+            // refines `Range.singleton_class` -- class methods), or a
+            // constant's `.class` (acpc_table_manager's `refine
+            // Time.class()`, which IS `refine Class`). A computed target
+            // leaves the ordinary call, and `Module#refine` runs it.
+            let Some((target, singleton)) = refine_target(&arg_list[0]) else {
+                return Ok(false);
+            };
             let holder = match singleton {
                 false => refinement_holder_name(&target),
                 // CRuby prints `#<refinement:#<Class:Range>>` for the

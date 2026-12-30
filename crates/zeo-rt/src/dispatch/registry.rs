@@ -21,6 +21,9 @@ pub(super) struct ClassEntry {
     /// registration, since only the compiler knows which modules a `refine`
     /// block minted.
     pub(super) refinement_of: Option<(ClassId, ClassId)>,
+    /// The holder refines the target's SINGLETON class (`refine
+    /// Range.singleton_class`), which no class id stands for here.
+    pub(super) refines_singleton: bool,
     /// The full, already-linearized MRO (this class first, then prepends/
     /// includes/superclass in resolution order) -- computed at COMPILE time
     /// by `zeo::analyze::mro::compute_ancestors` and baked in as a
@@ -494,6 +497,7 @@ impl ClassRegistry {
                 name: name.to_string(),
                 is_module,
                 refinement_of: None,
+                refines_singleton: false,
                 ancestors,
                 extends: Vec::new(),
                 methods: FMap::default(),
@@ -746,6 +750,13 @@ impl ClassRegistry {
     pub fn mark_refinement(&mut self, id: ClassId, module: ClassId, target: ClassId) {
         if let Some(e) = self.entries.get_mut(&id.0) {
             e.refinement_of = Some((module, target));
+        }
+    }
+
+    /// See [`ClassEntry::refines_singleton`].
+    pub fn mark_refines_singleton(&mut self, id: ClassId) {
+        if let Some(e) = self.entries.get_mut(&id.0) {
+            e.refines_singleton = true;
         }
     }
 
