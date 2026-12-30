@@ -75,18 +75,19 @@ impl<T: Send + Sync, const SLOTS: usize> Table<T, SLOTS> {
     fn insert(&self, class: u32, name: Symbol, value: T) -> Option<&'static T> {
         let made = Box::into_raw(Box::new(Row { class, name, value }));
         for slot in self.window(class, name) {
-            // SAFETY: `made` is ours until a slot takes it, and leaked after;
-            // a slot's row is as in `find`.
             match slot.compare_exchange(
                 std::ptr::null_mut(),
                 made,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
+                // SAFETY: the slot took `made`, which is leaked from here on.
                 Ok(_) => return Some(unsafe { &(*made).value }),
                 Err(p) => {
+                    // SAFETY: as in `find`; a failed exchange means non-null.
                     let row: &'static Row<T> = unsafe { &*p };
                     if row.class == class && row.name == name {
+                        // SAFETY: no slot took `made`, so it is still ours.
                         drop(unsafe { Box::from_raw(made) });
                         return Some(&row.value);
                     }
