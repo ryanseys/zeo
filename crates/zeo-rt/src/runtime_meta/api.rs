@@ -372,7 +372,9 @@ pub fn runtime_attr(id: ClassId, args: &[RubyValue], kind: AttrKind) -> Result<R
                             args.len()
                         ));
                     }
-                    Ok(recv.ivar_get_named(&key).unwrap_or(RubyValue::Nil))
+                    Ok(recv.ivar_get_named(&key).unwrap_or_else(|| {
+                        crate::dispatch::ivar_get_dyn(&RubyValue::Object(recv.clone()), &key)
+                    }))
                 }));
             // `self` is rebound per call (`call_value_body`), so the bound
             // one here is a placeholder.
@@ -405,8 +407,8 @@ pub fn runtime_attr(id: ClassId, args: &[RubyValue], kind: AttrKind) -> Result<R
                             args.len()
                         ));
                     };
-                    recv.ivar_set_named(&key, v.clone());
-                    Ok(v.clone())
+                    let recv = RubyValue::Object(recv.clone());
+                    crate::dispatch::ivar_set_dyn(&recv, &key, v.clone())
                 }));
             let value_setter = RProc::with_self(
                 move |slf: &RubyValue, args: &[RubyValue]| {

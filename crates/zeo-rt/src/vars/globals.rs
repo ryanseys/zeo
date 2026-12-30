@@ -11,7 +11,7 @@ use crate::RubyValue;
 use parking_lot::Mutex;
 use std::borrow::Cow;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 /// Two-level (box -> name -> value): the inner map's `Box<str>` keys let a
 /// read probe with the borrowed `&str` it was handed -- the pre-split
@@ -213,6 +213,32 @@ enum Special {
     PostMatch,
     /// `$+`
     LastGroup,
+    /// `$_` -- the last line `gets` read.
+    LastLine,
+    /// `$.` -- the number of the last line read from any stream.
+    LastLineno,
+}
+
+static LAST_LINENO: AtomicI64 = AtomicI64::new(0);
+
+std::thread_local! {
+    static LAST_LINE: std::cell::RefCell<RubyValue> = const { std::cell::RefCell::new(RubyValue::Nil) };
+}
+
+/// Set `$_`, which each thread has its own of.
+pub fn set_last_line(line: RubyValue) {
+    // The old line is dropped after the borrow ends.
+    let _old = LAST_LINE.with(|l| l.replace(line));
+}
+
+/// `$_`.
+pub fn last_line() -> RubyValue {
+    LAST_LINE.with(|l| l.borrow().clone())
+}
+
+/// Set `$.`.
+pub fn set_last_lineno(n: i64) {
+    LAST_LINENO.store(n, Ordering::Relaxed);
 }
 
 fn special_of(name: &str) -> Option<Special> {
@@ -225,6 +251,8 @@ fn special_of(name: &str) -> Option<Special> {
         "$`" => Special::PreMatch,
         "$'" => Special::PostMatch,
         "$+" => Special::LastGroup,
+        "$_" => Special::LastLine,
+        "$." => Special::LastLineno,
         // `$1`.. -- and NOT `$0`, which is the program name.
         _ => match name.strip_prefix('$')?.parse::<usize>() {
             Ok(n) if n > 0 => Special::Group(n),
@@ -249,6 +277,8 @@ fn special_get(special: Special) -> RubyValue {
         Special::PreMatch => crate::last_match_pre(),
         Special::PostMatch => crate::last_match_post(),
         Special::LastGroup => crate::last_match_last_group(),
+        Special::LastLine => last_line(),
+        Special::LastLineno => RubyValue::Int(LAST_LINENO.load(Ordering::Relaxed)),
     }
 }
 
@@ -256,7 +286,7 @@ fn special_get(special: Special) -> RubyValue {
 /// the specials, which read from the runtime rather than the store and so are
 /// never in it. What `Kernel#global_variables` reports.
 pub fn defined_globals() -> Vec<String> {
-    const SPECIALS: &[&str] = &["$!", "$@", "$?", "$~", "$&", "$`", "$'", "$+"];
+    const SPECIALS: &[&str] = &["$!", "$@", "$?", "$~", "$&", "$`", "$'", "$+", "$_", "$."];
     let mut names: Vec<String> = SPECIALS.iter().map(|s| (*s).to_string()).collect();
     if let Some(m) = GLOBALS.lock().get(&0) {
         names.extend(m.keys().map(|k| k.to_string()));
@@ -347,6 +377,14 @@ pub fn global_assign(box_id: u32, name: &str, value: RubyValue) -> Result<(), cr
             Some(exc) => crate::builtins::exception::apply_custom_backtrace(&exc, &value),
             None => Err(crate::builtins::arg_error!("$! not set")),
         },
+        Some(Special::LastLine) => {
+            set_last_line(value);
+            Ok(())
+        }
+        Some(Special::LastLineno) => {
+            set_last_lineno(crate::builtins::io::lineno_of(&value)?);
+            Ok(())
+        }
         Some(_) => Err(crate::builtins::name_error!(
             "{name} is a read-only variable"
         )),

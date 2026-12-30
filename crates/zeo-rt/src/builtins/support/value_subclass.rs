@@ -304,10 +304,11 @@ pub fn root_class_method_target(class_id: ClassId, name: &str) -> Option<ClassId
     }
     // The IO family reads the RECEIVER itself -- `open`/`for_fd` ask whether it
     // descends from File to decide whether the first argument is a path or a
-    // descriptor, and tag the handle with it. This path substitutes the root as
-    // the receiver, which would answer the wrong question, so they are left to
-    // the builtin-ancestry walk that passes the real receiver through.
-    if root == zeo_abi::IO_CLASS && matches!(name, "open" | "for_fd") {
+    // descriptor, and they, `pipe` and `popen` tag the handle with it. This
+    // path substitutes the root as the receiver, which would answer the wrong
+    // question, so they are left to the builtin-ancestry walk that passes the
+    // real receiver through.
+    if root == zeo_abi::IO_CLASS {
         return None;
     }
     crate::builtins::class_method_table(root)
@@ -579,6 +580,10 @@ pub fn value_subclass_construct(
             class_id.0
         )
     });
+    // An IO is an object already, one that can carry a subclass's id itself.
+    if is_io_root(root) {
+        return crate::builtins::io::construct_subclass(class_id, args, block);
+    }
     if defines_initialize(class_id) {
         let handle = ValueSubclass::alloc(class_id, root, empty_payload(root));
         run_initialize(class_id, &handle, args, block)?;
@@ -588,6 +593,32 @@ pub fn value_subclass_construct(
         Ok(RubyValue::Object(ValueSubclass::alloc(
             class_id, root, payload,
         )))
+    }
+}
+
+fn is_io_root(root: ClassId) -> bool {
+    matches!(root, zeo_abi::IO_CLASS | zeo_abi::FILE_CLASS)
+}
+
+/// [`value_super`] for a subclass of `IO` or `File`, whose instances are plain
+/// handles with no payload to unwrap: the nearest row of the family runs on
+/// the receiver itself.
+fn io_super(
+    recv: &RubyValue,
+    mname: &str,
+    args: &[RubyValue],
+    block: Option<RubyValue>,
+) -> Result<RubyValue, Signal> {
+    let row = ancestors_of_value(recv.class_id())
+        .iter()
+        .skip_while(|&&anc| !is_io_root(anc))
+        .find_map(|&anc| crate::builtins::class_table(anc)?(mname));
+    match row {
+        Some(row) => row(recv, args, block),
+        None => Err(crate::builtins::no_method_error!(
+            "super: no superclass method '{mname}' for {}",
+            crate::dispatch::describe_receiver(recv)
+        )),
     }
 }
 
@@ -604,9 +635,9 @@ pub fn value_super(
     block: Option<RubyValue>,
 ) -> Result<RubyValue, Signal> {
     let obj = recv.as_object_unchecked();
-    let root = obj
-        .builtin_root()
-        .expect("value_super on a non-value-subclass receiver");
+    let Some(root) = obj.builtin_root() else {
+        return io_super(recv, mname, args, block);
+    };
     if mname == "initialize" {
         let seeded = construct_root_payload(root, args, block)?;
         obj.set_builtin_payload(seeded);

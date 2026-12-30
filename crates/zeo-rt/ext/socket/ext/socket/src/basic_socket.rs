@@ -251,7 +251,7 @@ ruby_class! {
     // `#recv_nonblock(maxlen, flags = 0, exception: true)` -- read only what
     // has already arrived; see `IO#read_nonblock`.
     def "recv_nonblock"(recv, maxlen, flags?, **opts) {
-        let raises = crate::builtins::io::nonblock_raises(opts);
+        let raises = crate::builtins::io::nonblock_raises(opts)?;
         let fd = fd_of(recv)?;
         crate::builtins::io::set_fd_nonblock(fd, true)?;
         let maxlen = int_arg(maxlen)?.max(0) as usize;

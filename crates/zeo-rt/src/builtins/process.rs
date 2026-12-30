@@ -102,6 +102,8 @@ ruby_module! {
     // answers the child pid (0 in the child), matching CRuby on a fork-capable
     // platform; it only ever runs if the program actually forks.
     def self._fork(_recv) {
+        // Or the child would write out what the parent had not yet.
+        let _ = std::io::Write::flush(&mut std::io::stdout());
         let pid = unsafe { libc::fork() };
         if pid < 0 {
             return Err(crate::builtins::system_call_error!("{}", std::io::Error::last_os_error().to_string()));

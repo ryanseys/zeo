@@ -537,6 +537,15 @@ pub(crate) struct Ending {
     pub reported: bool,
 }
 
+/// Make a program that `exc` ends die by `signo`.
+pub(crate) fn end_by_signal(exc: &RubyValue, signo: libc::c_int) {
+    if let RubyValue::Object(o) = exc
+        && let Some(e) = downcast_robj::<RubyException>(o)
+    {
+        e.set_detail("signo", RubyValue::Int(i64::from(signo)));
+    }
+}
+
 pub(crate) fn ending(exc_value: &RubyValue) -> Ending {
     if let Some(code) = crate::system_exit_status(exc_value) {
         return Ending {

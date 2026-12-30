@@ -40,7 +40,12 @@ report("length 0") { |o| IO.copy_stream(SRC, o, 0) }
 report("length past the end") { |o| IO.copy_stream(SRC, o, 99_999) }
 report("length -1") { |o| IO.copy_stream(SRC, o, -1) }
 report("length 5.9") { |o| IO.copy_stream(SRC, o, 5.9) }
-report("length a String") { |o| IO.copy_stream(SRC, o, "5") }
+report("length a String") do |o|
+  IO.copy_stream(SRC, o, "5")
+rescue TypeError
+  # Worded one way where off_t is a long, and another where it is not.
+  raise TypeError, "refused"
+end
 
 # --- an offset ------------------------------------------------------------
 report("offset 200") { |o| IO.copy_stream(SRC, o, 10, 200) }
@@ -100,7 +105,7 @@ length 0                   ret=0     wrote=0     head=""
 length past the end        ret=1000  wrote=1000  head="abcdef"
 length -1                  ret=1000  wrote=1000  head="abcdef"
 length 5.9                 ret=5     wrote=5     head="abcde"
-length a String            TypeError: no implicit conversion from string
+length a String            TypeError: refused
 offset 200                 ret=10    wrote=10    head="stuvwx"
 offset -1                  ret=10    wrote=10    head="abcdef"
 offset past the end        ret=0     wrote=0     head=""

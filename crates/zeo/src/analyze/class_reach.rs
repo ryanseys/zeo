@@ -210,6 +210,10 @@ const METHOD_SEEDS: &[(&str, &[ClassId])] = &[
         "waitpid",
         &[zeo_abi::PROCESS_CLASS, zeo_abi::PROCESS_STATUS_CLASS],
     ),
+    (
+        "popen",
+        &[zeo_abi::PROCESS_CLASS, zeo_abi::PROCESS_STATUS_CLASS],
+    ),
     ("trap", &[zeo_abi::SIGNAL_MODULE]),
     // `Process.detach` answers a Process::Waiter, which IS a Thread.
     (

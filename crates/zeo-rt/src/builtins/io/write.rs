@@ -1,196 +1,487 @@
 //! Writing: what reaches the descriptor, and how `print`/`puts`/`p`
 //! render their arguments before it does.
 
+use std::sync::OnceLock;
+
 use super::*;
+use crate::Symbol;
+use crate::encoding::{EncodingId, NewlineMode};
 
-/// The `RIo` backend arms every writer shares -- BYTES in, so a BINARY
-/// string's raw bytes reach the fd untouched (the display pipeline's
-/// `to_utf8_lossy` promotes `0xB4` to `0xC2 0xB4`, which corrupted every
-/// binary-image benchmark's output; see `write_value`).
+/// Write all of `bytes`, waiting for room in a full pipe.
+///
+/// Bytes, not text: a BINARY string's own bytes reach the descriptor
+/// untouched (the display pipeline's `to_utf8_lossy` promotes `0xB4` to
+/// `0xC2 0xB4`). Anything a stream's encoding asks for has been done by now --
+/// see [`Conversion`].
 pub(super) fn write_rio(io: &RIo, bytes: &[u8]) -> Result<(), Signal> {
-    // BEFORE the descriptor is touched: a read-only handle written to is an
-    // `IOError` in ruby, not the kernel's `EBADF`.
-    if matches!(access_mode(io), Some((_, false))) {
-        return Err(io_error!("not opened for writing"));
-    }
-    // Gvl-released like `with_file`: a write to a full pipe blocks until
-    // the reader drains it, and an armed holder must not stall siblings
-    // behind that.
-    crate::gvl::without_gvl(|| match &mut *io.backend.lock() {
-        IoBackend::Std(StdStream::Stdout) => {
-            let mut out = std::io::stdout();
-            if out.write_all(bytes).is_err() {
-                // A closed pipe downstream (`head`, etc.) -- CRuby
-                // dies with EPIPE; a quiet exit is the pragmatic
-                // equivalent here.
-                std::process::exit(0);
-            }
-            Ok(())
+    io.check_writable()?;
+    io.settle(io.fd()?);
+    let failed = |e| write_error(io, &e);
+    let std = match &*io.backend.lock() {
+        IoBackend::Std(s) => Some(*s),
+        _ => None,
+    };
+    match std {
+        // These two keep Rust's own handle: the runtime writes through it too,
+        // and one buffer is what keeps the two in order.
+        Some(StdStream::Stdout) => {
+            crate::gvl::without_gvl(|| std::io::stdout().write_all(bytes)).map_err(failed)
         }
-        IoBackend::Std(StdStream::Stderr) => {
-            let _ = std::io::stderr().write_all(bytes);
-            Ok(())
+        Some(StdStream::Stderr) => {
+            crate::gvl::without_gvl(|| std::io::stderr().write_all(bytes)).map_err(failed)
         }
-        IoBackend::Std(StdStream::Stdin) => Err(io_error!("not opened for writing")),
-        IoBackend::File(None) | IoBackend::Pipe(None) => Err(io_error!("closed stream")),
-        IoBackend::Uninit => Err(io_error!("uninitialized stream")),
-        IoBackend::File(Some(f)) | IoBackend::Pipe(Some(f)) => blocking_write_all(f, bytes)
-            .map_err(|e| {
-                crate::builtins::file::raise_errno(
-                    &e,
-                    "write",
-                    io.path.lock().as_deref().unwrap_or_default(),
-                )
-            }),
-    })
-}
-
-/// Writes `s` to `target`: directly for one of our `RIo`s, via a dynamic
-/// `write` send for anything else (`$stdout = <duck>` redirection --
-/// CRuby's own contract is "any object responding to `write`").
-pub fn write_str(target: &RubyValue, s: &str) -> Result<(), Signal> {
-    if let RubyValue::Object(o) = target
-        && let Some(io) = o.as_any().downcast_ref::<RIo>()
-    {
-        return write_rio(io, s.as_bytes());
+        _ => write_all_fd(io, bytes),
     }
-    crate::dispatch::send_value(
-        target,
-        crate::symbol::wk::write(),
-        &[RubyValue::Str(crate::collections::string_new(
-            s.to_string(),
-        ))],
-        None,
-    )
-    .map(|_| ())
 }
 
-/// `write_str` for an already-assembled BYTE buffer (the `print`/`puts`
-/// accumulators, `putc`'s single byte). A duck target receives it as a
-/// BINARY string -- the honest tag for bytes with no other provenance.
-pub fn write_bytes(target: &RubyValue, bytes: &[u8]) -> Result<(), Signal> {
-    if let RubyValue::Object(o) = target
-        && let Some(io) = o.as_any().downcast_ref::<RIo>()
-    {
-        return write_rio(io, bytes);
-    }
-    crate::dispatch::send_value(
-        target,
-        crate::symbol::wk::write(),
-        &[RubyValue::Str(crate::collections::string_from_bytes(
-            bytes.to_vec(),
-            crate::encoding::ASCII_8BIT,
-        ))],
-        None,
-    )
-    .map(|_| ())
-}
-
-/// Writes one Ruby VALUE the way `IO#write`/`#<<` must: a String
-/// contributes its RAW bytes in its own encoding (a duck target gets the
-/// very same String object, exactly CRuby); anything else goes through the
-/// display rendering. Answers the BYTE count written (`IO#write`'s return
-/// contract). This is the seam that keeps `0xB4` one byte instead of the
-/// display pipeline's Latin-1 -> UTF-8 promotion.
-pub fn write_value(target: &RubyValue, v: &RubyValue) -> Result<i64, Signal> {
-    if let RubyValue::Str(s) = v {
-        let bytes = {
-            let b = s.lock();
-            b.bytes().to_vec()
-        };
-        if let RubyValue::Object(o) = target
-            && let Some(io) = o.as_any().downcast_ref::<RIo>()
-        {
-            write_rio(io, &bytes)?;
-            return Ok(bytes.len() as i64);
+fn write_all_fd(io: &RIo, bytes: &[u8]) -> Result<(), Signal> {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match write_fd(io.fd()?, rest) {
+            Ok(n) => rest = &rest[n..],
+            Err(e) => match e.raw_os_error() {
+                Some(libc::EINTR) => crate::thread::check_interrupt()?,
+                Some(libc::EAGAIN) => wait_io(io, libc::POLLOUT)?,
+                _ => return Err(write_error(io, &e)),
+            },
         }
-        crate::dispatch::send_value(
-            target,
-            crate::symbol::wk::write(),
-            std::slice::from_ref(v),
-            None,
-        )?;
-        return Ok(bytes.len() as i64);
-    }
-    let s = v.try_display_string()?;
-    write_str(target, &s)?;
-    Ok(s.len() as i64)
-}
-
-/// Appends `v`'s printed form to a BYTE buffer: a String's raw bytes in
-/// its own encoding, every other value's display rendering (UTF-8). The
-/// `print`/`puts` family accumulates through this so binary strings
-/// survive to the fd byte-for-byte.
-pub fn display_bytes(v: &RubyValue, buf: &mut Vec<u8>) -> Result<(), Signal> {
-    match v {
-        RubyValue::Str(s) => buf.extend_from_slice(s.lock().bytes()),
-        // Fallible: a user `to_s` that raises propagates out of the
-        // `print`/`puts` family as a catchable exception (CRuby's rule).
-        other => buf.extend_from_slice(other.try_display_string()?.as_bytes()),
     }
     Ok(())
 }
 
-/// `puts`'s rendering into a BYTE buffer (a String arg contributes its raw
-/// bytes -- see `display_bytes`): every arg on its own line, arrays
-/// flattened recursively, `[...]` for a self-referential array, a bare
-/// newline for no args / an empty array -- CRuby's exact shapes.
-pub fn render_puts(args: &[RubyValue], buf: &mut Vec<u8>) -> Result<(), Signal> {
-    fn put_one(v: &RubyValue, seen: &mut Vec<usize>, buf: &mut Vec<u8>) -> Result<(), Signal> {
-        match v {
-            RubyValue::Array(a) => {
-                let id = Arc::as_ptr(a) as usize;
-                if seen.contains(&id) {
-                    buf.extend_from_slice(b"[...]\n");
-                    return Ok(());
-                }
-                seen.push(id);
-                let items = a.lock().clone();
-                // An empty array contributes nothing (CRuby's `io_puts_ary`
-                // loops zero times); only zero-arg `puts` writes a bare
-                // newline -- oracle-verified `puts []` prints nothing.
-                for e in &items {
-                    put_one(e, seen, buf)?;
-                }
-                seen.pop();
+/// One `write(2)`.
+pub(super) fn write_fd(fd: libc::c_int, bytes: &[u8]) -> std::io::Result<usize> {
+    // SAFETY: the kernel reads at most `bytes.len()` bytes of `bytes`.
+    match crate::gvl::without_gvl(|| unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) })
+    {
+        n if n >= 0 => Ok(n as usize),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// `rb_sys_fail_on_write`.
+pub(super) fn write_error(io: &RIo, e: &std::io::Error) -> Signal {
+    let sig = io.os_error(e, "rb_sys_fail_on_write");
+    // A program whose reader went away (`| head`) ends as SIGPIPE would have
+    // ended it, unless it rescues this.
+    if e.raw_os_error() == Some(libc::EPIPE)
+        && matches!(&*io.backend.lock(), IoBackend::Std(StdStream::Stdout))
+        && let Signal::Raise(exc) = &sig
+    {
+        crate::builtins::exception::end_by_signal(exc, libc::SIGPIPE);
+    }
+    sig
+}
+
+/// `do_writeconv`: what a stream that names an encoding or a newline makes of
+/// the text written to it.
+pub struct Conversion {
+    to: Option<EncodingId>,
+    opts: Option<Arc<ConvOpts>>,
+}
+
+impl Conversion {
+    /// The conversion `target` does, or `None` for one that writes bytes as
+    /// they are -- which is nearly all of them.
+    pub fn of(target: &RubyValue) -> Option<Conversion> {
+        let e = as_rio(target)?.encodings.lock();
+        let to = e.ext.filter(|x| *x != crate::encoding::ASCII_8BIT);
+        if to.is_none() && e.opts.is_none() {
+            return None;
+        }
+        Some(Conversion {
+            to,
+            opts: e.opts.clone(),
+        })
+    }
+
+    fn apply(&self, bytes: &[u8], from: EncodingId) -> Result<Vec<u8>, Signal> {
+        static PLAIN: LazyLock<crate::encoding::TranscodeOptions> =
+            LazyLock::new(crate::encoding::TranscodeOptions::default);
+        let options = self.opts.as_ref().map_or(&*PLAIN, |o| &o.encode);
+        let plain = |to: EncodingId| {
+            to == from || (to.ascii_compatible() && from.ascii_compatible() && bytes.is_ascii())
+        };
+        let mut out = match self.to {
+            Some(to) if !plain(to) || options.xml.is_some() => {
+                crate::encoding::transcode(bytes, from, to, options, None)
+                    .map_err(crate::encoding::transcode_signal)?
             }
-            other => {
-                let start = buf.len();
-                display_bytes(other, buf)?;
-                if buf.len() == start || buf.last() != Some(&b'\n') {
-                    buf.push(b'\n');
-                }
+            None if !from.ascii_compatible() && self.opts.is_some() => {
+                return Err(arg_error!(
+                    "ASCII incompatible string write for text mode IO without encoding conversion: {}",
+                    from.name()
+                ));
             }
+            _ => bytes.to_vec(),
+        };
+        let newline: &[u8] = match self.opts.as_ref().and_then(|o| o.newline) {
+            Some(NewlineMode::Crlf) => b"\r\n",
+            Some(NewlineMode::Cr) => b"\r",
+            _ => return Ok(out),
+        };
+        if out.contains(&b'\n') {
+            let lines: Vec<&[u8]> = out.split(|b| *b == b'\n').collect();
+            out = lines.join(newline);
+        }
+        Ok(out)
+    }
+}
+
+/// Where the `print` family collects what it renders: bytes as `target` will
+/// hold them.
+pub struct Rendering {
+    conversion: Option<Conversion>,
+    /// The stream to write to before a program's own `to_s` runs, which may
+    /// write there itself.
+    stream: Option<RubyValue>,
+    /// How many bytes went there already.
+    sent: usize,
+    pub bytes: Vec<u8>,
+}
+
+impl Rendering {
+    pub fn for_target(target: &RubyValue) -> Rendering {
+        Rendering {
+            conversion: Conversion::of(target),
+            stream: None,
+            sent: 0,
+            bytes: Vec::new(),
+        }
+    }
+
+    fn streaming(target: &RubyValue) -> Rendering {
+        Rendering {
+            stream: Some(target.clone()),
+            ..Rendering::for_target(target)
+        }
+    }
+
+    /// `v.to_s`, for anything but a String.
+    fn text_of(&mut self, v: &RubyValue) -> Result<String, Signal> {
+        if matches!(v, RubyValue::Object(_))
+            && !self.bytes.is_empty()
+            && let Some(stream) = &self.stream
+        {
+            self.sent += self.bytes.len();
+            write_bytes(stream, &std::mem::take(&mut self.bytes))?;
+        }
+        v.try_display_string()
+    }
+
+    pub fn push(&mut self, bytes: &[u8], from: EncodingId) -> Result<(), Signal> {
+        match &self.conversion {
+            None => self.bytes.extend_from_slice(bytes),
+            Some(c) => self.bytes.extend(c.apply(bytes, from)?),
         }
         Ok(())
     }
-    if args.is_empty() {
-        buf.push(b'\n');
-    }
-    // One reusable cycle-guard: it is empty between top-level args by
-    // construction (push/pop pairs), so sharing it never links siblings.
-    let mut seen = Vec::new();
-    for a in args {
-        put_one(a, &mut seen, buf)?;
-    }
-    Ok(())
-}
 
-/// [`blocking_read`]'s write twin: `write_all` over a descriptor that may be
-/// non-blocking, waiting for room in a full pipe instead of failing.
-pub(super) fn blocking_write_all(f: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::ErrorKind::{Interrupted, WouldBlock, WriteZero};
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        match std::io::Write::write(f, rest) {
-            Ok(0) => return Err(WriteZero.into()),
-            Ok(n) => rest = &rest[n..],
-            Err(e) if e.kind() == Interrupted => continue,
-            Err(e) if e.kind() == WouldBlock => wait_ready(f, libc::POLLOUT)?,
-            Err(e) => return Err(e),
+    /// [`Rendering::push`] for the runtime's own text.
+    pub fn push_str(&mut self, s: &str) -> Result<(), Signal> {
+        self.push(s.as_bytes(), crate::encoding::UTF_8)
+    }
+
+    /// `v`'s printed form: a String's own bytes, anything else's `to_s`. A
+    /// `to_s` that raises comes out of the `print`/`puts` call.
+    pub fn display(&mut self, v: &RubyValue) -> Result<(), Signal> {
+        match v {
+            RubyValue::Str(s) => {
+                let s = s.lock();
+                self.push(s.bytes(), s.encoding())
+            }
+            other => {
+                let s = self.text_of(other)?;
+                self.push_str(&s)
+            }
         }
     }
-    Ok(())
+
+    /// `print`'s arguments, joined by `$,` and closed by `$\`.
+    pub fn print(&mut self, args: &[RubyValue]) -> Result<(), Signal> {
+        use crate::builtins::kernel::output_separator;
+        let field_sep = output_separator("$,");
+        for (i, a) in args.iter().enumerate() {
+            if i > 0
+                && let Some(s) = &field_sep
+            {
+                self.push(s.bytes(), s.encoding())?;
+            }
+            self.display(a)?;
+        }
+        match output_separator("$\\") {
+            Some(s) => self.push(s.bytes(), s.encoding()),
+            None => Ok(()),
+        }
+    }
+
+    /// Every arg on its own line, arrays flattened recursively, `[...]` for a
+    /// self-referential array, a bare newline for no args -- CRuby's exact
+    /// shapes.
+    pub fn puts(&mut self, args: &[RubyValue]) -> Result<(), Signal> {
+        if args.is_empty() {
+            return self.push_str("\n");
+        }
+        // One reusable cycle-guard: it is empty between top-level args by
+        // construction (push/pop pairs), so sharing it never links siblings.
+        let mut seen = Vec::new();
+        args.iter().try_for_each(|a| self.puts_one(a, &mut seen))
+    }
+
+    fn puts_one(&mut self, v: &RubyValue, seen: &mut Vec<usize>) -> Result<(), Signal> {
+        let ary = match v {
+            RubyValue::Array(a) => a.clone(),
+            RubyValue::Object(_) => match convert::check_to_ary(v)? {
+                Some(RubyValue::Array(a)) => a,
+                _ => return self.line(v),
+            },
+            _ => return self.line(v),
+        };
+        let id = Arc::as_ptr(&ary) as usize;
+        if seen.contains(&id) {
+            return self.push_str("[...]\n");
+        }
+        seen.push(id);
+        // An empty array contributes nothing (CRuby's `io_puts_ary` loops zero
+        // times); only zero-arg `puts` writes a bare newline.
+        let items = ary.lock().clone();
+        for e in &items {
+            self.puts_one(e, seen)?;
+        }
+        seen.pop();
+        Ok(())
+    }
+
+    fn line(&mut self, v: &RubyValue) -> Result<(), Signal> {
+        let ended = |bytes: &[u8]| bytes.last() == Some(&b'\n');
+        let done = match v {
+            RubyValue::Str(s) => ended(s.lock().bytes()),
+            other => {
+                let s = self.text_of(other)?;
+                self.push_str(&s)?;
+                return match ended(s.as_bytes()) {
+                    true => Ok(()),
+                    false => self.push_str("\n"),
+                };
+            }
+        };
+        self.display(v)?;
+        match done {
+            true => Ok(()),
+            false => self.push_str("\n"),
+        }
+    }
+}
+
+/// Has the program its own `name` in front of `IO`'s, for this stream?
+fn redefined(stream: &RubyValue, name: Symbol, compiled: &OnceLock<bool>) -> bool {
+    use crate::runtime_meta::{class_maybe_patched, is_live};
+    let ours = [zeo_abi::IO_CLASS, zeo_abi::FILE_CLASS];
+    let id = stream.class_id();
+    if is_live() && crate::dispatch::object_singleton_visibility(stream, name).is_some() {
+        return true;
+    }
+    let reopened = *compiled.get_or_init(|| {
+        ours.iter()
+            .any(|&c| crate::dispatch::value_method(c, 0, name).is_some())
+    });
+    if ours.contains(&id) && !reopened && !ours.iter().any(|&c| class_maybe_patched(c)) {
+        return false;
+    }
+    crate::dispatch::registry_lookup_cloned(id, name).is_some()
+        || crate::dispatch::reopened_in_chain(id, name)
+}
+
+/// `target` as a stream whose `write` is ours, so that text can go straight
+/// to it. Anything else is written to by calling its `write`.
+fn direct(target: &RubyValue) -> Option<&RIo> {
+    static COMPILED: OnceLock<bool> = OnceLock::new();
+    as_rio(target).filter(|_| !redefined(target, crate::symbol::wk::write(), &COMPILED))
+}
+
+/// Does `Kernel#puts` print to `target` itself, or call its `puts`? It asks
+/// everything but a stream of ours, and an object whose `puts` is Kernel's.
+pub(crate) fn has_own_puts(target: &RubyValue) -> bool {
+    static COMPILED: OnceLock<bool> = OnceLock::new();
+    let puts = Symbol::intern("puts");
+    if as_rio(target).is_some() {
+        return redefined(target, puts, &COMPILED);
+    }
+    crate::dispatch::object_singleton_visibility(target, puts).is_some()
+        || crate::dispatch::method_owner(target.class_id(), puts)
+            .is_some_and(|owner| owner != zeo_abi::KERNEL_CLASS)
+}
+
+fn new_str(s: &str) -> RubyValue {
+    RubyValue::Str(crate::string_new(s.to_string()))
+}
+
+/// `rb_io_writev`: one `write` with every part, or one for each where the
+/// program's `write` takes a single argument.
+fn call_write(target: &RubyValue, parts: &[RubyValue]) -> Result<(), Signal> {
+    let write = crate::symbol::wk::write();
+    let send = |args: &[RubyValue]| crate::dispatch::send_value(target, write, args, None);
+    if parts.len() > 1 {
+        let arity = crate::method_meta::arity(
+            None,
+            Some(target),
+            target.class_id(),
+            crate::method_meta::MethodKind::Instance,
+            write,
+        );
+        if arity == Some(1) {
+            return parts
+                .iter()
+                .try_for_each(|p| send(std::slice::from_ref(p)).map(|_| ()));
+        }
+    }
+    send(parts).map(|_| ())
+}
+
+/// `IO#puts` on `target`, whatever it is.
+pub fn io_puts(target: &RubyValue, args: &[RubyValue]) -> Result<(), Signal> {
+    if direct(target).is_some() {
+        let mut out = Rendering::streaming(target);
+        let rendered = out.puts(args);
+        // CRuby writes line by line, so `puts [1, raiser]` prints "1" and then
+        // raises: what rendered before a raising `to_s` is still written.
+        write_bytes(target, &out.bytes)?;
+        return rendered;
+    }
+    if args.is_empty() {
+        return call_write(target, &[new_str("\n")]);
+    }
+    let mut seen = Vec::new();
+    args.iter()
+        .try_for_each(|a| call_puts(target, a, &mut seen))
+}
+
+fn call_puts(target: &RubyValue, v: &RubyValue, seen: &mut Vec<usize>) -> Result<(), Signal> {
+    let line = match v {
+        RubyValue::Str(_) => v.clone(),
+        _ => match convert::check_to_ary(v)? {
+            Some(RubyValue::Array(a)) => {
+                let id = Arc::as_ptr(&a) as usize;
+                if seen.contains(&id) {
+                    return call_write(target, &[new_str("[...]"), new_str("\n")]);
+                }
+                seen.push(id);
+                let items = a.lock().clone();
+                let done = items.iter().try_for_each(|e| call_puts(target, e, seen));
+                seen.pop();
+                return done;
+            }
+            _ => new_str(&v.try_display_string()?),
+        },
+    };
+    let last = match &line {
+        RubyValue::Str(s) => s.lock().bytes().last().copied(),
+        _ => None,
+    };
+    match last {
+        None => call_write(target, &[new_str("\n")]),
+        Some(b'\n') => call_write(target, &[line]),
+        Some(_) => call_write(target, &[line, new_str("\n")]),
+    }
+}
+
+/// `IO#print` on `target`: the arguments joined by `$,` and closed by `$\`,
+/// both nil unless the program sets them. With none it prints `$_`.
+pub fn io_print(target: &RubyValue, args: &[RubyValue]) -> Result<(), Signal> {
+    let last_line;
+    let args = match args.is_empty() {
+        true => {
+            last_line = [crate::globals::last_line()];
+            &last_line[..]
+        }
+        false => args,
+    };
+    if direct(target).is_some() {
+        let mut out = Rendering::streaming(target);
+        let rendered = out.print(args);
+        write_bytes(target, &out.bytes)?;
+        return rendered;
+    }
+    let global = |name| Some(crate::globals::global_get(0, name)).filter(|v| !v.is_nil());
+    let field_sep = global("$,");
+    for (i, a) in args.iter().enumerate() {
+        if i > 0
+            && let Some(sep) = &field_sep
+        {
+            call_write(target, std::slice::from_ref(sep))?;
+        }
+        call_write(target, std::slice::from_ref(a))?;
+    }
+    match global("$\\") {
+        Some(sep) => call_write(target, &[sep]),
+        None => Ok(()),
+    }
+}
+
+/// One line of `p`'s: its text and the newline, in one `write`.
+pub fn io_p(target: &RubyValue, text: String) -> Result<(), Signal> {
+    if direct(target).is_some() {
+        return write_str(target, &(text + "\n"));
+    }
+    call_write(target, &[new_str(&text), new_str("\n")])
+}
+
+/// Writes `s` to `target`.
+pub fn write_str(target: &RubyValue, s: &str) -> Result<(), Signal> {
+    if direct(target).is_none() {
+        return call_write(target, &[new_str(s)]);
+    }
+    let mut out = Rendering::for_target(target);
+    out.push_str(s)?;
+    write_bytes(target, &out.bytes)
+}
+
+/// Bytes ready for `target` -- what a [`Rendering`] collected.
+pub fn write_bytes(target: &RubyValue, bytes: &[u8]) -> Result<(), Signal> {
+    if let Some(io) = as_rio(target) {
+        return write_rio(io, bytes);
+    }
+    let enc = match std::str::from_utf8(bytes) {
+        Ok(_) => crate::encoding::UTF_8,
+        Err(_) => crate::encoding::ASCII_8BIT,
+    };
+    let text = crate::string_from_bytes(bytes.to_vec(), enc);
+    call_write(target, &[RubyValue::Str(text)])
+}
+
+/// `rb_io_write`: `v` as `IO#write` writes it. A `write` of the program's own
+/// gets the very same object.
+pub fn write_value(target: &RubyValue, v: &RubyValue) -> Result<(), Signal> {
+    match direct(target) {
+        Some(_) => write_args(target, std::slice::from_ref(v)).map(|_| ()),
+        None => call_write(target, std::slice::from_ref(v)),
+    }
+}
+
+/// `IO#write` itself: how many bytes the arguments came to.
+pub(super) fn write_args(stream: &RubyValue, args: &[RubyValue]) -> Result<i64, Signal> {
+    // Rendered, then checked, then written: a `to_s` runs before the stream is
+    // looked at.
+    let mut out = Rendering::streaming(stream);
+    for a in args {
+        out.display(a)?;
+    }
+    // One empty String answers before the stream is looked at.
+    if args.len() == 1 && out.bytes.is_empty() {
+        return Ok(0);
+    }
+    write_bytes(stream, &out.bytes)?;
+    Ok((out.sent + out.bytes.len()) as i64)
+}
+
+/// `IO#putc` on `target`.
+pub(crate) fn io_putc(target: &RubyValue, char: &RubyValue) -> Result<(), Signal> {
+    let enc = match char {
+        RubyValue::Str(s) => s.lock().encoding(),
+        _ => crate::encoding::ASCII_8BIT,
+    };
+    let text = crate::string_from_bytes(putc_bytes(char)?, enc);
+    write_value(target, &RubyValue::Str(text))
 }
 
 /// The bytes `putc` writes for its argument: a String's FIRST CHARACTER in
@@ -198,7 +489,7 @@ pub(super) fn blocking_write_all(f: &mut std::fs::File, bytes: &[u8]) -> std::io
 /// the display pipeline's Latin-1 -> UTF-8 promotion), an Integer's low
 /// byte. NUM2CHR for everything else (`putc 2.5` truncates; a `to_str`
 /// duck does NOT apply here -- oracle-verified).
-pub(crate) fn putc_bytes(arg: &RubyValue) -> Result<Vec<u8>, Signal> {
+fn putc_bytes(arg: &RubyValue) -> Result<Vec<u8>, Signal> {
     Ok(match arg {
         RubyValue::Str(s) => {
             let b = s.lock();
@@ -232,6 +523,20 @@ pub(crate) fn putc_bytes(arg: &RubyValue) -> Result<Vec<u8>, Signal> {
 mod tests {
     use super::*;
     use crate::test_support::str_value;
+
+    fn display_bytes(v: &RubyValue, buf: &mut Vec<u8>) -> Result<(), Signal> {
+        let mut out = Rendering::for_target(&RubyValue::Nil);
+        out.display(v)?;
+        buf.extend(out.bytes);
+        Ok(())
+    }
+
+    fn render_puts(args: &[RubyValue], buf: &mut Vec<u8>) -> Result<(), Signal> {
+        let mut out = Rendering::for_target(&RubyValue::Nil);
+        out.puts(args)?;
+        buf.extend(out.bytes);
+        Ok(())
+    }
 
     /// A BINARY-tagged string holding raw bytes -- what `Integer#chr`
     /// (128..=255), `String#b`, and binary IO reads produce.
@@ -359,19 +664,19 @@ mod tests {
     }
 
     #[test]
-    fn write_value_sends_a_binary_strings_raw_bytes_and_counts_them() {
+    fn write_sends_a_binary_strings_raw_bytes_and_counts_them() {
         let (io, path) = temp_file_io("binary");
-        let n = write_value(&io, &bin(&[0x00, 0xb4, 0xff])).unwrap();
+        let n = write_args(&io, &[bin(&[0x00, 0xb4, 0xff])]).unwrap();
         assert_eq!(n, 3);
         assert_eq!(std::fs::read(&path).unwrap(), [0x00, 0xb4, 0xff]);
         let _ = std::fs::remove_file(path);
     }
 
     #[test]
-    fn write_value_counts_a_utf8_strings_bytes_and_renders_non_strings() {
+    fn write_counts_a_utf8_strings_bytes_and_renders_non_strings() {
         let (io, path) = temp_file_io("mixed");
-        assert_eq!(write_value(&io, &str_value("é")).unwrap(), 2);
-        assert_eq!(write_value(&io, &RubyValue::Int(42)).unwrap(), 2);
+        assert_eq!(write_args(&io, &[str_value("é")]).unwrap(), 2);
+        assert_eq!(write_args(&io, &[RubyValue::Int(42)]).unwrap(), 2);
         assert_eq!(std::fs::read(&path).unwrap(), "é42".as_bytes());
         let _ = std::fs::remove_file(path);
     }

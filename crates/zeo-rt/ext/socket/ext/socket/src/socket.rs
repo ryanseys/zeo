@@ -323,7 +323,7 @@ ruby_class! {
     // `#accept_nonblock(exception: true)` -- accept only a connection already
     // pending, answering `[Socket, Addrinfo]` as `#accept` does.
     def "accept_nonblock"(recv, **opts) {
-        let raises = crate::builtins::io::nonblock_raises(opts);
+        let raises = crate::builtins::io::nonblock_raises(opts)?;
         let Some((nfd, storage, alen)) = super::accept_nonblock_fd(fd_of(recv)?)? else {
             return crate::builtins::io::would_block(false, raises, "accept(2)");
         };
@@ -338,7 +338,7 @@ ruby_class! {
     // `#connect_nonblock(sockaddr, exception: true)` -- start a connect and
     // report it in flight rather than waiting for the handshake.
     def "connect_nonblock"(recv, remote_sockaddr, **opts) {
-        let raises = crate::builtins::io::nonblock_raises(opts);
+        let raises = crate::builtins::io::nonblock_raises(opts)?;
         let fd = fd_of(recv)?;
         let sa = sockaddr_bytes(remote_sockaddr)?;
         crate::builtins::io::set_fd_nonblock(fd, true)?;

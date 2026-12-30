@@ -188,7 +188,7 @@ pub(crate) fn reencode_strs(v: &RubyValue, enc: crate::encoding::EncodingId) -> 
 /// and `#ord` answer for a non-Unicode encoding: KOI8-R `\xC1` is 193, not
 /// U+0430's 1072, and EUC-JP `\xA4\xA2` is 42146, not U+3042's 12354. For
 /// UTF-8 the two agree, so the Unicode scalar is used there.
-pub(super) fn char_codepoint(buf: &StrBuf, r: std::ops::Range<usize>) -> i64 {
+pub(crate) fn char_codepoint(buf: &StrBuf, r: std::ops::Range<usize>) -> i64 {
     let seq = &buf.bytes()[r];
     if buf.encoding() == crate::encoding::UTF_8
         && let Ok(s) = std::str::from_utf8(seq)
@@ -716,7 +716,7 @@ pub(super) fn encode_impl(
 }
 
 /// Reads `encode`'s keyword options out of the trailing Hash.
-pub(super) fn parse_encode_opts(
+pub(crate) fn parse_encode_opts(
     hash: Option<&crate::collections::RHash>,
 ) -> Result<crate::encoding::TranscodeOptions, Signal> {
     use crate::encoding::{NewlineMode, TranscodeOptions, XmlMode};

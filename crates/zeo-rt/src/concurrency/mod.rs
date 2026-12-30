@@ -10,6 +10,7 @@ pub(crate) mod coroutine;
 pub(crate) mod ec;
 pub(crate) mod fiber;
 pub mod gvl;
+pub(crate) mod poll;
 pub(crate) mod ractor;
 pub(crate) mod stack_guard;
 pub(crate) mod sync;

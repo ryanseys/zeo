@@ -29,7 +29,7 @@ catalogue; that file is the per-program record.
   - [`Hash.ruby2_keywords_hash`](#hashruby2keywordshash)
   - [`GC`](#gc)
   - [`Fiber`](#fiber)
-  - [`IO#timeout`](#iotimeout)
+  - [`IO` write buffering](#io-write-buffering)
   - [`Module` reflection](#module-reflection)
   - [`Thread`](#thread)
   - [`#source_location` on a row ruby writes in Ruby](#sourcelocation-on-a-row-ruby-writes-in-ruby)
@@ -673,12 +673,19 @@ bounds:
   context (`crate::ec`) that the backtrace walk cannot enter. A terminated
   fiber answers `[]` in CRuby too.
 
-### `IO#timeout`
+### `IO` write buffering
 
-`IO#timeout=` records the value and `#timeout` reads it back, but nothing
-enforces it: CRuby raises `IO::TimeoutError` when a blocking read outlives the
-value, and Zeo's reads block. `nil`, the default, means no timeout in CRuby
-either, so a program that never sets one sees no difference.
+A write to a file, pipe or socket reaches the descriptor before the call
+returns, where CRuby holds it back until `#flush`, `#close` or a full buffer.
+Another process sees it sooner, and three things follow:
+
+- **A write that must fail does so in `#write`**, not in the `#flush` or
+  `#close` after it.
+- **`#syswrite` after `#write` does not warn** `syswrite for buffered IO`,
+  since nothing is buffered.
+- **`#sync` is recorded and changes nothing** for such a stream.
+
+`$stdout` holds back at most an unfinished line.
 
 ### `Module` reflection
 

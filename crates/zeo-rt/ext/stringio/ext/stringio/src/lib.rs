@@ -397,7 +397,7 @@ ruby_class! {
     }
     def "read_nonblock" cfunc (recv, maxlen, buffer?, **opts, &_blk) {
         check_readable(recv)?;
-        let raises = crate::builtins::io::nonblock_raises(opts);
+        let raises = crate::builtins::io::nonblock_raises(opts)?;
         partial_read(recv, maxlen, buffer, raises)
     }
     def "write" (recv, *args, &_block) {
@@ -1115,6 +1115,7 @@ mod tests {
 
     #[test]
     fn gets_returns_lines_then_nil() {
+        crate::globals::seed_default_globals();
         let io = cm("new")(&RubyValue::Nil, &[s("a\nb")], None).unwrap();
         assert_eq!(text(&im("gets")(&io, &[], None).unwrap()), "a\n");
         assert_eq!(text(&im("gets")(&io, &[], None).unwrap()), "b");
@@ -1208,6 +1209,7 @@ mod tests {
 
     #[test]
     fn readlines_collects_every_line() {
+        crate::globals::seed_default_globals();
         let io = cm("new")(&RubyValue::Nil, &[s("a\nb\nc")], None).unwrap();
         let RubyValue::Array(a) = im("readlines")(&io, &[], None).unwrap() else {
             panic!("expected an Array")

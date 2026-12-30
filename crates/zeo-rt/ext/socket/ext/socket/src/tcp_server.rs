@@ -51,7 +51,7 @@ ruby_class! {
     // waiting; otherwise raise `IO::EAGAINWaitReadable` (or answer
     // `:wait_readable` under `exception: false`).
     def "accept_nonblock"(recv, **opts) {
-        let raises = crate::builtins::io::nonblock_raises(opts);
+        let raises = crate::builtins::io::nonblock_raises(opts)?;
         let Some((nfd, _, _)) = super::accept_nonblock_fd(fd_of(recv)?)? else {
             return crate::builtins::io::would_block(false, raises, "accept(2)");
         };

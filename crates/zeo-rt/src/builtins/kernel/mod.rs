@@ -285,12 +285,7 @@ ruby_module! {
     // An Integer writes the low byte (`n & 0xff`); a String writes its first
     // character.
     module_function def "putc"(_recv, arg) {
-        let out = crate::builtins::io::current_stdout();
-        // Shared with `IO#putc`: first character in the string's own
-        // encoding (ONE raw byte for the byte encodings), an Integer's low
-        // byte, NUM2CHR otherwise.
-        let bytes = crate::builtins::io::putc_bytes(arg)?;
-        crate::builtins::io::write_bytes(&out, &bytes)?;
+        crate::builtins::io::io_putc(&crate::builtins::io::current_stdout(), arg)?;
         Ok((*arg).clone())
     }
     // `public_method(:name)` -- a bound Method restricted to the public
@@ -909,8 +904,10 @@ ruby_module! {
     // `Object#display([port])` -- writes `self.to_s` (no newline) to stdout
     // and answers nil. The optional port argument is accepted but ignored
     // (only the process stdout is modeled).
-    def "display"(recv, _arg?) {
-        kernel_print(std::slice::from_ref(recv))
+    def "display"(recv, port?) {
+        let port = port.cloned().unwrap_or_else(crate::builtins::io::current_stdout);
+        crate::builtins::io::write_value(&port, recv)?;
+        Ok(RubyValue::Nil)
     }
     // `Object#!~` -- the negation of `=~`, dispatched to the receiver's own
     // `=~` (so a receiver without one raises NoMethodError, exactly as CRuby
@@ -1252,6 +1249,8 @@ fn copy_via_hook(
     hook: &str,
     freeze: Option<bool>,
 ) -> Result<RubyValue, Signal> {
+    // The runtime's hand-written objects (an IO) keep theirs beside them.
+    crate::value_ivars::copy(original, &copy);
     let hook = Symbol::intern(hook);
     if crate::dispatch::responds_to(copy.class_id(), hook, true) {
         let mut args = vec![original.clone()];

@@ -19,8 +19,8 @@ use encode::*;
 use split::*;
 use subst::*;
 
-pub(crate) use encode::reencode_strs;
 pub use encode::str_value_in_enc;
+pub(crate) use encode::{char_codepoint, parse_encode_opts, reencode_strs};
 pub(crate) use split::split_lines;
 pub(crate) use subst::match_haystack;
 
