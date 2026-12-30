@@ -1145,6 +1145,7 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                 a,
                 zeo_abi::NUMERIC_CLASS
                     | zeo_abi::WEAKREF_CLASS
+                    | zeo_abi::DIGEST_CLASS_CLASS
                     | zeo_abi::STRUCT_CLASS
                     | zeo_abi::DATA_CLASS
                     | zeo_abi::FFI_STRUCT_CLASS

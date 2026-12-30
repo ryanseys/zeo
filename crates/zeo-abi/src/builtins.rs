@@ -45,6 +45,9 @@ pub const NOT_PAYLOAD_ROOTS: &[ClassId] = &[
     // A NAMESPACE slot whose class body is Ruby (see `WEAKREF_CLASS`): there is
     // no native payload to wrap, and its subclasses are ordinary objects.
     WEAKREF_CLASS,
+    // The framework an algorithm written in Ruby plugs into. It holds no
+    // state of its own.
+    DIGEST_CLASS_CLASS,
     // Constructors that already honour the RECEIVER class, so the subclass
     // IS the native type rather than a wrapper around one.
     WEAKMAP_CLASS,
