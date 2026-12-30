@@ -1,0 +1,36 @@
+# The examples of ruby/spec's core/set that zeo does not pass.
+# `cargo xtask spec --write core/set` writes this file.
+add_spec.rb
+  Set#add? raises RuntimeError when called during iteration
+classify_spec.rb
+  Set#classify retains compare_by_identity flag
+compare_by_identity_spec.rb
+  Set#compare_by_identity is not equal to set what does not compare by identity
+  Set#compare_by_identity raises a FrozenError on frozen sets
+divide_spec.rb
+  Set#divide retains compare_by_identity flag
+  Set#divide when passed a block with an arity of 2 yields each two Object to the block
+exclusion_spec.rb
+  Set#^ retains compare_by_identity flag
+flatten_spec.rb
+  ! does not finish
+include_spec.rb
+  Set#include? member equality is checked using both #hash and #eql?
+initialize_spec.rb
+  Set#initialize uses #each on the provided Enumerable if it does not respond to #each_entry
+  Set#initialize uses #each_entry on the provided Enumerable
+intersection_spec.rb
+  Set#& retains compare_by_identity flag
+merge_spec.rb
+  Set#merge raises RuntimeError when called during iteration
+minus_spec.rb
+  Set#- retains compare_by_identity flag
+pretty_print_cycle_spec.rb
+  Set#pretty_print_cycle passes the 'pretty print' representation of a self-referencing Set to the pretty print writer
+replace_spec.rb
+  Set#replace raises RuntimeError when called during iteration
+  Set#replace transfers compare_by_identity flag of the argument if it is a Set
+to_s_spec.rb
+  ! does not finish
+union_spec.rb
+  Set#| retains compare_by_identity flag

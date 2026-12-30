@@ -15,8 +15,8 @@ std::thread_local!(static CATCH_TAGS: std::cell::RefCell<Vec<RubyValue>> = const
 /// previous one -- the fiber ec-swap's slice of this cell (see
 /// `crate::ec`). Oracle-pinned: a `throw` inside a fiber cannot see the
 /// resumer's `catch`.
-pub(crate) fn swap_catch_tags(new: Vec<RubyValue>) -> Vec<RubyValue> {
-    CATCH_TAGS.with(|s| s.replace(new))
+pub(crate) fn swap_catch_tags(other: &mut Vec<RubyValue>) {
+    CATCH_TAGS.with_borrow_mut(|s| std::mem::swap(s, other));
 }
 
 /// `Kernel#catch(tag) { ... }` / `Kernel#throw(tag[, value])`.

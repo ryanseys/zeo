@@ -44,10 +44,7 @@ catalogue; that file is the per-program record.
 - [Not available (native gems)](#not-available-native-gems)
 - [Declined (a CRuby internal, not a missing binding)](#declined-a-cruby-internal-not-a-missing-binding)
 - [Refinements](#refinements)
-- [Required only from a method body](#required-only-from-a-method-body)
-- [Where a nested `require` lands](#where-a-nested-require-lands)
 - [A class written in a `class << self` body](#a-class-written-in-a-class--self-body)
-- [A top-level `return` inside a required file](#a-top-level-return-inside-a-required-file)
 - [`extend` on a class, at runtime](#extend-on-a-class-at-runtime)
 - [`zeo bundle install` works; `bundle exec` and `bundler/setup` do not](#zeo-bundle-install-works-bundle-exec-and-bundlersetup-do-not)
 - [Compiling against an installed gem store](#compiling-against-an-installed-gem-store)
@@ -661,17 +658,20 @@ exception reachable from its own VM error slot; a reference count does not.
 
 ### `Fiber`
 
-The fiber surface is faithful (`test/compiler/builtins/gc_fiber_binding_rows.rb`), with two
-bounds:
+The fiber surface is faithful, `#transfer` between any two fibers included
+(`test/core/thread/fibers_transfer_between_each_other.rb`,
+`what_ends_a_fiber.rb`, `a_fiber_and_what_it_carries.rb`).
 
-- **There is no fiber scheduler.** `.scheduler`/`.current_scheduler` answer
-  nil, `.set_scheduler(nil)` succeeds and any other argument raises
-  `NotImplementedError`, and `.schedule` raises the same `RuntimeError: No
-  scheduler is available!` CRuby raises without one.
-- **`#backtrace`/`#backtrace_locations` answer `[]` for a fiber other than the
-  current one.** A suspended fiber keeps its frames in a saved execution
-  context (`crate::ec`) that the backtrace walk cannot enter. A terminated
-  fiber answers `[]` in CRuby too.
+A fiber scheduler runs what a fiber waits for in `sleep`, `Mutex`, `Queue`,
+`SizedQueue`, `ConditionVariable` and `Thread#join`
+(`test/core/thread/a_scheduler_runs_the_waits_of_its_fibers.rb`,
+`setting_a_fiber_scheduler.rb`), with one bound:
+
+- **A read, a write or a wait for a child process does not reach the
+  scheduler.** `io_wait`, `io_select`, `io_read`, `io_write`, `io_close`,
+  `process_wait`, `address_resolve`, `blocking_operation_wait` and
+  `fiber_interrupt` are never called: the operation blocks the thread and the
+  answer is the same.
 
 ### `IO#timeout`
 
@@ -936,57 +936,6 @@ runtime entry point that tries the refined bodies and then falls back to an
 ordinary send. That cost is paid only where a `using` and a refined name
 actually meet.
 
-## Required only from a method body
-
-A plain `require` that **only a method body** reaches is not compiled in.
-
-```ruby
-def render
-  require "erb"          # not loaded -- raises LoadError when `render` runs
-  ERB.new(@src).result
-end
-```
-
-CRuby loads `erb` when `render` is first called. Zeo has no runtime loader, so
-it must either load the file at program start or not at all, and loading it
-early is worse than it looks: the file lands *ahead* of the requires its own
-file makes at top level, and every lazy dependency is drawn into the binary.
-`rubygems.rb` shows both faults at once — `Gem.use_gemdeps` says
-`require "bundler"`, which ran bundler's `rubygems_ext` against a
-`Gem::Specification` whose class body had not executed yet, and inflated
-`require "rubygems"` from 779K generated lines to 2.69M.
-
-So the call is left alone and becomes a runtime `Kernel#require`. It answers
-`false` if any load-time position did require the library, and otherwise raises
-CRuby's own `LoadError` at the require site — rescuable, and never silently
-wrong output. Compile time discloses it too: a `deferred-require` entry in
-`zeo-gems.json` and one warning per library.
-
-To compile the library in, require it from any position the file's **load**
-executes — the top level, a conditional, a `begin`, a class body:
-
-```ruby
-require "erb"            # now compiled in; the one inside `render` answers false
-```
-
-A `require_relative` is exempt from all of this. It names a file of the same
-program rather than a library boundary, so it is always loaded. One inside a
-method body lands at the **end** of the file that writes it: the method cannot
-run before its own file has finished loading, and the target routinely reopens
-a class that file is still building. irb's `context.rb` requires
-`ext/eval_history.rb` from inside `eval_history=`, and that file pushes onto a
-`NOPRINTING_IVARS` assigned further down `context.rb`.
-
-## Where a nested `require` lands
-
-A `require` that is not a top-level statement -- one under a conditional, in
-a `begin`, in a class body, in a block -- is spliced at the position of the
-statement that holds it, and its file's top level runs at program start
-rather than at the call. A file that means to warn and bail on a missing
-optional dependency therefore does both at startup.
-
-See [the mechanism](../explanation/divergences.md#where-a-nested-require-lands).
-
 ## A class written in a `class << self` body
 
 A `class X` inside `class << self` belongs to the singleton class, which
@@ -995,15 +944,6 @@ the singleton's address; zeo answers `nil`, because no constant path can
 spell the name it builds. The class itself is identical either way.
 
 See [the mechanism](../explanation/divergences.md#a-class-written-in-a-class--self-body).
-
-## A top-level `return` inside a required file
-
-Ruby ends only that file's load and carries on in the requirer. Zeo splices
-required files into their requirer, so the `return` reaches the top level of
-the whole program and ends it. Exit status stays 0 and `at_exit` handlers
-still run.
-
-See [the mechanism](../explanation/divergences.md#a-top-level-return-inside-a-required-file).
 
 ## `extend` on a class, at runtime
 

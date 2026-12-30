@@ -177,7 +177,7 @@ pub unsafe extern "C" fn zeo_rt_ffi_invoke(
     });
     let r = match std::panic::catch_unwind(call) {
         Ok(r) => r,
-        Err(payload) => Err(crate::ffi::panic_signal("FFI call", payload)),
+        Err(payload) => Err(crate::ffi::panic_signal("an FFI call", payload)),
     };
     match r {
         Ok(v) => {
@@ -294,7 +294,7 @@ pub unsafe extern "C" fn zeo_rt_ffi_after_call() -> i32 {
 fn guarded<T>(f: impl FnOnce() -> Result<T, Signal>) -> Result<T, Signal> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(r) => r,
-        Err(payload) => Err(crate::ffi::panic_signal("FFI call", payload)),
+        Err(payload) => Err(crate::ffi::panic_signal("an FFI call", payload)),
     }
 }
 

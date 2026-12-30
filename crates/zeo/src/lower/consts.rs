@@ -152,14 +152,20 @@ pub(crate) fn try_lower(
         // `Name = Struct.new(:a, :b)` with a literal member list compiles to a
         // REAL class, so a member is a struct field an accessor reaches
         // directly instead of an overlay slot reached through a dynamic send.
-        if let Some(members) = defs::as_compiled_struct(&cw.value()) {
+        //
+        // Neither synthesis serves a run-time compile, which has no class table
+        // to put the class in: there `Struct.new` and `Module.new` run as the
+        // ordinary calls they are, and the write names what they answer.
+        let compiled_classes = !hir.mode.is_eval();
+        if compiled_classes && let Some(members) = defs::as_compiled_struct(&cw.value()) {
             return defs::synthesize_struct_class(hir, &name, &members).map(Some);
         }
         // `Name = Module.new { <definitions> }` compiles to the `module Name`
         // it is equivalent to, so a later `include Name` splices a static MRO
         // edge. The synthesis declines a body whose meaning would move with the
         // cref, and that body falls through to the runtime path below.
-        if let Some(body) = defs::as_synthesized_module(&cw.value())
+        if compiled_classes
+            && let Some(body) = defs::as_synthesized_module(&cw.value())
             && let Some(id) = defs::synthesize_module(result, hir, &name, body)?
         {
             return Ok(Some(id));

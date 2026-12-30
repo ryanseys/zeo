@@ -119,7 +119,7 @@ ruby_class! {
     }
     def "close"(recv) {
         let q = recv.as_queue_unchecked();
-        queue_close(&q);
+        queue_close(&q)?;
         Ok(RubyValue::Queue(q))
     }
     def "closed?"(recv) {
@@ -135,7 +135,7 @@ ruby_class! {
     // pusher; it answers the queue, as every Ruby `clear` does.
     def "clear"(recv) {
         let q = live_queue(recv)?;
-        crate::thread::queue_clear(&q);
+        crate::thread::queue_clear(&q)?;
         Ok(RubyValue::Queue(q))
     }
     // Re-init EMPTIES the queue (oracle-pinned), then seeds from an
@@ -143,7 +143,7 @@ ruby_class! {
     private def "initialize" cfunc (recv, *args) {
         let q = recv.as_queue_unchecked();
         crate::thread::queue_mark_initialized(&q);
-        crate::thread::queue_clear(&q);
+        crate::thread::queue_clear(&q)?;
         if let Some(src) = args.first()
             && !src.is_nil()
         {

@@ -2147,6 +2147,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "libc",
  "regex",
  "serde_json",
  "sha2",
@@ -2274,6 +2275,7 @@ dependencies = [
  "libffi",
  "linkme",
  "md-5",
+ "memchr",
  "num-bigint",
  "num-integer",
  "num-traits",

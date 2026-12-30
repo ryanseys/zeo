@@ -40,16 +40,13 @@
 use crate::builtins::enumerable::pack;
 use crate::builtins::{arg_error, arg_int, frozen_error, inherited_row, need_block, type_error};
 use crate::collections::array_new;
-use crate::coroutine::CoroutineResult;
+use crate::fiber::RFiber;
 use crate::dispatch::{raise_stop_iteration, send_value};
 use crate::signal::Signal;
 use crate::value::RubyValue;
 use crate::{RProc, Symbol};
 use parking_lot::Mutex;
-use std::cell::RefCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread::ThreadId;
 use zeo_macros::ruby_class;
 
 /// What `to_enum` captures -- CRuby's `struct enumerator`'s `obj`/`meth`/
@@ -119,12 +116,10 @@ enum EnumSource {
 /// (never held across a fiber switch -- see `get_next_values`).
 #[derive(Default)]
 struct ExternState {
-    /// The thread the iteration fiber is pinned to (set at first
-    /// `next`/`peek`; a fiber can only be resumed where it was created).
-    owner: Option<ThreadId>,
-    /// The live coroutine's key in [`ENUM_FIBERS`]; `None` = not started,
-    /// finished, or cleared by an escaped exception/`rewind`.
-    fiber: Option<u64>,
+    /// The iteration's fiber; `None` = not started, finished, or cleared by
+    /// an escaped exception/`rewind`. Letting go of a suspended one is all it
+    /// takes to dispose of it (see `fiber::reap`).
+    fiber: Option<RFiber>,
     /// `peek`'s cached element (CRuby's `lookahead`): `peek` fills it
     /// without consuming, `next` consumes it before resuming the fiber.
     lookahead: Option<Vec<RubyValue>>,
@@ -136,10 +131,6 @@ struct ExternState {
     /// every subsequent `next` re-raises `StopIteration` carrying it
     /// (CRuby rebuilds a fresh exception each time, from `stop_exc`).
     done: Option<RubyValue>,
-    /// The iteration fiber's own execution context while suspended
-    /// ($!/rescue stack, proc homes, catch tags, backtrace frames) --
-    /// same ec-swap as `fiber.rs` (see `crate::ec`).
-    saved_ec: crate::ec::Ec,
 }
 
 /// The replaceable half of an enumerator: its source plus the
@@ -221,37 +212,6 @@ impl EnumeratorData {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
-
-/// Genuinely the same instantiation as `fiber.rs`'s `FiberCoro` -- the
-/// matching TypeIds are what let a user `Fiber.yield` inside an iterated
-/// block suspend this fiber directly (the coroutine shim's invariant-3
-/// check compares `(Input, Yield)` pairs; the earlier `Vec<RubyValue>`
-/// input CLAIMED this and didn't have it), and what lets
-/// `fiber::terminate_coro` dispose of either kind.
-type EnumCoro = crate::fiber::FiberCoro;
-
-thread_local! {
-    static ENUM_FIBERS: RefCell<crate::fiber::CoroTable> =
-        RefCell::new(crate::fiber::CoroTable::new());
-}
-
-/// The Terminate-protocol drain for this thread's Enumerator iteration
-/// fibers -- `fiber::terminate_thread_fibers`' sibling, called from the
-/// same thread tails.
-pub fn terminate_thread_enum_fibers() {
-    let drained: Vec<EnumCoro> = ENUM_FIBERS.with(|f| {
-        let mut t = f.borrow_mut();
-        let keys: Vec<u64> = t.keys().copied().collect();
-        keys.iter().filter_map(|k| t.remove(k)).collect()
-    });
-    for coro in drained {
-        crate::fiber::terminate_coro(coro);
-    }
-}
-
-/// Process-wide so ids stay unambiguous even if handles travel between
-/// threads (only RESUMING is thread-pinned, not holding).
-static NEXT_ITER_ID: AtomicU64 = AtomicU64::new(1);
 
 /// The one constructor every blockless iteration method funnels through
 /// (`rb_enumeratorize`): captures the receiver, the method to re-invoke,
@@ -469,30 +429,6 @@ fn asked_size(size: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, Signal>
     }
 }
 
-/// Forgets where external iteration had got to, disposing of its fiber.
-pub(crate) fn end_iteration(e: &REnumerator) {
-    let mut st = e.state.lock();
-    if let Some(id) = st.fiber.take() {
-        // Disposed through the Terminate protocol, never by DROPPING the
-        // coroutine: corosensei's drop force-UNWINDS the suspended stack,
-        // and a compiled frame cannot support native unwinding (the abort
-        // reads "failed to initiate panic"). A fiber pinned to ANOTHER
-        // thread can't be removed from here; it is disposed when that
-        // thread's table drops (documented leak-until-thread-exit).
-        if st.owner == Some(std::thread::current().id())
-            && let Some(coro) = ENUM_FIBERS.with(|f| f.borrow_mut().remove(&id))
-        {
-            drop(st);
-            crate::fiber::terminate_coro(coro);
-            st = e.state.lock();
-        }
-    }
-    st.owner = None;
-    st.lookahead = None;
-    st.done = None;
-    st.saved_ec = crate::ec::Ec::default();
-}
-
 /// An Array or other element source of a `Product` or `Chain` on `rewind`.
 fn rewind_source(source: &RubyValue) -> Result<(), Signal> {
     crate::dispatch::check_send(source, Symbol::intern("rewind"), &[]).map(|_| ())
@@ -646,51 +582,34 @@ fn product_walk(
     )
 }
 
-/// Lazily creates the iteration fiber (CRuby's `next_init`) and returns
-/// its table key. The fiber body runs the full internal `each` with the
-/// shuttle block; each yielded tuple crosses back ARITY-PRESERVED as a
-/// fresh Array payload (CRuby's `next_ii` packs `argc/argv` the same
-/// way), and the shuttle's return value is the block's value inside the
-/// iterated method (the value `#feed` injected, else nil).
-fn ensure_fiber(e: &REnumerator) -> Result<u64, Signal> {
-    let mut st = e.state.lock();
-    if let Some(id) = st.fiber {
-        if st.owner != Some(std::thread::current().id()) {
-            return Err(crate::builtins::fiber_error!("fiber called across threads"));
-        }
-        return Ok(id);
-    }
-    let id = NEXT_ITER_ID.fetch_add(1, Ordering::Relaxed);
+/// Lazily creates the iteration fiber (CRuby's `next_init`). Its body runs
+/// the full internal `each` with the shuttle block; each yielded tuple crosses
+/// back ARITY-PRESERVED as a fresh Array payload (CRuby's `next_ii` packs
+/// `argc/argv` the same way), and the shuttle's return value is the block's
+/// value inside the iterated method (the value `#feed` injected, else nil).
+fn ensure_fiber(e: &REnumerator) -> RFiber {
     let source = e.source();
-    let coro: EnumCoro = crate::coroutine::new_fiber(move |first: crate::fiber::FiberInput| {
-        // See `fiber_new`: the coroutine stack needs its own overflow floor.
-        crate::stack_guard::set_floor(crate::stack_guard::fiber_floor_here());
-        // Torn down before the iteration ever ran: nothing to unwind. Any
-        // other first input carries no information here (the fed value only
-        // matters at a suspended `y.yield`).
-        if matches!(first, crate::fiber::FiberInput::Terminate) {
-            return Err(Signal::Terminate);
-        }
-        let shuttle: RProc = RProc::new(|raw: &[RubyValue]| {
-            // `y.yield` suspends, then returns the value `#feed` injected on the
-            // resume (empty resume -> nil), so `got = y.yield(x)` sees it.
-            let fed = match crate::coroutine::yield_current::<crate::fiber::FiberInput, RubyValue>(
-                RubyValue::Array(array_new(raw.to_vec())),
-            ) {
-                None => Vec::new(),
-                Some(crate::fiber::FiberInput::Resume(vals))
-                | Some(crate::fiber::FiberInput::Transfer(vals)) => vals,
-                Some(crate::fiber::FiberInput::Raise(exc)) => return Err(Signal::Raise(exc)),
-                Some(crate::fiber::FiberInput::Terminate) => return Err(Signal::Terminate),
-            };
-            Ok(fed.into_iter().next().unwrap_or(RubyValue::Nil))
-        });
-        internal_each(&source, RubyValue::Proc(shuttle))
-    });
-    ENUM_FIBERS.with(|f| f.borrow_mut().insert(id, coro));
-    st.fiber = Some(id);
-    st.owner = Some(std::thread::current().id());
-    Ok(id)
+    e.state
+        .lock()
+        .fiber
+        .get_or_insert_with(|| {
+            crate::fiber::fiber_for(move |_| {
+                let shuttle = RProc::new(|raw: &[RubyValue]| {
+                    match raw {
+                        // Already what `get_next_values` reads a payload that
+                        // is not an Array as, so it needs no wrapping.
+                        [one] if !matches!(one, RubyValue::Array(_)) => {
+                            crate::fiber::fiber_yield(raw)
+                        }
+                        _ => crate::fiber::fiber_yield(&[RubyValue::Array(array_new(
+                            raw.to_vec(),
+                        ))]),
+                    }
+                });
+                internal_each(&source, RubyValue::Proc(shuttle))
+            })
+        })
+        .clone()
 }
 
 /// Pulls one element (as its arity-preserving value vector), `Ok(None)` at
@@ -717,51 +636,41 @@ pub(crate) fn pull_next(e: &REnumerator) -> Result<Option<Vec<RubyValue>>, Signa
 /// never held across the fiber switch -- the iterated block may touch
 /// this same enumerator (e.g. call `size`).
 fn get_next_values(e: &REnumerator) -> Result<Vec<RubyValue>, Signal> {
-    if let Some(result) = e.state.lock().done.clone() {
+    let mut st = e.state.lock();
+    if let Some(result) = st.done.clone() {
+        drop(st);
         return Err(raise_stop_iteration(result));
     }
-    let id = ensure_fiber(e)?;
-    // Absent from the table means the fiber is the one running right now, so
-    // this `next` came from inside its own iteration and would resume itself.
-    let Some(mut coro) = ENUM_FIBERS.with(|f| f.borrow_mut().remove(&id)) else {
-        return Err(crate::builtins::fiber_error!(
-            "attempt to resume the current fiber"
-        ));
-    };
-    // The same execution-context swap as `Fiber#resume` (fiber.rs): the
-    // iteration runs with its own `$!`/rescue-nesting stack.
     // The fed value (if `#feed` set one) crosses in as the resume payload --
     // the shuttle returns it from the paused `y.yield`. Cleared once consumed.
-    let feed_in: Vec<RubyValue> = e.state.lock().feed.take().into_iter().collect();
-    let caller_ec = crate::ec::swap(std::mem::take(&mut e.state.lock().saved_ec));
-    let outcome = crate::coroutine::resume(&mut coro, crate::fiber::FiberInput::Resume(feed_in));
-    e.state.lock().saved_ec = crate::ec::swap(caller_ec);
-    match outcome {
-        // The shuttle's arity-preserving Array payload -- the normal case.
-        CoroutineResult::Yield(RubyValue::Array(a)) => {
-            ENUM_FIBERS.with(|f| f.borrow_mut().insert(id, coro));
-            let raw = a.lock().to_vec();
-            Ok(raw)
-        }
-        // A `Fiber.yield` from user code inside the iterated `each`
-        // suspends this fiber directly (module docs); its packed payload
-        // surfaces as a single element.
-        CoroutineResult::Yield(other) => {
-            ENUM_FIBERS.with(|f| f.borrow_mut().insert(id, coro));
-            Ok(vec![other])
-        }
-        CoroutineResult::Return(Ok(result)) => {
+    let feed_in = st.feed.take();
+    let running = st.fiber.clone();
+    drop(st);
+    let fiber = running.unwrap_or_else(|| ensure_fiber(e));
+    match crate::fiber::fiber_resume(&fiber, feed_in.as_slice()) {
+        Ok(result) if !crate::fiber::fiber_alive(&fiber) => {
             let mut st = e.state.lock();
             st.fiber = None;
             st.done = Some(result.clone());
             drop(st);
             Err(raise_stop_iteration(result))
         }
+        // The shuttle's arity-preserving Array payload -- the normal case.
+        Ok(RubyValue::Array(a)) => {
+            let raw = a.lock().to_vec();
+            Ok(raw)
+        }
+        // A `Fiber.yield` from user code inside the iterated `each` suspends
+        // this fiber too; its packed payload surfaces as a single element.
+        Ok(other) => Ok(vec![other]),
         // The iteration raised (or leaked a jump): propagate it; the dead
         // fiber is CLEARED, so the following `next` re-inits and RESTARTS
-        // the iteration -- CRuby's own behavior (oracle-verified).
-        CoroutineResult::Return(Err(sig)) => {
-            e.state.lock().fiber = None;
+        // the iteration -- CRuby's own behavior (oracle-verified). A refused
+        // resume (another thread's, or our own caller's) leaves it alone.
+        Err(sig) => {
+            if !crate::fiber::fiber_alive(&fiber) {
+                e.state.lock().fiber = None;
+            }
             Err(sig)
         }
     }
@@ -801,31 +710,11 @@ fn ary2sv(mut vals: Vec<RubyValue>) -> RubyValue {
 /// Drops any external-iteration state (fiber, lookahead, fed value, parked
 /// result) -- the re-init rows discard the position exactly as a fresh
 /// enumerator would start.
-fn clear_iteration(e: &EnumeratorData) {
-    // The coroutine is taken out UNDER the lock but disposed of outside it:
-    // the Terminate resume drops arbitrary values, and a drop that reaches
-    // back into this enumerator must not deadlock on `state`.
-    let coro = {
-        let mut st = e.state.lock();
-        let taken = match st.fiber.take() {
-            Some(id) if st.owner == Some(std::thread::current().id()) => {
-                ENUM_FIBERS.with(|f| f.borrow_mut().remove(&id))
-            }
-            _ => None,
-        };
-        st.owner = None;
-        st.lookahead = None;
-        st.feed = None;
-        st.done = None;
-        st.saved_ec = crate::ec::Ec::default();
-        taken
-    };
-    if let Some(coro) = coro {
-        // A suspended iteration being discarded mid-program (a re-init row)
-        // releases its live values through the Terminate protocol, never a
-        // stack unwind.
-        crate::fiber::terminate_coro(coro);
-    }
+pub(crate) fn clear_iteration(e: &EnumeratorData) {
+    // Dropped outside the lock: what falls with it can reach back into this
+    // enumerator.
+    let dropped = std::mem::take(&mut *e.state.lock());
+    drop(dropped);
 }
 
 /// The FrozenError every re-init row raises on a frozen receiver.
@@ -1430,7 +1319,7 @@ ruby_class! {
             EnumSource::Product { sources } => sources.iter().try_for_each(rewind_source)?,
             _ => {}
         }
-        end_iteration(e);
+        clear_iteration(e);
         Ok(recv.clone())
     }
 

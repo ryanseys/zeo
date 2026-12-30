@@ -1,262 +1,218 @@
-//! `String`'s splitting half: `partition`, the three `split` separator
-//! shapes, `lines`, and the charset-set helpers behind `count`/`delete`/
-//! `squeeze`. The `ruby_class!` rows stay in `mod.rs` and call these by bare
-//! name.
+//! `String#split`, a port of `rb_str_split_m`. The `ruby_class!` row stays in
+//! `mod.rs` and calls this by bare name.
+//!
+//! The fields are stretches of the receiver's own bytes. They are collected as
+//! spans first and made into strings last, so that a run of empty fields at the
+//! end is dropped without ever being built.
+
+use std::ops::Range;
+
+use memchr::memmem;
 
 use super::*;
+use crate::collections::RStr;
 
-/// `partition`/`rpartition`'s three-part split around a String or Regexp
-/// separator: `[before, match, after]`, and (`whole`, `""`, `""`) with the
-/// empty parts on `partition`'s tail / `rpartition`'s head when there's no
-/// match (`from_end` picks which). Char-index based so multibyte input keeps
-/// its boundaries.
-pub(super) fn str_partition(
-    text: &str,
-    enc: crate::encoding::EncodingId,
-    sep: &RubyValue,
-    from_end: bool,
-) -> Result<[RubyValue; 3], Signal> {
-    let husk = crate::regexp::husk_payload(sep);
-    let sep = husk.as_ref().unwrap_or(sep);
-    let span = match sep {
-        RubyValue::Str(needle) => {
-            let needle = needle.lock().to_utf8_lossy().into_owned();
-            if from_end {
-                text.rfind(&needle).map(|b| (b, b + needle.len()))
-            } else {
-                text.find(&needle).map(|b| (b, b + needle.len()))
-            }
-        }
-        RubyValue::Regexp(re) => {
-            let idx = if from_end {
-                crate::regexp_rindex(re, text, None, enc)?
-            } else {
-                crate::regexp_match_index(re, text, enc)?
-            };
-            match idx {
-                RubyValue::Int(ci) => {
-                    // `regexp_*index` answers a CHAR index; recover the match's
-                    // byte span by re-matching the whole string.
-                    let byte_start = text
-                        .char_indices()
-                        .nth(ci as usize)
-                        .map_or(text.len(), |(b, _)| b);
-                    match crate::regexp_match(re, &text[byte_start..], enc)? {
-                        RubyValue::MatchData(m) => {
-                            let matched = crate::matchdata_group(&m, 0);
-                            let len = match &matched {
-                                RubyValue::Str(s) => s.lock().to_utf8_lossy().len(),
-                                _ => 0,
-                            };
-                            Some((byte_start, byte_start + len))
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }
-        }
-        other => {
-            return Err(type_error!(
-                "type mismatch: {} given",
-                crate::builtins::class_name_of(other)
-            ));
-        }
+/// The fields found so far.
+struct Fields {
+    spans: Vec<Range<usize>>,
+    /// The most fields wanted, when the call limits them.
+    limit: Option<usize>,
+    /// How many times the string has been cut. Captures add fields but are
+    /// not cuts.
+    cuts: usize,
+}
+
+impl Fields {
+    /// Records a cut, answering whether the rest of the string is now the
+    /// last field.
+    fn cut(&mut self, span: Range<usize>) -> bool {
+        self.spans.push(span);
+        self.cuts += 1;
+        self.full()
+    }
+
+    fn full(&self) -> bool {
+        self.limit.is_some_and(|limit| self.cuts + 1 >= limit)
+    }
+}
+
+enum Separator {
+    /// Runs of whitespace, any at the front being skipped.
+    Awk,
+    Characters,
+    Text(RStr),
+    Regexp(crate::RRegexp),
+}
+
+/// A separator given as text: a lone space means [`Separator::Awk`] and
+/// nothing at all means every character.
+fn text_separator(text: RStr) -> Separator {
+    let buf = text.lock();
+    if buf.is_empty() {
+        return Separator::Characters;
+    }
+    if buf.encoding().ascii_at(buf.bytes()) == Some((b' ', buf.bytesize())) {
+        return Separator::Awk;
+    }
+    drop(buf);
+    Separator::Text(text)
+}
+
+fn separator(arg: Option<&RubyValue>) -> Result<Separator, Signal> {
+    let pattern = match arg {
+        Some(v) if !v.is_nil() => pattern_arg(v)?,
+        _ => match crate::globals::global_get(crate::boxes::current_box(), "$;") {
+            RubyValue::Nil => return Ok(Separator::Awk),
+            fs => match pattern_arg(&fs) {
+                Ok(pattern) => pattern,
+                Err(_) => return Err(type_error!("value of $; must be String or Regexp")),
+            },
+        },
     };
-    // Every part is a slice of the RECEIVER, so it comes back in the
-    // receiver's own encoding rather than the engine's decoded UTF-8.
-    let part = |s: &str| crate::builtins::string::str_value_in_enc(enc, s);
-    Ok(match span {
-        Some((start, end)) => [
-            part(&text[..start]),
-            part(&text[start..end]),
-            part(&text[end..]),
-        ],
-        None if from_end => [part(""), part(""), part(text)],
-        None => [part(text), part(""), part("")],
-    })
-}
-
-/// The `count`/`delete` char-set arguments as `(chars, negated)` specs: a
-/// leading `^` negates (a bare `"^"` stays literal), `a-z` expands to a
-/// range. Zero arguments is CRuby's `ArgumentError`.
-pub(super) fn charset_specs(
-    args: &[RubyValue],
-) -> Result<Vec<(std::collections::HashSet<char>, bool)>, Signal> {
-    crate::builtins::check_arity(args.len(), 1, None)?;
-    args.iter()
-        .map(|a| {
-            let spec = convert::to_rstr(a)?.lock().to_utf8_lossy().into_owned();
-            let (negated, body) = match spec.strip_prefix('^') {
-                Some(rest) if !rest.is_empty() => (true, rest.to_string()),
-                _ => (false, spec),
-            };
-            Ok((expand_charset(&body).into_iter().collect(), negated))
-        })
-        .collect()
-}
-
-/// Whether `c` belongs to EVERY char-set spec (CRuby's intersection rule for
-/// the multi-argument `count`/`delete` forms).
-pub(super) fn in_all_charsets(c: char, sets: &[(std::collections::HashSet<char>, bool)]) -> bool {
-    sets.iter()
-        .all(|(set, negated)| set.contains(&c) != *negated)
-}
-
-/// `split`'s whitespace (awk) mode: leading whitespace skipped, fields split
-/// on whitespace runs. A positive `limit` keeps the tail (internal
-/// whitespace and all) whole as the final field.
-pub(super) fn awk_split(text: &str, limit: i64) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let n = chars.len();
-    // `limit == 1`: no splitting at all, the whole string is the one field.
-    if limit == 1 {
-        return if n == 0 {
-            Vec::new()
-        } else {
-            vec![text.to_string()]
-        };
-    }
-    let mut fields: Vec<String> = Vec::new();
-    let mut i = 0;
-    // Leading whitespace is always skipped in awk mode.
-    while i < n && chars[i].is_whitespace() {
-        i += 1;
-    }
-    while i < n {
-        // At the field cap the remainder (from here, verbatim -- the whitespace
-        // before it was already skipped) is the final field.
-        if limit > 0 && (fields.len() as i64) + 1 >= limit {
-            fields.push(chars[i..].iter().collect());
-            return fields;
+    match pattern {
+        Pattern::Text(text) => {
+            refuse_broken(&text)?;
+            Ok(text_separator(text))
         }
-        let beg = i;
-        while i < n && !chars[i].is_whitespace() {
-            i += 1;
-        }
-        fields.push(chars[beg..i].iter().collect());
-        while i < n && chars[i].is_whitespace() {
-            i += 1;
-        }
+        // `/x/` with nothing special in it is just the text, except that
+        // `/ /` splits on each space.
+        Pattern::Regexp(re) => match re.source.as_str() {
+            "" => Ok(Separator::Characters),
+            " " => Ok(Separator::Text(crate::string_new(" ".to_string()))),
+            _ => Ok(Separator::Regexp(re)),
+        },
     }
-    // A non-zero limit keeps ONE trailing empty field when the string ended with
-    // whitespace (`limit == 0` drops trailing empties, CRuby's default).
-    if limit != 0 && n > 0 && chars[n - 1].is_whitespace() {
-        fields.push(String::new());
-    }
-    fields
 }
 
-/// Wraps a list of split fields as a Ruby `Array` of `String`s.
-pub(super) fn str_array(parts: Vec<String>) -> RubyValue {
-    RubyValue::Array(crate::array_new(parts.into_iter().map(str_value).collect()))
-}
-
-/// `each_line(sep)`: like `split_lines` but on an arbitrary separator, each
-/// piece keeping its trailing separator.
-/// `lines`/`each_line`'s shared split: an optional `sep` positional and a
-/// `chomp:` keyword (a trailing Hash). Split keeps the separator unless chomped;
-/// the default separator also strips a preceding `\r` when chomping.
-/// Over BYTES, tagging every line with the receiver's own encoding: a binary
-/// string's lines are binary strings holding the same bytes, and a separator
-/// is matched as the bytes it is written with.
-pub(super) fn lines_from_args(
-    bytes: &[u8],
-    enc: crate::encoding::EncodingId,
+pub(super) fn split(
+    recv: &RubyValue,
+    s: &RStr,
     sep: Option<&RubyValue>,
-    opts: Option<&RubyValue>,
-) -> Vec<RubyValue> {
-    // `chomp:` is a flag, so any truthy value arms it -- not `true` alone.
-    let mut chomp = false;
-    if let Some(RubyValue::Hash(h)) = opts {
-        chomp = crate::hash_get(h, &RubyValue::Symbol(crate::Symbol::intern("chomp"))).truthy();
-    }
-    let sep: Vec<u8> = match sep {
-        Some(RubyValue::Str(s)) => s.lock().bytes().to_vec(),
-        _ => b"\n".to_vec(),
+    limit: Option<&RubyValue>,
+    block: Option<&RubyValue>,
+) -> Result<RubyValue, Signal> {
+    let limit = match limit {
+        None => 0,
+        Some(v) => convert::to_c_int(v)?,
     };
-    let line = |b: &[u8]| RubyValue::Str(crate::string_from_bytes(b.to_vec(), enc));
-    // PARAGRAPH MODE: an empty separator is not "no separator" -- ruby splits
-    // on a blank line, keeping the "\n\n" that ended each paragraph and then
-    // DISCARDING any further consecutive newlines, so "a\n\n\nb" is
-    // ["a\n\n", "b"].
-    if sep.is_empty() {
-        let mut out = Vec::new();
-        let (mut start, mut i) = (0usize, 0usize);
-        while i < bytes.len() {
-            if bytes[i] == b'\n' && bytes.get(i + 1) == Some(&b'\n') {
-                let mut end = i + 2;
-                // Every additional newline belongs to the SEPARATOR run and is
-                // dropped, not carried into the next paragraph.
-                while bytes.get(end) == Some(&b'\n') {
-                    end += 1;
-                }
-                let piece = if chomp {
-                    &bytes[start..i]
-                } else {
-                    &bytes[start..i + 2]
-                };
-                out.push(line(piece));
-                start = end;
-                i = end;
-            } else {
-                i += 1;
+    let mut fields = Fields {
+        spans: Vec::new(),
+        limit: usize::try_from(limit).ok().filter(|n| *n > 0),
+        cuts: 0,
+    };
+    let buf;
+    if limit == 1 {
+        buf = s.lock().clone();
+        if !buf.is_empty() {
+            fields.spans.push(0..buf.bytesize());
+        }
+    } else {
+        let sep = separator(sep)?;
+        buf = s.lock().clone();
+        let rest = match &sep {
+            Separator::Awk => split_awk(&buf, &mut fields)?,
+            Separator::Characters => split_characters(s, &buf, &mut fields)?,
+            Separator::Text(text) => split_text(s, &buf, text, &mut fields)?,
+            Separator::Regexp(re) => split_regexp(s, re, &mut fields)?,
+        };
+        let size = buf.bytesize();
+        if size > 0 && (fields.limit.is_some() || size > rest || limit < 0) {
+            fields.spans.push(rest..size);
+        }
+        if limit == 0 {
+            let kept = fields.spans.iter().rposition(|span| !span.is_empty());
+            fields.spans.truncate(kept.map_or(0, |i| i + 1));
+        }
+    }
+    let parts = fields.spans.into_iter().map(|span| new_str(buf.part(span)));
+    match block {
+        None => Ok(RubyValue::Array(crate::array_new(parts.collect()))),
+        Some(block) => {
+            for part in parts {
+                crate::dispatch::send_value(block, crate::symbol::wk::call(), &[part], None)?;
             }
+            Ok(recv.clone())
         }
-        if start < bytes.len() {
-            out.push(line(&bytes[start..]));
-        }
-        return out;
     }
-    let mut pieces: Vec<&[u8]> = Vec::new();
-    let mut rest = bytes;
-    while let Some(i) = find_bytes(rest, &sep) {
-        let end = i + sep.len();
-        pieces.push(&rest[..end]);
-        rest = &rest[end..];
-    }
-    if !rest.is_empty() {
-        pieces.push(rest);
-    }
-    pieces
-        .into_iter()
-        .map(|l| {
-            let cut = if chomp {
-                let l = l.strip_suffix(sep.as_slice()).unwrap_or(l);
-                if sep.as_slice() == b"\n" {
-                    l.strip_suffix(b"\r".as_slice()).unwrap_or(l)
-                } else {
-                    l
+}
+
+fn split_awk(buf: &StrBuf, fields: &mut Fields) -> Result<usize, Signal> {
+    let (bytes, enc) = (buf.bytes(), buf.encoding());
+    let ascii = buf.ascii_only();
+    let space = |code: u32| matches!(code, 0x09..=0x0D | 0x20);
+    let (mut beg, mut at) = (0, 0);
+    let mut skipping = true;
+    while at < bytes.len() {
+        let (code, n) = if ascii {
+            (u32::from(bytes[at]), 1)
+        } else {
+            code_at(enc, &bytes[at..])?
+        };
+        match (skipping, space(code)) {
+            (true, true) => beg = at + n,
+            (true, false) => {
+                skipping = false;
+                if fields.full() {
+                    break;
                 }
-            } else {
-                l
-            };
-            line(cut)
-        })
-        .collect()
+            }
+            (false, true) => {
+                fields.cut(beg..at);
+                skipping = true;
+                beg = at + n;
+            }
+            (false, false) => {}
+        }
+        at += n;
+    }
+    Ok(beg)
 }
 
-/// The first position of `needle` in `hay`. `needle` is never empty here --
-/// an empty separator is paragraph mode, which never reaches this.
-fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
-}
-
-/// `lines`' separator-keeping splitter.
-/// Split into lines, KEEPING each terminating newline (a trailing fragment
-/// with no newline is still a line) -- `String#each_line`/`#lines`, and
-/// `File.readlines`, which is the same rule applied to a whole file.
-pub(crate) fn split_lines(text: &str) -> Vec<RubyValue> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for c in text.chars() {
-        cur.push(c);
-        if c == '\n' {
-            out.push(RubyValue::Str(crate::string_new(std::mem::take(&mut cur))));
+fn split_characters(s: &RStr, buf: &StrBuf, fields: &mut Fields) -> Result<usize, Signal> {
+    refuse_broken(s)?;
+    for (at, c) in crate::enc::char_iter(buf.bytes(), buf.encoding()) {
+        if fields.cut(at..at + c.len) {
+            return Ok(at + c.len);
         }
     }
-    if !cur.is_empty() {
-        out.push(RubyValue::Str(crate::string_new(cur)));
+    Ok(buf.bytesize())
+}
+
+fn split_text(s: &RStr, buf: &StrBuf, sep: &RStr, fields: &mut Fields) -> Result<usize, Signal> {
+    refuse_broken(s)?;
+    let sep = sep.lock().clone();
+    let enc = common_encoding(buf, &sep)?;
+    let bytes = buf.bytes();
+    let finder = memmem::Finder::new(sep.bytes());
+    let (mut beg, mut from) = (0, 0);
+    while let Some(hit) = finder.find(&bytes[from..]) {
+        let at = from + hit;
+        if !buf.byte_per_char() && !enc.is_boundary(bytes, at) {
+            from = at + 1;
+            continue;
+        }
+        let span = beg..at;
+        beg = at + sep.bytesize();
+        from = beg;
+        if fields.cut(span) {
+            break;
+        }
     }
-    out
+    Ok(beg)
+}
+
+fn split_regexp(s: &RStr, re: &crate::RRegexp, fields: &mut Fields) -> Result<usize, Signal> {
+    let mut beg = 0;
+    each_match(s, re, |groups| {
+        let whole = groups[0].clone().expect("group 0 is the whole match");
+        // An empty match where a field begins cuts nothing off.
+        if whole.is_empty() && whole.start == beg {
+            return Ok(true);
+        }
+        let full = fields.cut(beg..whole.start);
+        beg = whole.end;
+        fields.spans.extend(groups[1..].iter().flatten().cloned());
+        Ok(!full)
+    })?;
+    Ok(beg)
 }

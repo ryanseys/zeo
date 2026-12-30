@@ -1,0 +1,58 @@
+# The examples of ruby/spec's core/objectspace that zeo does not pass.
+# `cargo xtask spec --write core/objectspace` writes this file.
+_id2ref_spec.rb
+  ObjectSpace._id2ref is deprecated
+define_finalizer_spec.rb
+  ObjectSpace.define_finalizer accepts an object and a block
+  ObjectSpace.define_finalizer accepts an object and a bound method
+  ObjectSpace.define_finalizer accepts an object and a callable
+  ObjectSpace.define_finalizer accepts an object and a proc
+  ObjectSpace.define_finalizer calls a finalizer defined in a finalizer running at exit
+  ObjectSpace.define_finalizer defines same finalizer only once
+  ObjectSpace.define_finalizer raises ArgumentError trying to define a finalizer on a non-reference
+  ObjectSpace.define_finalizer returns the defined finalizer
+  ObjectSpace.define_finalizer warns if the finalizer has the object as the receiver
+  ObjectSpace.define_finalizer warns if the finalizer is a method bound to the receiver
+  ObjectSpace.define_finalizer warns if the finalizer was a block in the receiver
+  ObjectSpace.define_finalizer when $VERBOSE is not nil warns if an exception is raised in finalizer
+each_object_spec.rb
+  ObjectSpace.each_object calls the block once for each class, module in the Ruby process
+  ObjectSpace.each_object calls the block once for each living, non-immediate object in the Ruby process
+  ObjectSpace.each_object finds an object captured in an at_exit handler
+  ObjectSpace.each_object finds an object captured in finalizer
+  ObjectSpace.each_object finds an object stored in a fiber local
+  ObjectSpace.each_object finds an object stored in a global variable
+  ObjectSpace.each_object finds an object stored in a hash key
+  ObjectSpace.each_object finds an object stored in a hash value
+  ObjectSpace.each_object finds an object stored in a local variable
+  ObjectSpace.each_object finds an object stored in a local variable captured in a Kernel#binding
+  ObjectSpace.each_object finds an object stored in a local variable captured in a Proc#binding
+  ObjectSpace.each_object finds an object stored in a local variable captured in a block explicitly
+  ObjectSpace.each_object finds an object stored in a local variable captured in a block implicitly
+  ObjectSpace.each_object finds an object stored in a local variable captured in by a method defined with a block
+  ObjectSpace.each_object finds an object stored in a local variable set in a binding manually
+  ObjectSpace.each_object finds an object stored in a second-level constant
+  ObjectSpace.each_object finds an object stored in a thread local
+  ObjectSpace.each_object finds an object stored in a top-level constant
+  ObjectSpace.each_object finds an object stored in an array
+  ObjectSpace.each_object finds an object stored in an instance variable
+  ObjectSpace.each_object on singleton classes does not walk hidden metaclasses
+  ObjectSpace.each_object on singleton classes walks singleton classes
+  ObjectSpace.each_object returns an enumerator if not given a block
+  ObjectSpace.each_object walks a class and its normal descendants when passed the class's singleton class
+undefine_finalizer_spec.rb
+  ObjectSpace.undefine_finalizer should not remove finalizers for a frozen object
+  ObjectSpace.undefine_finalizer should raise when removing finalizers for a frozen object
+weakkeymap/element_reference_spec.rb
+  ObjectSpace::WeakKeyMap#[] compares key via #hash first
+  ObjectSpace::WeakKeyMap#[] compares keys with #eql? semantics
+  ObjectSpace::WeakKeyMap#[] compares keys with the same #hash value via #eql?
+  ObjectSpace::WeakKeyMap#[] finds a value via an identical key even when its #eql? isn't reflexive
+weakkeymap/element_set_spec.rb
+  ObjectSpace::WeakKeyMap#[]= requires the keys to implement #hash
+weakmap/delete_spec.rb
+  ObjectSpace::WeakMap#delete calls supplied block if the key is not found
+weakmap/inspect_spec.rb
+  ObjectSpace::WeakMap#inspect displays object pointers in output
+weakmap_spec.rb
+  ObjectSpace::WeakMap includes Enumerable

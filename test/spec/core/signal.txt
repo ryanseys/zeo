@@ -1,0 +1,4 @@
+# The examples of ruby/spec's core/signal that zeo does not pass.
+# `cargo xtask spec --write core/signal` writes this file.
+trap_spec.rb
+  Signal.trap is possible to create a new Thread when the handler runs

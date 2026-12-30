@@ -299,18 +299,37 @@ impl Compiler {
             .classes
             .iter()
             .map(|ci| {
-                ci.class_body_stmts
-                    .iter()
-                    .filter_map(|&n| match &self.hir[n] {
-                        crate::hir::HirNode::ConstWrite {
-                            scope: None, name, ..
-                        } => Some(name.clone()),
-                        _ => None,
-                    })
-                    .collect()
+                let mut names = FSet::default();
+                for &n in &ci.class_body_stmts {
+                    self.collect_const_writes(n, &mut names);
+                }
+                names
             })
             .collect();
         self.direct_const_defs = Some(defs);
+    }
+
+    /// The names `node` writes as bare constants of the scope it stands in,
+    /// however deep: `begin; X = 2; end` and `list.each { X = 2 }` write the
+    /// same `X` a statement of their own would. A write that never runs costs
+    /// nothing, because a read goes on to the enclosing scopes by itself.
+    fn collect_const_writes(&self, node: crate::hir::NodeId, names: &mut FSet<String>) {
+        use crate::hir::HirNode;
+        match &self.hir[node] {
+            HirNode::ClassDef { .. } | HirNode::DefMethod { .. } => return,
+            HirNode::ConstWrite {
+                scope: None, name, ..
+            } => {
+                names.insert(name.clone());
+            }
+            HirNode::MultiWrite { targets, .. } => targets.for_each_target(&mut |t| {
+                if let crate::hir::MultiTarget::Const(name) = t {
+                    names.insert(name.clone());
+                }
+            }),
+            _ => {}
+        }
+        self.hir[node].for_each_child(&mut |c| self.collect_const_writes(c, names));
     }
 
     /// `cref_of` as a borrowed slice, alloc-free -- valid only after

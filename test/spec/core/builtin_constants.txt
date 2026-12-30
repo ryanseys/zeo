@@ -1,0 +1,19 @@
+# The examples of ruby/spec's core/builtin_constants that zeo does not pass.
+# `cargo xtask spec --write core/builtin_constants` writes this file.
+builtin_constants_spec.rb
+  RUBY_COPYRIGHT is frozen
+  RUBY_DESCRIPTION is frozen
+  RUBY_ENGINE is frozen
+  RUBY_ENGINE_VERSION is frozen
+  RUBY_PLATFORM is frozen
+  RUBY_RELEASE_DATE is frozen
+  RUBY_REVISION is frozen
+  RUBY_VERSION is frozen
+  Ruby::COPYRIGHT is equal to RUBY_COPYRIGHT
+  Ruby::DESCRIPTION is equal to RUBY_DESCRIPTION
+  Ruby::ENGINE is equal to RUBY_ENGINE
+  Ruby::ENGINE_VERSION is equal to RUBY_ENGINE_VERSION
+  Ruby::PLATFORM is equal to RUBY_PLATFORM
+  Ruby::RELEASE_DATE is equal to RUBY_RELEASE_DATE
+  Ruby::REVISION is equal to RUBY_REVISION
+  Ruby::VERSION is equal to RUBY_VERSION

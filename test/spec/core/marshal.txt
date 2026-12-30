@@ -1,0 +1,104 @@
+# The examples of ruby/spec's core/marshal that zeo does not pass.
+# `cargo xtask spec --write core/marshal` writes this file.
+dump_spec.rb
+  Marshal.dump ignores the recursion limit if the limit is negative
+  Marshal.dump raises an ArgumentError when the recursion limit is exceeded
+  Marshal.dump when passed an IO calls binmode when it's defined
+  Marshal.dump when passed an IO returns the IO-Object
+  Marshal.dump when passed an IO writes the serialized data to the IO-Object
+  Marshal.dump with a Bignum uses object links for objects repeatedly dumped
+  Marshal.dump with a Class dumps a class with multibyte characters in name
+  Marshal.dump with a Complex uses object links for objects repeatedly dumped
+  Marshal.dump with a Hash dumps a Hash subclass with compare_by_identity
+  Marshal.dump with a Hash dumps a Hash with compare_by_identity
+  Marshal.dump with a Hash dumps a Hash with compare_by_identity and registers the "Hash" symbol in the link table
+  Marshal.dump with a Hash dumps an extended Hash
+  Marshal.dump with a Module dumps a Module nested in an anonymous Module once it is reachable through a constant path
+  Marshal.dump with a Module dumps a module with multibyte characters in name
+  Marshal.dump with a Rational uses object links for objects repeatedly dumped
+  Marshal.dump with a Regexp dumps a Regexp in another encoding
+  Marshal.dump with a Regexp dumps a Regexp subclass
+  Marshal.dump with a Regexp dumps a Regexp subclass with instance variables
+  Marshal.dump with a Regexp dumps a Regexp with instance variables
+  Marshal.dump with a Regexp dumps a UTF-8 Regexp
+  Marshal.dump with a Regexp dumps a binary Regexp
+  Marshal.dump with a Regexp dumps an ascii-compatible Regexp
+  Marshal.dump with a Regexp dumps an extended Regexp
+  Marshal.dump with a Regexp dumps an extended Regexp subclass
+  Marshal.dump with a Regexp ignores overridden name method when dumps a Regexp subclass
+  Marshal.dump with a String dumps a String extended with a Module
+  Marshal.dump with a String dumps a String subclass extended with a Module
+  Marshal.dump with a Struct adds instance variables after the object itself into the objects table
+  Marshal.dump with a Struct dumps a Struct with instance variables
+  Marshal.dump with a Struct dumps an extended Struct
+  Marshal.dump with a Symbol dumps a binary encoded Symbol
+  Marshal.dump with a Symbol dumps an encoded Symbol
+  Marshal.dump with a Symbol dumps multiple Symbols sharing the same encoding
+  Marshal.dump with a Time adds instance variables before the object itself into the objects table
+  Marshal.dump with a Time dumps a Time subclass with multibyte characters in name
+  Marshal.dump with a Time raises TypeError with an anonymous Time subclass
+  Marshal.dump with a Time uses object links for objects repeatedly dumped
+  Marshal.dump with an Array dumps an extended Array
+  Marshal.dump with an Exception adds instance variables after the object itself into the objects table
+  Marshal.dump with an Exception contains the filename in the backtrace
+  Marshal.dump with an Exception dumps an empty Exception
+  Marshal.dump with an Exception dumps the cause for the exception
+  Marshal.dump with an Exception uses object links for objects repeatedly dumped
+  Marshal.dump with an Object dumps an Object with a non-US-ASCII instance variable
+  Marshal.dump with an Object raises TypeError if an Object extends an anonymous module
+  Marshal.dump with an Object raises TypeError if an Object has a singleton class and singleton instance variables
+  Marshal.dump with an object responding to #_dump Core library classes with #_dump returning a String with instance variables indexes instance variables and then a Time object itself
+  Marshal.dump with an object responding to #_dump adds instance variables of a dumped String before the object itself into the objects table
+  Marshal.dump with an object responding to #_dump favors marshal_dump over _dump
+  Marshal.dump with an object responding to #_dump indexes instance variables of a String returned by #_dump at first and then indexes the object itself
+  Marshal.dump with an object responding to #_dump raises a TypeError if _dump returns a non-string
+load_spec.rb
+  Marshal.load for a Class raises ArgumentError if given the name of a non-Module
+  Marshal.load for a Float loads a Float -5.1867345e-22
+  Marshal.load for a Float loads a Float 1.1867345e+22
+  Marshal.load for a Float loads a Float 1.3
+  Marshal.load for a Hash does not leak the extending module to nested objects when loading an extended Hash
+  Marshal.load for a Hash isolates extending modules between an extended Hash and a nested object extended with another module
+  Marshal.load for a Hash preserves compare_by_identity behaviour
+  Marshal.load for a Hash preserves compare_by_identity behaviour for a Hash subclass
+  Marshal.load for a Module loads an old module
+  Marshal.load for a Module raises ArgumentError if given the name of a non-Class
+  Marshal.load for a Regexp preserves Regexp encoding
+  Marshal.load for a String does not leak the extending module to instance variables when loading an extended String
+  Marshal.load for a String isolates extending modules between an extended String and an instance variable extended with another module
+  Marshal.load for a String sets binmode if it is loading through StringIO stream
+  Marshal.load for a Struct does not call initialize on the unmarshaled struct
+  Marshal.load for a Struct does not leak the extending module to member objects when loading an extended Struct
+  Marshal.load for a Struct isolates extending modules between an extended Struct and a member object extended with another module
+  Marshal.load for a Symbol loads a binary encoded Symbol
+  Marshal.load for a Symbol loads an encoded Symbol
+  Marshal.load for a Time keeps the zone
+  Marshal.load for a Time loads serialized instance variables
+  Marshal.load for a user object that extends a core type other than Object or BasicObject raises ArgumentError if the resulting class does not extend the same type
+  Marshal.load for a wrapped C pointer loads
+  Marshal.load for a wrapped C pointer raises TypeError when the local class is missing _load_data
+  Marshal.load for an Array does not leak the extending module to nested elements when loading an extended Array
+  Marshal.load for an Array isolates extending modules between an extended Array and a nested element extended with another module
+  Marshal.load for an Integer loads 0
+  Marshal.load for an Object loads an Object with a non-US-ASCII instance variable
+  Marshal.load for an Object raises ArgumentError if the object from an 'o' stream is not dumpable as 'o' type user class
+  Marshal.load for an object extended with a module raises ArgumentError when the extending constant is a Class instead of a Module
+  Marshal.load for an object extended with a module raises ArgumentError when the extending module does not exist
+  Marshal.load for an object responding to #marshal_dump and #marshal_load extends the module before calling #marshal_load on a user-marshaled object
+  Marshal.load loads a Float 1.0799999999999912
+  Marshal.load loads a Float 8323434.342
+  Marshal.load loads an array containing objects having _dump method, and with proc
+  Marshal.load loads an array containing objects having marshal_dump method, and with proc
+  Marshal.load raises EOFError on loading an empty file
+  Marshal.load raises an ArgumentError when the dumped class is missing
+  Marshal.load raises an ArgumentError with full constant name when the dumped constant is missing
+  Marshal.load when a class does not exist in the namespace raises an ArgumentError
+  Marshal.load when called with a proc call the proc with extended objects
+  Marshal.load when called with a proc calls the proc for recursively visited data
+  Marshal.load when called with a proc loads an Array with proc
+  Marshal.load when called with freeze: true deep freezing deduplicates frozen strings
+  Marshal.load when called with freeze: true does not call freeze method
+  Marshal.load when called with freeze: true does not freeze classes
+  Marshal.load when called with freeze: true does not freeze modules
+  Marshal.load when called with freeze: true returns frozen object even if object does not respond to freeze method
+  Marshal.load when called with freeze: true when called with a proc call the proc with frozen objects

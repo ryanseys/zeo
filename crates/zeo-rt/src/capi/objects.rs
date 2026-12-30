@@ -62,7 +62,7 @@ pub unsafe extern "C" fn zeo_rt_class_new_instance(
             super::leakcheck::consumed(unsafe { &*blk });
             Some(unsafe { std::ptr::read(blk) })
         };
-        let init =
+        let init = ||
             crate::dispatch::send_value(&alloc, crate::Symbol::intern("initialize"), args, block)
                 .map(|_| alloc);
         return status_out(init, out);
@@ -70,7 +70,7 @@ pub unsafe extern "C" fn zeo_rt_class_new_instance(
     // A `None` with a parked signal is a REFUSAL (an undef'd allocator, or a
     // raise inside one), not an invitation to allocate the compiled shape.
     if let Some(sig) = crate::signal::take_pending() {
-        return status_out(Err(sig), out);
+        return status_out(|| Err(sig), out);
     }
     let layout = match compiled_object::layout_of(id) {
         Some(l) => l,
@@ -88,8 +88,10 @@ pub unsafe extern "C" fn zeo_rt_class_new_instance(
         Some(unsafe { std::ptr::read(blk) })
     };
     let obj = CompiledObject::alloc(id, layout);
-    let init: Result<RubyValue, Signal> =
-        crate::dispatch::run_initialize(id, &obj, args, block).map(|()| RubyValue::Object(obj));
+    let init = || {
+        crate::dispatch::run_initialize(id, &obj, args, block)?;
+        Ok(RubyValue::Object(obj))
+    };
     status_out(init, out)
 }
 
@@ -113,14 +115,14 @@ pub unsafe extern "C" fn zeo_rt_class_new_instance_cached(
     let id = ClassId(cid);
     if let Some(alloc) = crate::capi_hooks::c_allocate(id) {
         let (args, block) = unsafe { super::dispatch::call_views(argv, argc, blk) };
-        let init =
+        let init = ||
             crate::dispatch::send_value(&alloc, crate::Symbol::intern("initialize"), args, block)
                 .map(|_| alloc);
         return status_out(init, out);
     }
     let (args, block) = unsafe { super::dispatch::call_views(argv, argc, blk) };
     status_out(
-        crate::dispatch::class_new_cached(site, id, args, block),
+        || crate::dispatch::class_new_cached(site, id, args, block),
         out,
     )
 }
@@ -224,7 +226,7 @@ pub unsafe extern "C" fn zeo_rt_attr_read(
     }
     let name = crate::Symbol::from_u32(sym);
     status_out(
-        crate::dispatch::send_value_explicit_in(0, r, name, &[], None, caller),
+        || crate::dispatch::send_value_explicit_in(0, r, name, &[], None, caller),
         out,
     )
 }
@@ -266,7 +268,7 @@ pub unsafe extern "C" fn zeo_rt_attr_write(
     }
     let name = crate::Symbol::from_u32(sym);
     status_out(
-        crate::dispatch::send_value_explicit_in(
+        || crate::dispatch::send_value_explicit_in(
             0,
             r,
             name,
@@ -301,20 +303,22 @@ pub unsafe extern "C" fn zeo_rt_const_get_at(
     name_len: usize,
     out: *mut RubyValue,
 ) -> i32 {
-    let name = unsafe { super::str_slice(name, name_len) };
-    match crate::constants::const_get(owner, name) {
-        Some(v) => {
-            super::leakcheck::created(&v);
-            unsafe { out.write(v) };
-            STATUS_OK
+    super::dispatch::caught(|| {
+        let name = unsafe { super::str_slice(name, name_len) };
+        match crate::constants::const_get(owner, name) {
+            Some(v) => {
+                super::leakcheck::created(&v);
+                unsafe { out.write(v) };
+                STATUS_OK
+            }
+            None => {
+                crate::signal::set_pending(crate::builtins::name_error!(
+                    "uninitialized constant {name}"
+                ));
+                STATUS_SIGNAL
+            }
         }
-        None => {
-            crate::signal::set_pending(crate::builtins::name_error!(
-                "uninitialized constant {name}"
-            ));
-            STATUS_SIGNAL
-        }
-    }
+    })
 }
 
 /// Whether `owner::name` still owes an `autoload` target -- `defined?`'s
@@ -348,17 +352,19 @@ pub unsafe extern "C" fn zeo_rt_autoload_touch(
     name: *const u8,
     name_len: usize,
 ) -> i32 {
-    if !crate::builtins::rmodule::ANY_PENDING_AUTOLOAD.load(std::sync::atomic::Ordering::Relaxed) {
-        return STATUS_OK;
-    }
-    let name = unsafe { super::str_slice(name, name_len) };
-    match crate::builtins::rmodule::run_pending_autoload(owner, name) {
-        Ok(()) => STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        if !crate::builtins::rmodule::ANY_PENDING_AUTOLOAD.load(std::sync::atomic::Ordering::Relaxed) {
+            return STATUS_OK;
         }
-    }
+        let name = unsafe { super::str_slice(name, name_len) };
+        match crate::builtins::rmodule::run_pending_autoload(owner, name) {
+            Ok(()) => STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
+        }
+    })
 }
 
 /// [`zeo_rt_autoload_touch`]'s value-keyed twin: the scope is a VALUE the
@@ -375,21 +381,23 @@ pub unsafe extern "C" fn zeo_rt_autoload_touch_value(
     name: *const u8,
     name_len: usize,
 ) -> i32 {
-    if !crate::builtins::rmodule::ANY_PENDING_AUTOLOAD.load(std::sync::atomic::Ordering::Relaxed) {
-        return STATUS_OK;
-    }
-    let RubyValue::Class(owner) = (unsafe { &*scope }) else {
-        return STATUS_OK;
-    };
-    let name = unsafe { super::str_slice(name, name_len) };
-
-    match crate::builtins::rmodule::run_pending_autoload(owner.0, name) {
-        Ok(()) => STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        if !crate::builtins::rmodule::ANY_PENDING_AUTOLOAD.load(std::sync::atomic::Ordering::Relaxed) {
+            return STATUS_OK;
         }
-    }
+        let RubyValue::Class(owner) = (unsafe { &*scope }) else {
+            return STATUS_OK;
+        };
+        let name = unsafe { super::str_slice(name, name_len) };
+
+        match crate::builtins::rmodule::run_pending_autoload(owner.0, name) {
+            Ok(()) => STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
+        }
+    })
 }
 
 /// A global variable read (`$foo`) from box `box_id`'s table. Never-assigned
@@ -418,14 +426,16 @@ pub unsafe extern "C" fn zeo_rt_gvar_assign(
     name_len: usize,
     v: *const RubyValue,
 ) -> i32 {
-    let name = unsafe { super::str_slice(name, name_len) };
-    match crate::globals::global_assign(box_id, name, unsafe { &*v }.clone()) {
-        Ok(()) => STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        let name = unsafe { super::str_slice(name, name_len) };
+        match crate::globals::global_assign(box_id, name, unsafe { &*v }.clone()) {
+            Ok(()) => STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-    }
+    })
 }
 
 /// `$!` -- the exception currently being handled (the same slot a bare
@@ -470,7 +480,7 @@ pub unsafe extern "C" fn zeo_rt_cvar_get_checked(
     out: *mut RubyValue,
 ) -> i32 {
     let name = unsafe { super::str_slice(name, name_len) };
-    super::dispatch::status_out(crate::cvars::cvar_get_checked(owner, name), out)
+    super::dispatch::status_out(|| crate::cvars::cvar_get_checked(owner, name), out)
 }
 
 /// A class variable write. `v` is BORROWED (cloned into the table).
@@ -482,14 +492,16 @@ pub unsafe extern "C" fn zeo_rt_cvar_set(
     name_len: usize,
     v: *const RubyValue,
 ) -> i32 {
-    let name = unsafe { super::str_slice(name, name_len) };
-    match crate::cvars::cvar_set(owner, name, unsafe { &*v }.clone()) {
-        Ok(()) => STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        let name = unsafe { super::str_slice(name, name_len) };
+        match crate::cvars::cvar_set(owner, name, unsafe { &*v }.clone()) {
+            Ok(()) => STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-    }
+    })
 }
 
 /// A constant assignment with its source location (what
@@ -551,7 +563,7 @@ pub unsafe extern "C" fn zeo_rt_box_handle(box_id: u32, out: *mut RubyValue) -> 
     // The refusal is CRuby's `Ruby::Box#initialize` one, so the frame it
     // reports is that method's.
     let _c = crate::frames::synthetic_c_frame("Ruby::Box#initialize");
-    super::dispatch::status_out(crate::boxes::handle_of(box_id), out)
+    super::dispatch::status_out(|| crate::boxes::handle_of(box_id), out)
 }
 
 /// `Ruby::Box.current` for a site in box `box_id`. Disabled mode answers
@@ -562,7 +574,7 @@ pub unsafe extern "C" fn zeo_rt_box_current(box_id: u32, out: *mut RubyValue) ->
         unsafe { out.write(RubyValue::Nil) };
         return zeo_abi::abi::STATUS_OK;
     }
-    super::dispatch::status_out(crate::boxes::handle_of(box_id), out)
+    super::dispatch::status_out(|| crate::boxes::handle_of(box_id), out)
 }
 
 /// `zeo_rt_const_get_cref`'s `flags`: the owner's chain defines a user
@@ -571,6 +583,8 @@ pub const CONST_CREF_HOOK: u8 = 1;
 /// `zeo_rt_const_get_cref`'s `flags`: the read runs inside a BOX, so the
 /// tail past the box's surrogate reaches the MASTER constants.
 pub const CONST_CREF_MASTER: u8 = 2;
+/// `zeo_rt_const_get_cref`'s `flags`: a miss answers nil, for `NAME ||= v`.
+pub const CONST_CREF_NIL: u8 = 4;
 
 /// Runs the `autoload` any of `owners` declared for `name`, and answers
 /// whether one did. The retry a MISSING constant owes: a target whose body
@@ -653,26 +667,28 @@ pub unsafe extern "C" fn zeo_rt_const_get_cref_cached(
     box_id: u32,
     out: *mut RubyValue,
 ) -> i32 {
-    let name_s = unsafe { super::str_slice(name, name_len) };
-    let ids_s = unsafe { std::slice::from_raw_parts(ids, n_ids) };
-    if let Some(v) = site.get(|| cref_table_probe(ids_s, name_s, flags, box_id)) {
-        super::leakcheck::created(&v);
-        unsafe { out.write(v) };
-        return STATUS_OK;
-    }
-    unsafe {
-        zeo_rt_const_get_cref(
-            ids,
-            n_ids,
-            name,
-            name_len,
-            qualified,
-            qualified_len,
-            flags,
-            box_id,
-            out,
-        )
-    }
+    super::dispatch::caught(|| {
+        let name_s = unsafe { super::str_slice(name, name_len) };
+        let ids_s = unsafe { std::slice::from_raw_parts(ids, n_ids) };
+        if let Some(v) = site.get(|| cref_table_probe(ids_s, name_s, flags, box_id)) {
+            super::leakcheck::created(&v);
+            unsafe { out.write(v) };
+            return STATUS_OK;
+        }
+        unsafe {
+            zeo_rt_const_get_cref(
+                ids,
+                n_ids,
+                name,
+                name_len,
+                qualified,
+                qualified_len,
+                flags,
+                box_id,
+                out,
+            )
+        }
+    })
 }
 
 /// A BARE constant read resolved through its compile-time cref chain:
@@ -718,8 +734,13 @@ pub unsafe extern "C" fn zeo_rt_const_get_cref(
             return STATUS_SIGNAL;
         }
     }
+    if flags & CONST_CREF_NIL != 0 {
+        // SAFETY: `out` is the caller's fresh slot.
+        unsafe { out.write(RubyValue::Nil) };
+        return STATUS_OK;
+    }
     if flags & CONST_CREF_HOOK != 0 && crate::dispatch::user_const_missing(ClassId(ids[0])) {
-        return status_out(crate::dispatch::const_miss(ClassId(ids[0]), name), out);
+        return status_out(|| crate::dispatch::const_miss(ClassId(ids[0]), name), out);
     }
     let qualified = unsafe { super::str_slice(qualified, qualified_len) };
     crate::signal::set_pending(crate::builtins::rmodule::const_miss_signal(
@@ -834,7 +855,7 @@ pub unsafe extern "C" fn zeo_rt_const_get_scoped(
                 }
             }
             if hook != 0 {
-                return status_out(crate::dispatch::const_miss(ClassId(owner), name), out);
+                return status_out(|| crate::dispatch::const_miss(ClassId(owner), name), out);
             }
             let qualified = unsafe { super::str_slice(qualified, qualified_len) };
             crate::signal::set_pending(crate::builtins::rmodule::const_miss_signal(
@@ -905,13 +926,15 @@ pub unsafe extern "C" fn zeo_rt_raise_private_constant(
 /// primitive itself, which raises for a frozen receiver.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_class_extend_at(class: u32, module: u32) -> i32 {
-    match crate::runtime_meta::class_extend_at(ClassId(class), ClassId(module)) {
-        Ok(()) => zeo_abi::abi::STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            zeo_abi::abi::STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        match crate::runtime_meta::class_extend_at(ClassId(class), ClassId(module)) {
+            Ok(()) => zeo_abi::abi::STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                zeo_abi::abi::STATUS_SIGNAL
+            }
         }
-    }
+    })
 }
 
 /// A method REDEFINITION applied at its document position: `f` becomes
@@ -983,7 +1006,7 @@ pub unsafe extern "C" fn zeo_rt_scope_const_get(
 ) -> i32 {
     let name = unsafe { super::str_slice(name, name_len) };
     status_out(
-        crate::builtins::rmodule::scope_const_get(unsafe { &*scope }, name),
+        || crate::builtins::rmodule::scope_const_get(unsafe { &*scope }, name),
         out,
     )
 }
@@ -1000,7 +1023,7 @@ pub unsafe extern "C" fn zeo_rt_scope_const_get_or_nil(
 ) -> i32 {
     let name = unsafe { super::str_slice(name, name_len) };
     status_out(
-        crate::builtins::rmodule::scope_const_get_or_nil(unsafe { &*scope }, name),
+        || crate::builtins::rmodule::scope_const_get_or_nil(unsafe { &*scope }, name),
         out,
     )
 }
@@ -1033,7 +1056,7 @@ pub unsafe extern "C" fn zeo_rt_scope_const_set(
 ) -> i32 {
     let name = unsafe { super::str_slice(name, name_len) };
     status_out(
-        crate::builtins::rmodule::scope_const_set(unsafe { &*scope }, name, unsafe { &*v }.clone()),
+        || crate::builtins::rmodule::scope_const_set(unsafe { &*scope }, name, unsafe { &*v }.clone()),
         out,
     )
 }
@@ -1074,7 +1097,7 @@ pub unsafe extern "C" fn zeo_rt_const_get_on_value(
         // in the signature: it is what the row's own message rebuilds.
         None if crate::dispatch::user_const_missing(*cid) => {
             let _ = (qualified, qualified_len);
-            status_out(crate::dispatch::const_miss(*cid, name), out)
+            status_out(|| crate::dispatch::const_miss(*cid, name), out)
         }
         None => {
             // The same two steps `zeo_rt_const_get_scoped` takes on a miss:
@@ -1142,7 +1165,7 @@ pub unsafe extern "C" fn zeo_rt_ivar_get_dyn(
     // in -- and without it a box's `class Array; @x = 1; end` wrote main's.
     let _box = crate::boxes::BoxGuard::enter(box_id);
     status_out(
-        crate::dispatch::ivar_get_dyn_isolated(unsafe { &*recv }, name),
+        || crate::dispatch::ivar_get_dyn_isolated(unsafe { &*recv }, name),
         out,
     )
 }
@@ -1159,17 +1182,19 @@ pub unsafe extern "C" fn zeo_rt_ivar_set_dyn(
     box_id: u32,
     v: *const RubyValue,
 ) -> i32 {
-    use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
-    let name = unsafe { super::str_slice(name, len) };
-    // See `zeo_rt_ivar_get_dyn`: a class body publishes no box of its own.
-    let _box = crate::boxes::BoxGuard::enter(box_id);
-    match crate::dispatch::ivar_set_dyn(unsafe { &*recv }, name, unsafe { &*v }.clone()) {
-        Ok(_echo) => STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
+        let name = unsafe { super::str_slice(name, len) };
+        // See `zeo_rt_ivar_get_dyn`: a class body publishes no box of its own.
+        let _box = crate::boxes::BoxGuard::enter(box_id);
+        match crate::dispatch::ivar_set_dyn(unsafe { &*recv }, name, unsafe { &*v }.clone()) {
+            Ok(_echo) => STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-    }
+    })
 }
 
 /// A runtime `def` in expression position: install `name` on the DEFAULT
@@ -1198,7 +1223,7 @@ pub unsafe extern "C" fn zeo_rt_define_in_default_definee(
         _ => None,
     };
     super::dispatch::status_out(
-        crate::dispatch::define_in_default_definee_vis(
+        || crate::dispatch::define_in_default_definee_vis(
             unsafe { &*cref },
             unsafe { &*slf },
             crate::Symbol::from_u32(name),
@@ -1235,7 +1260,7 @@ pub unsafe extern "C" fn zeo_rt_eval_define(
     let slf = unsafe { &*slf };
     let name = crate::Symbol::from_u32(name);
     super::dispatch::status_out(
-        crate::dispatch::eval_define(mode, slf, name, body, vis),
+        || crate::dispatch::eval_define(mode, slf, name, body, vis),
         out,
     )
 }
@@ -1255,7 +1280,7 @@ pub unsafe extern "C" fn zeo_rt_eval_class_open(
     let name = unsafe { super::str_slice(name, name_len) };
     let superclass = (!superclass.is_null()).then(|| unsafe { &*superclass });
     super::dispatch::status_out(
-        crate::eval::class_open(unsafe { &*owner }, name, superclass, is_module != 0),
+        || crate::eval::class_open(unsafe { &*owner }, name, superclass, is_module != 0),
         out,
     )
 }
@@ -1285,7 +1310,7 @@ pub unsafe extern "C" fn zeo_rt_eval_class_body(
         n => unsafe { std::slice::from_raw_parts(outer_cref, n) },
     };
     super::dispatch::status_out(
-        crate::eval::class_body(
+        || crate::eval::class_body(
             unsafe { &*class_val },
             src,
             file,
@@ -1309,7 +1334,7 @@ pub unsafe extern "C" fn zeo_rt_eval_definee(
     slf: *const RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
-    super::dispatch::status_out(crate::dispatch::eval_definee(mode, unsafe { &*slf }), out)
+    super::dispatch::status_out(|| crate::dispatch::eval_definee(mode, unsafe { &*slf }), out)
 }
 
 /// The visibility a runtime-installed `def` carries from its class body's
@@ -1318,22 +1343,24 @@ pub unsafe extern "C" fn zeo_rt_eval_definee(
 /// protected, 2 = public.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_runtime_set_visibility(cid: u32, name: u32, verb: u8) -> i32 {
-    let vis = match verb {
-        0 => crate::dispatch::MethodVisibility::Private,
-        1 => crate::dispatch::MethodVisibility::Protected,
-        _ => crate::dispatch::MethodVisibility::Public,
-    };
-    match crate::runtime_meta::runtime_set_visibility(
-        ClassId(cid),
-        &[RubyValue::Symbol(crate::Symbol::from_u32(name))],
-        vis,
-    ) {
-        Ok(_) => zeo_abi::abi::STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            zeo_abi::abi::STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        let vis = match verb {
+            0 => crate::dispatch::MethodVisibility::Private,
+            1 => crate::dispatch::MethodVisibility::Protected,
+            _ => crate::dispatch::MethodVisibility::Public,
+        };
+        match crate::runtime_meta::runtime_set_visibility(
+            ClassId(cid),
+            &[RubyValue::Symbol(crate::Symbol::from_u32(name))],
+            vis,
+        ) {
+            Ok(_) => zeo_abi::abi::STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                zeo_abi::abi::STATUS_SIGNAL
+            }
         }
-    }
+    })
 }
 
 /// The visibility a POSITIONAL `def` carries, applied beside the body the
@@ -1373,22 +1400,24 @@ pub unsafe extern "C" fn zeo_rt_guard_class_reopen(
     names: *const zeo_abi::abi::Str,
     n: usize,
 ) -> i32 {
-    let rows = if n == 0 {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(names, n) }
-    };
-    let names: Vec<&str> = rows
-        .iter()
-        .map(|s| unsafe { super::str_slice(s.ptr, s.len) })
-        .collect();
-    match crate::dispatch::guard_class_reopen(ClassId(cid), &names) {
-        Ok(()) => STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        let rows = if n == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(names, n) }
+        };
+        let names: Vec<&str> = rows
+            .iter()
+            .map(|s| unsafe { super::str_slice(s.ptr, s.len) })
+            .collect();
+        match crate::dispatch::guard_class_reopen(ClassId(cid), &names) {
+            Ok(()) => STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-    }
+    })
 }
 
 /// A reopen's `private_class_method :m` / `public_class_method :m`, applied
@@ -1400,32 +1429,36 @@ pub unsafe extern "C" fn zeo_rt_runtime_class_method_visibility(
     name: u32,
     private: u8,
 ) -> i32 {
-    match crate::runtime_meta::runtime_class_method_visibility(
-        ClassId(cid),
-        &[RubyValue::Symbol(crate::Symbol::from_u32(name))],
-        private != 0,
-    ) {
-        Ok(()) => zeo_abi::abi::STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            zeo_abi::abi::STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        match crate::runtime_meta::runtime_class_method_visibility(
+            ClassId(cid),
+            &[RubyValue::Symbol(crate::Symbol::from_u32(name))],
+            private != 0,
+        ) {
+            Ok(()) => zeo_abi::abi::STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                zeo_abi::abi::STATUS_SIGNAL
+            }
         }
-    }
+    })
 }
 
 /// An `undef` in a REOPENED `class << self`, applied where it stands.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_runtime_undef_class_method(cid: u32, name: u32) -> i32 {
-    match crate::runtime_meta::runtime_undef_class_method_names(
-        ClassId(cid),
-        &[crate::Symbol::from_u32(name).name().as_str()],
-    ) {
-        Ok(()) => zeo_abi::abi::STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            zeo_abi::abi::STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        match crate::runtime_meta::runtime_undef_class_method_names(
+            ClassId(cid),
+            &[crate::Symbol::from_u32(name).name().as_str()],
+        ) {
+            Ok(()) => zeo_abi::abi::STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                zeo_abi::abi::STATUS_SIGNAL
+            }
         }
-    }
+    })
 }
 
 /// A runtime-conditional class starts CONCEALED: its shape is registered
@@ -1465,7 +1498,7 @@ pub unsafe extern "C" fn zeo_rt_conditional_class_ref(
 ) -> i32 {
     let name = unsafe { super::str_slice(fq, fq_len) };
     status_out(
-        crate::constants::conditional_class_ref(ClassId(cid), name, ClassId(owner)),
+        || crate::constants::conditional_class_ref(ClassId(cid), name, ClassId(owner)),
         out,
     )
 }
@@ -1504,28 +1537,30 @@ pub unsafe extern "C" fn zeo_rt_probe_def_hook(
     pending: *const u32,
     n_pending: usize,
 ) -> i32 {
-    let event = match event {
-        1 => crate::runtime_meta::DefEvent::Removed,
-        2 => crate::runtime_meta::DefEvent::Undefined,
-        _ => crate::runtime_meta::DefEvent::Added,
-    };
-    let ids = if n_pending == 0 {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(pending, n_pending) }
-    };
-    let names: Vec<Symbol> = ids.iter().map(|&s| Symbol::from_u32(s)).collect();
-    match crate::runtime_meta::probe_def_hook(
-        ClassId(class),
-        singleton != 0,
-        event,
-        Symbol::from_u32(name),
-        &names,
-    ) {
-        Ok(()) => zeo_abi::abi::STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            zeo_abi::abi::STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        let event = match event {
+            1 => crate::runtime_meta::DefEvent::Removed,
+            2 => crate::runtime_meta::DefEvent::Undefined,
+            _ => crate::runtime_meta::DefEvent::Added,
+        };
+        let ids = if n_pending == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(pending, n_pending) }
+        };
+        let names: Vec<Symbol> = ids.iter().map(|&s| Symbol::from_u32(s)).collect();
+        match crate::runtime_meta::probe_def_hook(
+            ClassId(class),
+            singleton != 0,
+            event,
+            Symbol::from_u32(name),
+            &names,
+        ) {
+            Ok(()) => zeo_abi::abi::STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                zeo_abi::abi::STATUS_SIGNAL
+            }
         }
-    }
+    })
 }

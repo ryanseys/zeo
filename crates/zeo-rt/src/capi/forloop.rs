@@ -46,70 +46,72 @@ pub unsafe extern "C" fn zeo_rt_for_begin(
     packed: u8,
     state: *mut ForState,
 ) -> i32 {
-    let coll = unsafe { &*coll }.clone();
-    let counted = matches!(&coll, RubyValue::Range(_)) && {
-        let begin = coll.range_first();
-        let end = coll.range_last();
-        matches!(begin, RubyValue::Int(_)) && matches!(end, RubyValue::Int(_) | RubyValue::Nil)
-    };
-    let (kind, mut i, mut end, mut exclusive, mut endless) = if matches!(coll, RubyValue::Array(_))
-    {
-        (KIND_LIVE, 0, 0, 0, 0)
-    } else if counted {
-        let end_v = coll.range_last();
-        let endless = u8::from(matches!(end_v, RubyValue::Nil));
-        (
-            KIND_COUNTED,
-            coll.range_first().as_int_unchecked(),
-            if endless == 1 {
-                0
-            } else {
-                end_v.as_int_unchecked()
-            },
-            u8::from(coll.range_exclude_end()),
-            endless,
-        )
-    } else {
-        (KIND_ITEMS, 0, 0, 0, 0)
-    };
-    let bind = if packed == 0 {
-        crate::builtins::enumerable::ForBind::First
-    } else {
-        crate::builtins::enumerable::ForBind::Packed
-    };
-    let items = if kind == KIND_ITEMS {
-        // `each_values` raises for a beginless or Float range exactly
-        // where ruby's `Range#each` does.
-        match crate::builtins::enumerable::each_values(&coll, bind) {
-            Ok(v) => RubyValue::Array(crate::value::collections::array_new(v)),
-            Err(sig) => {
-                crate::signal::set_pending(sig);
-                return STATUS_SIGNAL;
+    super::dispatch::caught(|| {
+        let coll = unsafe { &*coll }.clone();
+        let counted = matches!(&coll, RubyValue::Range(_)) && {
+            let begin = coll.range_first();
+            let end = coll.range_last();
+            matches!(begin, RubyValue::Int(_)) && matches!(end, RubyValue::Int(_) | RubyValue::Nil)
+        };
+        let (kind, mut i, mut end, mut exclusive, mut endless) = if matches!(coll, RubyValue::Array(_))
+        {
+            (KIND_LIVE, 0, 0, 0, 0)
+        } else if counted {
+            let end_v = coll.range_last();
+            let endless = u8::from(matches!(end_v, RubyValue::Nil));
+            (
+                KIND_COUNTED,
+                coll.range_first().as_int_unchecked(),
+                if endless == 1 {
+                    0
+                } else {
+                    end_v.as_int_unchecked()
+                },
+                u8::from(coll.range_exclude_end()),
+                endless,
+            )
+        } else {
+            (KIND_ITEMS, 0, 0, 0, 0)
+        };
+        let bind = if packed == 0 {
+            crate::builtins::enumerable::ForBind::First
+        } else {
+            crate::builtins::enumerable::ForBind::Packed
+        };
+        let items = if kind == KIND_ITEMS {
+            // `each_values` raises for a beginless or Float range exactly
+            // where ruby's `Range#each` does.
+            match crate::builtins::enumerable::each_values(&coll, bind) {
+                Ok(v) => RubyValue::Array(crate::value::collections::array_new(v)),
+                Err(sig) => {
+                    crate::signal::set_pending(sig);
+                    return STATUS_SIGNAL;
+                }
             }
+        } else {
+            RubyValue::Nil
+        };
+        if kind != KIND_COUNTED {
+            i = 0;
+            end = 0;
+            exclusive = 0;
+            endless = 0;
         }
-    } else {
-        RubyValue::Nil
-    };
-    if kind != KIND_COUNTED {
-        i = 0;
-        end = 0;
-        exclusive = 0;
-        endless = 0;
-    }
-    unsafe {
-        state.write(ForState {
-            coll,
-            items,
-            idx: 0,
-            i,
-            end,
-            kind,
-            exclusive,
-            endless,
-            started: 0,
-        });
-    }
-    STATUS_OK
+        unsafe {
+            state.write(ForState {
+                coll,
+                items,
+                idx: 0,
+                i,
+                end,
+                kind,
+                exclusive,
+                endless,
+                started: 0,
+            });
+        }
+        STATUS_OK
+    })
 }
 
 /// One step: writes the next element and `more = 1`, or `more = 0` when

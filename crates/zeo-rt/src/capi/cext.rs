@@ -24,15 +24,17 @@ pub unsafe extern "C" fn zeo_rt_cext_load(
     init: *const u8,
     init_len: usize,
 ) -> i32 {
-    let path = unsafe { super::str_slice(path, path_len) };
-    let init = unsafe { super::str_slice(init, init_len) };
-    match load(path, init) {
-        Ok(()) => STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        let path = unsafe { super::str_slice(path, path_len) };
+        let init = unsafe { super::str_slice(init, init_len) };
+        match load(path, init) {
+            Ok(()) => STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-    }
+    })
 }
 
 fn load(path: &str, init: &str) -> Result<(), crate::Signal> {

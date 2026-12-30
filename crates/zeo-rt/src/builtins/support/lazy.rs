@@ -719,7 +719,7 @@ pub(crate) fn lazy_iterate(recv: &RubyValue, meth: &str) -> Result<RubyValue, Si
 pub(crate) fn lazy_rewind(recv: &RubyValue) -> Result<RubyValue, Signal> {
     let external = lazy_of(recv).external.lock().take();
     if let Some(RubyValue::Enumerator(e)) = external {
-        crate::builtins::enumerator::end_iteration(&e);
+        crate::builtins::enumerator::clear_iteration(&e);
     }
     Ok(recv.clone())
 }

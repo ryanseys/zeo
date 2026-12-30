@@ -1,0 +1,36 @@
+# The examples of ruby/spec's core/unboundmethod that zeo does not pass.
+# `cargo xtask spec --write core/unboundmethod` writes this file.
+arity_spec.rb
+  UnboundMethod#arity returns negative values for method definition      def m(*a, b) end     def n(*a, b, c) end     def o(*a, b, c, d) end
+  UnboundMethod#arity returns negative values for method definition      def m(a, *) end     def n(a, *b) end     def o(a, b, *c) end     def p(a, b, c, *d) end
+  UnboundMethod#arity returns negative values for method definition      def m(a, *b, c) end     def n(a, b, *c, d, e) end
+  UnboundMethod#arity returns negative values for method definition      def m(a, b=1) end     def n(a, b, c=1, d=2) end
+  UnboundMethod#arity returns negative values for method definition      def m(a, b=1, *c, d, e:, f: 2, **k, &l) end     def n(a, b=1, *c, d:, e:, f: 2, **k, &l) end     def o(a=0, b=1, *c, d, e:, f: 2, **k, &l) end     def p(a=0, b=1, *c, d:, e:, f: 2, **k, &l) end
+  UnboundMethod#arity returns negative values for method definition      def m(a, b=1, c=2, *d, e, f) end     def n(a, b, c=1, *d, e, f, g) end
+  UnboundMethod#arity returns negative values for method definition 'def m(a=1, *b, c:, d: 2, **k, &l) end'
+  UnboundMethod#arity returns positive values for method definition      def m(a) end     def n(a, b) end     def o(a, b, c) end     def p(a, b, c, d) end
+  UnboundMethod#arity returns positive values for method definition      def m(a, b, c:, d: 1) end     def n(a, b, c:, d: 1, **k, &l) end
+  UnboundMethod#arity returns positive values for method definition      def m(a, b:) end     def n(a, b:, &l) end
+  UnboundMethod#arity returns positive values for method definition      def m(a:) end     def n(a:, b:) end     def o(a: 1, b:, c:, d: 2) end
+  UnboundMethod#arity returns zero for method definition 'def m() end'
+  UnboundMethod#arity returns zero for method definition 'def n(&b) end'
+bind_call_spec.rb
+  UnboundMethod#bind_call will raise when binding a an object singleton's method to another object
+bind_spec.rb
+  UnboundMethod#bind will raise when binding a an object singleton's method to another object
+clone_spec.rb
+  UnboundMethod#clone copies instance variables
+  UnboundMethod#clone copies the finalizer
+  UnboundMethod#clone preserves frozen status
+dup_spec.rb
+  UnboundMethod#dup copies instance variables
+  UnboundMethod#dup copies the finalizer
+  UnboundMethod#dup resets frozen status
+equal_value_spec.rb
+  UnboundMethod#== considers methods through aliasing and visibility change equal
+  UnboundMethod#== considers methods through aliasing equal
+owner_spec.rb
+  UnboundMethod#owner returns the new owner for aliased methods on singleton classes
+super_method_spec.rb
+  UnboundMethod#super_method after aliasing an inherited method returns the expected super_method
+  UnboundMethod#super_method after changing an inherited methods visibility returns the expected super_method

@@ -774,13 +774,16 @@ fn a_redefinition_turns_the_method_table_off_for_its_class() {
 
 /// `when Widget` asks the class for `===`. Once the walk has shown that the
 /// class has none of its own, `Module#===` answers in one probe -- until
-/// anything is defined at run time.
+/// something defined at run time reaches the class, `Class` or `Module`.
 #[test]
 fn a_class_receiver_remembers_that_module_answers() {
-    let widget = ClassId(500_001);
+    // Ids the class bitsets cover, as every compiled class has.
+    let widget = ClassId(60_001);
+    let other = ClassId(60_002);
     let eqq = crate::symbol::wk::case_eq();
     install_core_with(|r| {
         user_class(r, widget.0, "Widget", &[]);
+        user_class(r, other.0, "Other", &[]);
     });
     let class = RubyValue::Class(widget);
     let ask = |x: RubyValue| match send_value(&class, eqq, &[x], None) {
@@ -795,6 +798,17 @@ fn a_class_receiver_remembers_that_module_answers() {
     assert!(ask(instance_of(widget)).truthy());
     assert!(known());
     assert!(!ask(RubyValue::Int(1)).truthy());
+
+    // A definition on another class says nothing about this one.
+    crate::runtime_meta::runtime_define_method(
+        other,
+        Symbol::intern("ping"),
+        RProc::with_meta(|_| Ok(RubyValue::Int(3)), 0, false),
+    )
+    .unwrap();
+    assert_ne!(crate::runtime_meta::gates(), 0);
+    assert!(known());
+    assert!(ask(instance_of(widget)).truthy());
 
     crate::runtime_meta::runtime_define_singleton_method(
         &class,

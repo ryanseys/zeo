@@ -1,0 +1,18 @@
+# The examples of ruby/spec's core/process that zeo does not pass.
+# `cargo xtask spec --write core/process` writes this file.
+daemon_spec.rb
+  Process.daemon when the second argument is true does not redirect stderr to /dev/null
+  Process.daemon when the second argument is true does not redirect stdout to /dev/null
+kill_spec.rb
+  Process.kill signals the process group if the PID is zero
+  Process.kill signals the process group if the full signal name starts with a minus sign
+  Process.kill signals the process group if the short signal name starts with a minus sign
+  Process.kill signals the process group if the signal number is negative
+spawn_spec.rb
+  Process.spawn closes STDERR in the child if :err => :close
+wait_spec.rb
+  ~ Process.wait always accepts flags=0
+  ~ Process.wait doesn't block if no child is available when WNOHANG is used
+  ~ Process.wait waits for a child whose process group ID is that of the calling process
+waitall_spec.rb
+  Process.waitall with Fiber scheduler waits for each child through the scheduler

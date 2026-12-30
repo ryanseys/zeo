@@ -24,6 +24,9 @@
 //! counted as blocked, however busy the machine is.
 
 use super::gvl::ThreadCtx;
+use super::scheduler::Blocked;
+use crate::{RubyValue, Signal};
+use parking_lot::Mutex as PlMutex;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -35,6 +38,11 @@ pub struct Waiter {
     woken: AtomicBool,
     /// Which process it parked in, see [`FORKS`].
     forks: u32,
+    /// The fiber to `#unblock` instead of a thread to wake, when the wait
+    /// goes through a fiber scheduler.
+    blocked: Option<Blocked>,
+    /// What the scheduler's `#block` raised.
+    failure: PlMutex<Option<Signal>>,
 }
 
 /// How many forks lie between the program's start and this process. The
@@ -43,18 +51,41 @@ pub struct Waiter {
 static FORKS: AtomicU32 = AtomicU32::new(0);
 
 impl Waiter {
-    /// A waiter for the calling thread.
-    pub(crate) fn here() -> Arc<Waiter> {
+    /// A waiter for the calling thread, or for the calling fiber where a
+    /// scheduler runs it. `blocker` is what it waits for, as that scheduler
+    /// is told.
+    pub(crate) fn here(blocker: impl FnOnce() -> RubyValue) -> Arc<Waiter> {
         Arc::new(Waiter {
             ctx: super::gvl::install_ctx(),
             woken: AtomicBool::new(false),
             forks: FORKS.load(Ordering::Relaxed),
+            blocked: Blocked::here(blocker),
+            failure: PlMutex::new(None),
         })
     }
 
+    /// The caller owes [`super::scheduler::deliver_unblocks`] a call once it
+    /// holds no lock.
     pub(crate) fn wake(&self) {
         self.woken.store(true, Ordering::Release);
-        self.ctx.wake();
+        match &self.blocked {
+            Some(b) => b.note_unblock(),
+            None => self.ctx.wake(),
+        }
+    }
+
+    /// What a [`Parked::Interrupted`] wait ends with. `Ok` when a handler
+    /// dealt with it and the wait goes on.
+    pub(crate) fn interruption(&self) -> Result<(), Signal> {
+        if let Some(sig) = self.failure.lock().take() {
+            return Err(sig);
+        }
+        crate::thread::check_interrupt()
+    }
+
+    /// Whether a scheduler runs this wait.
+    pub(crate) fn scheduled(&self) -> bool {
+        self.blocked.is_some()
     }
 
     /// Whether somebody woke this waiter. A primitive asks after an
@@ -71,8 +102,8 @@ impl Waiter {
 pub struct WaitList(VecDeque<Arc<Waiter>>);
 
 impl WaitList {
-    pub(crate) fn enter(&mut self) -> Arc<Waiter> {
-        let w = Waiter::here();
+    pub(crate) fn enter(&mut self, blocker: impl FnOnce() -> RubyValue) -> Arc<Waiter> {
+        let w = Waiter::here(blocker);
         self.add(w.clone());
         w
     }
@@ -121,9 +152,9 @@ impl WaitList {
 pub(crate) enum Parked {
     Woken,
     TimedOut,
-    /// An asynchronous exception is waiting for this thread. The caller
-    /// leaves its list first and then runs
-    /// [`crate::thread::check_interrupt`].
+    /// An asynchronous exception is waiting for this thread, or the
+    /// scheduler raised. The caller leaves its list first and then asks
+    /// [`Waiter::interruption`].
     Interrupted,
 }
 
@@ -142,7 +173,8 @@ pub(crate) enum WaitKind {
 /// interrupt it may receive arrives. The caller holds no lock.
 pub(crate) fn park(w: &Arc<Waiter>, deadline: Option<Instant>, kind: WaitKind) -> Parked {
     crate::builtins::signal::before_blocking();
-    let _sleeping = crate::thread::sleep_guard(w, kind);
+    // The thread goes on running other fibers while a scheduler has this one.
+    let _sleeping = (!w.scheduled()).then(|| crate::thread::sleep_guard(w, kind));
     let counted = kind == WaitKind::OnThreads && crate::thread::is_ruby_thread();
     loop {
         // Before the wake: an interrupt that arrived together with one wins,
@@ -158,6 +190,14 @@ pub(crate) fn park(w: &Arc<Waiter>, deadline: Option<Instant>, kind: WaitKind) -
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return Parked::TimedOut;
+        }
+        if let Some(b) = &w.blocked {
+            let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            if let Err(sig) = b.block(left) {
+                *w.failure.lock() = Some(sig);
+                return Parked::Interrupted;
+            }
+            continue;
         }
         super::gvl::process_gvl().without(|| w.ctx.sleep_until(deadline, counted));
     }

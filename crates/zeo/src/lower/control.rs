@@ -752,7 +752,12 @@ pub(crate) fn try_lower(
     // empirically via `Prism.parse`) and flows through this same `lower_node`
     // call from `lower_body`.
     if let Some(begin) = node.as_begin_node() {
-        return lower_begin(result, hir, &begin).map(Some);
+        let outer = hir.rival_parent_classes.len();
+        hir.rival_parent_classes
+            .extend(super::defs::rival_parents(&begin));
+        let lowered = lower_begin(result, hir, &begin);
+        hir.rival_parent_classes.truncate(outer);
+        return lowered.map(Some);
     }
 
     // `expr rescue fallback` -- the modifier form (also how an endless

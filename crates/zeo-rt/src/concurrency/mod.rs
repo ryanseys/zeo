@@ -11,6 +11,7 @@ pub(crate) mod ec;
 pub(crate) mod fiber;
 pub mod gvl;
 pub(crate) mod ractor;
+pub(crate) mod scheduler;
 pub(crate) mod stack_guard;
 pub(crate) mod sync;
 pub(crate) mod thread;

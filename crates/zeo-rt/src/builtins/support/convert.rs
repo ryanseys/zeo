@@ -318,6 +318,15 @@ fn bignum_range_error() -> Signal {
     crate::builtins::range_error!("bignum too big to convert into 'long'")
 }
 
+/// `NUM2INT`.
+pub fn to_c_int(v: &RubyValue) -> Result<i32, Signal> {
+    let n = to_index(v)?;
+    i32::try_from(n).map_err(|_| {
+        let size = if n < 0 { "small" } else { "big" };
+        crate::builtins::range_error!("integer {n} too {size} to convert to 'int'")
+    })
+}
+
 /// CRuby's `NUM2LONG` on a Float: truncate when the value fits `i64`
 /// (`[-2^63, 2^63)` -- both bounds exact as doubles), else the RangeError.
 fn float_to_long(f: f64) -> Result<i64, Signal> {

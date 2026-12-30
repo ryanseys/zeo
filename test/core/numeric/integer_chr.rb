@@ -34,4 +34,4 @@ __END__
 256 out of char range
 -1 out of char range
 1114112 out of char range
-300 out of char range
+invalid codepoint 0x12C in ISO-8859-1
