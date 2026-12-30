@@ -77,7 +77,7 @@ pub use kwargs::{BoundKwargs, bind_dynamic_kwargs, reject_marked_kwargs};
 pub use lookup::{Reflect, class_name, class_real_name, method_name_symbol, reflect_dispatch_in};
 pub(crate) use lookup::{
     builtin_new_gave_way, builtin_row_impl, registry_lookup_cloned, registry_own_impl_cloned,
-    registry_value_method_impl, reopened_initialize_in_chain, value_method,
+    registry_value_method_impl, reopened_in_chain, value_method,
 };
 use object::main_mixin;
 pub(crate) use object::slot_ivar_name;
@@ -94,8 +94,7 @@ pub use reflect::{
     class_method_owner_after, class_method_owner_reported, guard_public_class_method,
     has_notimplement_row, instance_method_names, instance_method_visibility, method_defined,
     method_defined_inherit, method_owner, method_owner_after, object_singleton_visibility,
-    owns_method,
-    public_class_method_names, responds_to, responds_to_or_missing, responds_to_value,
+    owns_method, public_class_method_names, responds_to, responds_to_or_missing, responds_to_value,
     singleton_chain_index_of, undefined_method_names,
 };
 pub(crate) use reflect::{
