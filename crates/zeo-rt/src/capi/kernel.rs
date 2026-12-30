@@ -114,7 +114,7 @@ pub unsafe extern "C" fn zeo_rt_eval_value_in_scope_argv(
 pub unsafe extern "C" fn zeo_rt_eval_home_push(
     blk: *const RubyValue,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     defining: u32,
     name: u32,
@@ -126,9 +126,7 @@ pub unsafe extern "C" fn zeo_rt_eval_home_push(
     let zsuper = match unsafe { args.as_ref() } {
         Some(RubyValue::Array(a)) => {
             let mut full: Vec<RubyValue> = a.lock().iter().cloned().collect();
-            if unmark != 0 {
-                crate::value::collections::unmark_kwargs_tail(&mut full);
-            }
+            super::dispatch::settle_spread(&mut full, spread);
             if let Some(kw @ RubyValue::Hash(h)) = unsafe { kw.as_ref() }
                 && !h.lock().is_empty()
             {
@@ -359,7 +357,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send_args(
     recv: *const RubyValue,
     sym: u32,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     slots: *const u32,
@@ -374,7 +372,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send_args(
     };
     let cands = crate::eval::using_candidates(slots);
     let r = unsafe {
-        super::dispatch::with_array_args(args, unmark, kw, blk, |full, block| {
+        super::dispatch::with_array_args(args, spread, kw, blk, |full, block| {
             crate::dispatch::refined_send_in(
                 box_id,
                 &*recv,

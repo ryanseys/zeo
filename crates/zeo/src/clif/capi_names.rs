@@ -1180,6 +1180,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: None,
     },
     CapiSig {
+        name: "zeo_rt_settle_kwargs",
+        params: &[Ptr, Usize],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_signal_drop",
         params: &[Ptr],
         ret: None,
@@ -1346,7 +1351,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_yield_args",
-        params: &[Ptr, Ptr, Ptr, Ptr],
+        params: &[Ptr, Ptr, U8, Ptr, Ptr],
         ret: Some(I32),
     },
 ];

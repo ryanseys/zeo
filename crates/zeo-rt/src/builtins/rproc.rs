@@ -118,10 +118,9 @@ ruby_class! {
     // `*rest` and NO post/keyword/keyword-rest parameters, and warns (naming
     // the reason) otherwise. The receiver is answered either way.
     //
-    // Setting the flag is a no-op here: zeo's forwarding mark rides on the
-    // trailing hash and a proc has no compiled forwarding site to re-mark, so
-    // only the refusal and its warning are observable. See
-    // `RHashData::kw_marked`.
+    // Setting the flag is a no-op here: which bodies collect flagged keywords
+    // is fixed when they are compiled (`mark_ruby2_keywords_defs`), so only
+    // the refusal and its warning are observable.
     def "ruby2_keywords"(recv) {
         crate::builtins::check_frozen(recv)?;
         let params = recv_proc(recv).parameters();

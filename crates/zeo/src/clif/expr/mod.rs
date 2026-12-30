@@ -753,7 +753,9 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                 };
                 let ss = fx.temp_slot();
                 let out = fx.slot_addr(ss, 0);
-                let status = fx.call_status("zeo_rt_yield_args", &[blk, arr, kw, out]);
+                let spread = super::call::spread_of(fixed, &[]);
+                let spread = fx.b.ins().iconst(types::I8, spread);
+                let status = fx.call_status("zeo_rt_yield_args", &[blk, arr, spread, kw, out]);
                 fx.fallible(status);
                 fx.owned_created += 1;
                 return Ok(Operand::Slot {

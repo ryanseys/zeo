@@ -268,6 +268,7 @@ capi_symbols!(
     dispatch::zeo_rt_send_value_vcall_cached,
     dispatch::zeo_rt_send_value_vcall_in,
     frames::zeo_rt_set_line,
+    bind::zeo_rt_settle_kwargs,
     signals::zeo_rt_signal_drop,
     signals::zeo_rt_signal_kind,
     signals::zeo_rt_signal_restore,

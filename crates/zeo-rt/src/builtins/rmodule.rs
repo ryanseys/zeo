@@ -1071,9 +1071,8 @@ ruby_class! {
         };
         crate::runtime_meta::runtime_attr(recv_cid(recv), names, kind)
     }
-    // A no-op by construction: it flags a method to pass a bare `*args`
-    // trailing hash through as keywords, and zeo's keyword arguments are
-    // already carried separately from the positionals.
+    // The compiler reads the directive (`mark_ruby2_keywords_defs`) and the
+    // method's own binder does what it asks, so nothing is left to run.
     private def "ruby2_keywords" (_recv, *_args, &_block) {
         Ok(RubyValue::Nil)
     }

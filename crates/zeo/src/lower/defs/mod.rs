@@ -467,6 +467,7 @@ pub(crate) fn lower_params(
         keywords,
         keyword_rest,
         no_keywords,
+        ruby2_keywords: false,
         block,
         // Filled in by `lower_block_like_params` for a block: prism keeps
         // `|x; sum|`'s locals on the BlockParametersNode, not here on the

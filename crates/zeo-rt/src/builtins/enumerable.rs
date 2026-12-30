@@ -279,7 +279,12 @@ fn for_each(
         }
         return Ok(());
     }
-    let proc_: RProc = RProc::new(f);
+    // A row's own block declares no keywords, so what `each` yields as some is
+    // an ordinary Hash to it.
+    let proc_: RProc = RProc::new(move |yielded: &[RubyValue]| {
+        crate::collections::settle_kwargs_tail(yielded, false);
+        f(yielded)
+    });
     match send_value(
         src.recv,
         crate::symbol::wk::each(),

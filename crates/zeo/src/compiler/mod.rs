@@ -117,9 +117,6 @@ pub struct Scope {
     /// it. Materialization clones the scope, so a module method carries the
     /// mark onto every class that mixed it in.
     pub unit: Option<u32>,
-    /// The `ruby2_keywords` directive marked this `def` -- see
-    /// [`crate::hir::NodeFlag::RUBY2_KEYWORDS`].
-    pub ruby2_keywords: bool,
     /// `Some` when the whole body is one ivar access and nothing else, so
     /// every caller can replace the call with the access -- see
     /// [`AccessorShape`]. Computed from the body's SHAPE, not from having

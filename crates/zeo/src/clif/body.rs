@@ -19,7 +19,6 @@ pub(crate) struct BodyFnSpec<'a> {
     pub body: &'a [crate::hir::NodeId],
     pub node: Option<crate::hir::NodeId>,
     pub has_blk: bool,
-    pub ruby2_keywords: bool,
     /// A class-method body: `self` is the Class value (frame label
     /// `Owner.name`, ivars are civars).
     pub self_is_class: bool,
@@ -374,7 +373,6 @@ pub(super) fn define_method_body(
         None => (label.clone(), 0),
     };
     fx.blk_ptr = blk_ptr;
-    fx.ruby2_keywords = def.ruby2_keywords;
     let ret_ok = fx.b.create_block();
     fx.ret = Some((out_ptr, ret_ok));
     // The non-local-return home: pushed when a Proc built in this body (or
@@ -503,13 +501,13 @@ pub(super) fn define_method_body(
         && crate::analyze::captures::body_contains_runtime_eval(&analyzed.compiler, def.body);
     if publishes_eval_home {
         let params = def.hir_params.clone();
-        let (args, kw, unmark) = if define_method_body {
+        let (args, kw, spread) = if define_method_body {
             let null = fx.b.ins().iconst(fx.em.ptr, 0);
-            (null, null, false)
+            (null, null, 0)
         } else {
             super::call::build_zsuper_args(&mut fx, &params)?
         };
-        let unmark_v = fx.b.ins().iconst(types::I8, i64::from(unmark));
+        let spread_v = fx.b.ins().iconst(types::I8, spread);
         let blk = match blk_ptr {
             Some(b) => b,
             None => fx.b.ins().iconst(fx.em.ptr, 0),
@@ -517,7 +515,7 @@ pub(super) fn define_method_body(
         let defining = def.defining_class.unwrap_or(def.owner);
         let dc = fx.b.ins().iconst(types::I32, i64::from(defining.0));
         let sym = fx.sym_id(def.name);
-        fx.call("zeo_rt_eval_home_push", &[blk, args, unmark_v, kw, dc, sym]);
+        fx.call("zeo_rt_eval_home_push", &[blk, args, spread_v, kw, dc, sym]);
     }
     // A string `*_eval` builds its cref on the CALLER's lexical chain
     // (CRuby reads it off the control frame), so any scope containing a

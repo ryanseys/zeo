@@ -78,6 +78,9 @@ pub struct Params {
     /// the arity check -- `nokw(1, 2, 3, b: 4)` reports the keywords, not the
     /// count. An EMPTY `**{}` splat passes nothing, so it does not raise.
     pub no_keywords: bool,
+    /// The `ruby2_keywords` directive names this definition: keywords its
+    /// `*rest` collects pass on as keywords when it is splatted.
+    pub ruby2_keywords: bool,
     /// `&blk` / anonymous `&` -- same `None`/`Some(None)`/`Some(Some(name))`
     /// shape as `rest`/`keyword_rest` again. Bound to `Nil` when the method
     /// is called with no block (real Ruby: an unyielded `&blk` is `nil`, not

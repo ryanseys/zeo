@@ -83,7 +83,6 @@ unsafe fn bind(
     slots: *mut RubyValue,
     present: *mut u64,
 ) -> Result<(), Signal> {
-    let name = unsafe { super::str_slice(desc.name.ptr, desc.name.len) };
     let kws: &[KwParamC] = if desc.n_kws == 0 {
         &[]
     } else {
@@ -105,9 +104,7 @@ unsafe fn bind(
     // an unknown keyword.
     let takes_keywords = !kws.is_empty() || has_kwrest;
     let (nreq, nopt, npost) = (desc.nreq as usize, desc.nopt as usize, desc.npost as usize);
-    let marked_tail = takes_keywords
-        && matches!(args.last(), Some(RubyValue::Hash(h)) if crate::collections::hash_is_kwargs(h));
-    let n_pos = args.len() - usize::from(marked_tail);
+    let n_pos = args.len() - usize::from(takes_keywords && marked_tail(args));
     let min = nreq + npost;
     let has_rest = desc.rest != PARAM_STAR_NONE;
     if n_pos < min || (!has_rest && n_pos > nreq + nopt + npost) {
@@ -137,8 +134,9 @@ unsafe fn bind(
             .filter(|(k, _)| k.required == 0)
             .map(|(_, n)| *n)
             .collect();
-        crate::dispatch::bind_dynamic_kwargs(name, args, &req, &opt, has_kwrest)?
+        crate::dispatch::bind_dynamic_kwargs(args, &req, &opt, has_kwrest)?
     } else {
+        crate::value::collections::settle_kwargs_tail(args, desc.ruby2_keywords != 0);
         (args, Vec::new(), Vec::new(), Vec::new())
     };
 
@@ -235,14 +233,10 @@ pub const BLOCK_BIND_LAMBDA: u8 = 2;
 
 /// The BLOCK twin of [`zeo_rt_bind_params`]: same `ParamDescC`, same slot
 /// layout, ruby's block rules instead of a method call's -- LENIENT
-/// positionals (missing bind nil, extra drop, no arity error), the
-/// keyword source is ANY trailing Hash when the block declares keywords
-/// (Ruby 3 has no implicit conversion the other way), auto-splat when the
-/// emitter's static decision says so (`flags`), post params fill
-/// left-to-right from what remains (never wrapping back), a missing
-/// REQUIRED keyword still raises, and an optional keyword's presence is
-/// approximated as "its value is non-nil" (the documented imprecision the
-/// rustc emission shares). The caller's frame is already pushed -- errors
+/// positionals (missing bind nil, extra drop, no arity error), auto-splat
+/// when the emitter's static decision says so (`flags`), post params fill
+/// left-to-right from what remains (never wrapping back). Keywords bind as
+/// a method's do. The caller's frame is already pushed -- errors
 /// here need no frame handling of their own.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_bind_block_params(
@@ -271,6 +265,12 @@ pub unsafe extern "C" fn zeo_rt_bind_block_params(
             STATUS_SIGNAL
         }
     }
+}
+
+/// Whether the call WROTE keywords: they arrive as a marked trailing Hash,
+/// where a Hash given as an argument is unmarked.
+fn marked_tail(args: &[RubyValue]) -> bool {
+    matches!(args.last(), Some(RubyValue::Hash(h)) if crate::collections::hash_is_kwargs(h))
 }
 
 /// The arity error of a callee with REQUIRED keywords, which names them: a
@@ -305,7 +305,7 @@ unsafe fn bind_block(
     slots: *mut RubyValue,
     present: *mut u64,
 ) -> Result<(), Signal> {
-    use crate::value::collections::{array_new, hash_get, hash_has_key, hash_new};
+    use crate::value::collections::{array_new, hash_new};
     let kws: &[KwParamC] = if desc.n_kws == 0 {
         &[]
     } else {
@@ -327,7 +327,7 @@ unsafe fn bind_block(
     if flags & BLOCK_BIND_LAMBDA != 0 {
         let (nreq, nopt, npost) = (desc.nreq as usize, desc.nopt as usize, desc.npost as usize);
         let has_rest = desc.rest != PARAM_STAR_NONE && desc.implicit_rest == 0;
-        let argc = if has_keywords && matches!(args.last(), Some(RubyValue::Hash(_))) {
+        let argc = if has_keywords && marked_tail(args) {
             args.len() - 1
         } else {
             args.len()
@@ -348,15 +348,25 @@ unsafe fn bind_block(
         }
     }
 
-    // The keyword source splits off BEFORE auto-splat (CRuby's order: a
-    // block `|a, b, **k|` yielded one `[1, {x: 9}]` binds `b = {x: 9}`).
-    let (positional, kw_source): (&[RubyValue], Option<crate::RHash>) = if has_keywords {
-        match args.split_last() {
-            Some((RubyValue::Hash(h), rest)) => (rest, Some(h.clone())),
-            _ => (args, None),
-        }
+    // The keywords split off BEFORE auto-splat (CRuby's order: a block
+    // `|a, b, **k|` yielded one `[1, {x: 9}]` binds `b = {x: 9}`).
+    let names = |required: bool| -> Vec<&str> {
+        kws.iter()
+            .zip(&kw_names)
+            .filter(|(k, _)| (k.required != 0) == required)
+            .map(|(_, n)| *n)
+            .collect()
+    };
+    let (positional, kw_req, kw_opt, kw_rest) = if has_keywords {
+        crate::dispatch::bind_dynamic_kwargs(
+            args,
+            &names(true),
+            &names(false),
+            desc.kwrest != PARAM_STAR_NONE,
+        )?
     } else {
-        (args, None)
+        crate::value::collections::settle_kwargs_tail(args, desc.ruby2_keywords != 0);
+        (args, Vec::new(), Vec::new(), Vec::new())
     };
     let positional: std::borrow::Cow<'_, [RubyValue]> = if flags & BLOCK_BIND_AUTO_SPLAT != 0 {
         crate::block_auto_splat(positional)?
@@ -407,48 +417,33 @@ unsafe fn bind_block(
     for i in 0..npost {
         f.fill(get(nreq + opt_bound + rest_count + i));
     }
-    for (kw, name) in kws.iter().zip(&kw_names) {
-        let key = RubyValue::Symbol(crate::Symbol::intern(name));
-        if kw.required != 0 {
-            match &kw_source {
-                Some(h) if hash_has_key(h, &key) => f.fill(hash_get(h, &key)),
-                _ => {
-                    return Err(crate::builtins::arg_error!("missing keyword: :{name}"));
-                }
-            }
+    let (mut kw_req, mut kw_opt) = (kw_req.into_iter(), kw_opt.into_iter());
+    for kw in kws {
+        let given = if kw.required != 0 {
+            kw_req.next()
         } else {
-            match &kw_source {
-                Some(h) => {
-                    let v = hash_get(h, &key);
-                    if v.is_nil() {
-                        f.skip(); // the default runs in the body
-                    } else {
-                        f.fill(v);
-                    }
-                }
-                None => f.skip(),
-            }
+            kw_opt.next().flatten()
+        };
+        match given {
+            Some(v) => f.fill(v),
+            None => f.skip(), // absent: the default runs in the body
         }
     }
     match desc.kwrest {
-        PARAM_STAR_NAMED => {
-            let pairs: Vec<(RubyValue, RubyValue)> = match &kw_source {
-                Some(h) => h
-                    .lock()
-                    .values()
-                    .filter(|(k, _)| match k {
-                        RubyValue::Symbol(s) => !kw_names.contains(&s.name_str()),
-                        _ => true,
-                    })
-                    .cloned()
-                    .collect(),
-                None => Vec::new(),
-            };
-            f.fill(RubyValue::Hash(hash_new(pairs)));
-        }
+        PARAM_STAR_NAMED => f.fill(RubyValue::Hash(hash_new(kw_rest))),
         PARAM_STAR_ANON | PARAM_STAR_NONE => {}
         other => unreachable!("ParamDescC.kwrest kind {other}"),
     }
     debug_assert_eq!(f.s, n_slots, "block slot routing must cover the layout");
     Ok(())
+}
+
+/// [`crate::value::collections::settle_kwargs_tail`] for a callee that binds
+/// its arguments inline.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_settle_kwargs(argv: *const RubyValue, argc: usize) {
+    // SAFETY: the caller found a Hash at `argv[argc - 1]`, so the slice is
+    // its live, non-empty argument list.
+    let args = unsafe { std::slice::from_raw_parts(argv, argc) };
+    crate::value::collections::settle_kwargs_tail(args, false);
 }

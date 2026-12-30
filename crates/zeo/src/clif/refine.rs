@@ -320,13 +320,13 @@ fn lower(
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
     let status = if splatted {
-        // `ruby2_keywords`: a marked forwarder's splat keeps a trailing
-        // hash's keyword mark, as on every other args-Array send.
-        let unmark = fx.b.ins().iconst(types::I8, i64::from(!fx.ruby2_keywords));
+        let spread =
+            fx.b.ins()
+                .iconst(types::I8, super::call::spread_of(args, kwargs));
         fx.call(
             cands.args_entry(),
             &[
-                zero_box, recv_ptr, sym, argv, unmark, kw, blk_ptr, ids_ptr, n_ids, explicit_v, out,
+                zero_box, recv_ptr, sym, argv, spread, kw, blk_ptr, ids_ptr, n_ids, explicit_v, out,
             ],
         )
     } else {

@@ -1013,13 +1013,6 @@ pub(super) fn register_method(
         unit: compiler
             .unit_walk
             .then_some(crate::compiler::Compiler::UNIT_UNRESOLVED),
-        // `ruby2_keywords def fwd(*a)`: the directive marked the `def` node at
-        // lowering; carry it onto the scope, where codegen reads it.
-        ruby2_keywords: def_node.is_some_and(|n| {
-            compiler
-                .hir
-                .has_flag(n, crate::hir::NodeFlag::RUBY2_KEYWORDS)
-        }),
         accessor,
         extern_symbol: None,
     }))

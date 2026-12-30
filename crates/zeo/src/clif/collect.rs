@@ -12,7 +12,6 @@ use cranelift_module::{FuncId, Linkage, Module};
 pub(crate) struct DefSpec {
     pub name: String,
     pub(super) hir_params: crate::hir::Params,
-    pub(super) ruby2_keywords: bool,
     pub(super) body: Vec<crate::hir::NodeId>,
     pub(super) visibility: crate::hir::Visibility,
     pub(super) node: Option<crate::hir::NodeId>,
@@ -99,7 +98,6 @@ pub(super) fn collect_methods(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
         out.push(DefSpec {
             name,
             hir_params: params.clone(),
-            ruby2_keywords: scope.ruby2_keywords,
             body: scope.body.clone(),
             visibility: scope.visibility,
             node: scope.def_node,

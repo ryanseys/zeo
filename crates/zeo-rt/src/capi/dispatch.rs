@@ -309,13 +309,13 @@ pub unsafe extern "C" fn zeo_rt_send_value_args_cached(
     recv: *const RubyValue,
     sym: u32,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
     let r = unsafe {
-        with_array_args(args, unmark, kw, blk, |full, block| {
+        with_array_args(args, spread, kw, blk, |full, block| {
             crate::dispatch::send_value_cached(
                 site,
                 box_id,
@@ -399,14 +399,23 @@ pub unsafe extern "C" fn zeo_rt_send_value_explicit_kw_in(
     status_out(r, out)
 }
 
+/// What the last element of a splat call's argument Array is passed as:
+/// `spread` is one of `zeo_abi`'s `SPREAD_*`. Only a splat that ENDS the
+/// arguments can turn a `ruby2_keywords` Hash back into keywords.
+pub(super) fn settle_spread(args: &mut Vec<RubyValue>, spread: u8) {
+    match spread {
+        zeo_abi::abi::SPREAD_NONE => {}
+        zeo_abi::abi::SPREAD_LAST => crate::value::collections::spread_kwargs_tail(args),
+        _ => crate::value::collections::settle_kwargs_tail(args, false),
+    }
+}
+
 /// The splat-call entries' shared tail: `args` is a runtime-built Array
-/// (the call site pushed singles and splat-expanded elements). `unmark`
-/// clears a kw mark off the trailing element first -- a splat-expanded
-/// hash is POSITIONAL again (ruby's rule; `ruby2_keywords` is the opt-out
-/// and passes 0). `kw` (null = none) then appends per the kw convention.
+/// (the call site pushed singles and splat-expanded elements), settled by
+/// [`settle_spread`]. `kw` (null = none) then appends per the kw convention.
 pub(super) unsafe fn with_array_args<R>(
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     send: impl FnOnce(&[RubyValue], Option<RubyValue>) -> R,
@@ -415,9 +424,7 @@ pub(super) unsafe fn with_array_args<R>(
         panic!("a splat send's args must be an Array")
     };
     let mut full: Vec<RubyValue> = a.lock().iter().cloned().collect();
-    if unmark != 0 {
-        crate::value::collections::unmark_kwargs_tail(&mut full);
-    }
+    settle_spread(&mut full, spread);
     if !kw.is_null() {
         let kw = unsafe { &*kw };
         let RubyValue::Hash(h) = kw else {
@@ -445,13 +452,13 @@ pub unsafe extern "C" fn zeo_rt_send_value_args_in(
     recv: *const RubyValue,
     sym: u32,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
     let r = unsafe {
-        with_array_args(args, unmark, kw, blk, |full, block| {
+        with_array_args(args, spread, kw, blk, |full, block| {
             crate::dispatch::send_value_in(box_id, &*recv, Symbol::from_u32(sym), full, block)
         })
     };
@@ -465,14 +472,14 @@ pub unsafe extern "C" fn zeo_rt_send_value_explicit_args_in(
     recv: *const RubyValue,
     sym: u32,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     caller: u32,
     out: *mut RubyValue,
 ) -> i32 {
     let r = unsafe {
-        with_array_args(args, unmark, kw, blk, |full, block| {
+        with_array_args(args, spread, kw, blk, |full, block| {
             crate::dispatch::send_value_explicit_in(
                 box_id,
                 &*recv,
@@ -787,7 +794,7 @@ pub unsafe extern "C" fn zeo_rt_splat_any_truthy(
 
 /// An instance-method `super`: resume the MRO walk after `defining_class`
 /// in the receiver's live ancestry (`send_super_from`). Args ride the
-/// splat-call Array convention ([`with_array_args`]): `unmark` clears a
+/// splat-call Array convention ([`with_array_args`]): `spread` clears a
 /// splat-expanded trailing hash's kw mark (rustc passes it only when a
 /// splat/`*rest` actually forwarded), `kw` appends marked-if-non-empty,
 /// `blk` moves.
@@ -797,13 +804,13 @@ pub unsafe extern "C" fn zeo_rt_send_super_from_args(
     defining_class: u32,
     sym: u32,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
     let r = unsafe {
-        with_array_args(args, unmark, kw, blk, |full, block| {
+        with_array_args(args, spread, kw, blk, |full, block| {
             crate::dispatch::send_super_from(
                 &*recv,
                 zeo_abi::ClassId(defining_class),
@@ -824,13 +831,13 @@ pub unsafe extern "C" fn zeo_rt_send_super_from_args(
 pub unsafe extern "C" fn zeo_rt_send_super_dynamic_args(
     recv: *const RubyValue,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
     let r = unsafe {
-        with_array_args(args, unmark, kw, blk, |full, block| {
+        with_array_args(args, spread, kw, blk, |full, block| {
             crate::runtime_meta::send_super_dynamic(&*recv, full, block)
         })
     };
@@ -847,13 +854,13 @@ pub unsafe extern "C" fn zeo_rt_send_super_class_from_args(
     defining_class: u32,
     sym: u32,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
     let r = unsafe {
-        with_array_args(args, unmark, kw, blk, |full, block| {
+        with_array_args(args, spread, kw, blk, |full, block| {
             crate::dispatch::send_super_class_from(
                 zeo_abi::ClassId(recv_class),
                 zeo_abi::ClassId(defining_class),
@@ -878,13 +885,13 @@ pub unsafe extern "C" fn zeo_rt_call_singleton_super_target_args(
     recv_class: u32,
     sym: u32,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
     let r = unsafe {
-        with_array_args(args, unmark, kw, blk, |full, block| {
+        with_array_args(args, spread, kw, blk, |full, block| {
             crate::dispatch::call_singleton_super_target(
                 zeo_abi::ClassId(target),
                 module_instance != 0,
@@ -907,14 +914,14 @@ pub unsafe extern "C" fn zeo_rt_value_super_args(
     name: *const u8,
     len: usize,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
     let mname = unsafe { super::str_slice(name, len) };
     let r = unsafe {
-        with_array_args(args, unmark, kw, blk, |full, block| {
+        with_array_args(args, spread, kw, blk, |full, block| {
             crate::value_super(&*recv, mname, full, block)
         })
     };
@@ -1116,7 +1123,7 @@ pub unsafe extern "C" fn zeo_rt_refined_sym_proc(
 /// [`zeo_rt_refined_send_in`] with a runtime-built argument Array.
 ///
 /// A splat's element count is only known at run time, so the site builds an
-/// Array and hands it over whole. `unmark` is `ruby2_keywords`' opt-out, as
+/// Array and hands it over whole. `spread` is `ruby2_keywords`' opt-out, as
 /// on every other args-Array entry.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_refined_send_args_in(
@@ -1124,7 +1131,7 @@ pub unsafe extern "C" fn zeo_rt_refined_send_args_in(
     recv: *const RubyValue,
     sym: u32,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     ids: *const u32,
@@ -1134,7 +1141,7 @@ pub unsafe extern "C" fn zeo_rt_refined_send_args_in(
 ) -> i32 {
     let cands = unsafe { refine_candidates(ids, n_ids) };
     let r = unsafe {
-        with_array_args(args, unmark, kw, blk, |full, block| {
+        with_array_args(args, spread, kw, blk, |full, block| {
             crate::dispatch::refined_send_in(
                 box_id,
                 &*recv,

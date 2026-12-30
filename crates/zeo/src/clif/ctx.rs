@@ -253,9 +253,6 @@ pub(crate) struct Fx<'e, 'f> {
     pub drain_temps: bool,
     pub owned_created: usize,
     pub owned_consumed: usize,
-    /// The enclosing `def` carries the `ruby2_keywords` directive: a splat
-    /// forwarding its `*rest` keeps the keyword mark on a trailing hash.
-    pub ruby2_keywords: bool,
     /// Inside a block fn: the BODY head `redo` jumps to. Past the bindings,
     /// because ruby does not re-yield -- the parameters and block-locals
     /// keep whatever the body assigned to them.
@@ -337,7 +334,6 @@ impl<'e, 'f> Fx<'e, 'f> {
             drain_temps: false,
             owned_created: 0,
             owned_consumed: 0,
-            ruby2_keywords: false,
             block_redo: None,
             entry,
             deferred_zero: Vec::new(),

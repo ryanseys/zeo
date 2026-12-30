@@ -21,11 +21,7 @@ pub type BoundKwargs<'a> = (
 /// let the callee's own prologue lazily evaluate defaults, exactly like
 /// a static direct call.
 ///
-/// Approximation: no `ruby2_keywords` flagging, so a
-/// bare trailing Hash passed positionally through `send` to a
-/// keyword-declaring method binds as keywords.
 pub fn bind_dynamic_kwargs<'a>(
-    method: &str,
     args: &'a [RubyValue],
     required: &[&str],
     optional: &[&str],
@@ -33,7 +29,7 @@ pub fn bind_dynamic_kwargs<'a>(
 ) -> Result<BoundKwargs<'a>, Signal> {
     // Only a MARKED trailing hash is keywords. An unmarked one arrived
     // positionally -- a plain `f(9, h)`, or a hash a splat expanded, which
-    // ruby makes positional again (see `unmark_kwargs_tail`).
+    // ruby makes positional again (see `spread_kwargs_tail`).
     let (positional, kw_hash) = match args.split_last() {
         Some((RubyValue::Hash(h), rest)) if crate::collections::hash_is_kwargs(h) => {
             (rest, Some(h.clone()))
@@ -58,7 +54,7 @@ pub fn bind_dynamic_kwargs<'a>(
     for name in required {
         match lookup(name) {
             Some(v) => req_values.push(v),
-            None => missing.push(name.to_string()),
+            None => missing.push(RubyValue::Symbol(Symbol::intern(name))),
         }
     }
     if !missing.is_empty() {
@@ -78,18 +74,14 @@ pub fn bind_dynamic_kwargs<'a>(
                 rest_pairs.push((k.clone(), v.clone()));
                 continue;
             }
-            unknown.push(n.to_string());
+            unknown.push(k.clone());
             continue;
         }
-        // A non-Symbol key in the trailing hash lands in `**kwrest` as-is (Ruby
-        // allows non-symbol keys there); without kwrest it can't bind as a
-        // keyword -- real Ruby treats the hash as positional then, but this
-        // convention already committed it as keywords (the documented
-        // no-ruby2_keywords approximation).
+        // A non-Symbol key lands in `**kwrest` as-is, and names no keyword.
         if has_kwrest {
             rest_pairs.push((k.clone(), v.clone()));
         } else {
-            return Err(arg_error!("wrong number of arguments (in '{method}')"));
+            unknown.push(k.clone());
         }
     }
     if !unknown.is_empty() {
@@ -115,13 +107,13 @@ pub fn reject_marked_kwargs(args: &[RubyValue]) -> Result<(), Signal> {
 }
 
 /// CRuby's keyword-error wording: `missing keyword: :a` / `unknown keywords:
-/// :c, :d` -- singular or plural by count, each name a `:sym`, no `(in ...)`
-/// suffix. `kind` is `"missing"` or `"unknown"`.
-fn kw_names_error(kind: &str, names: &[String]) -> Signal {
+/// :c, :d` -- singular or plural by count, each key as it inspects. `kind` is
+/// `"missing"` or `"unknown"`.
+fn kw_names_error(kind: &str, names: &[RubyValue]) -> Signal {
     let plural = if names.len() == 1 { "" } else { "s" };
     let list = names
         .iter()
-        .map(|n| format!(":{n}"))
+        .map(RubyValue::inspect_string)
         .collect::<Vec<_>>()
         .join(", ");
     arg_error!("{kind} keyword{plural}: {list}")

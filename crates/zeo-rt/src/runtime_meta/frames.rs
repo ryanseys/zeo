@@ -17,7 +17,7 @@ use super::*;
 /// `defining`. See [`send_super_dynamic`].
 pub fn dynamic_from_proc(defining: ClassId, name: Symbol, body: RProc) -> MethodImpl {
     MethodImpl::Dynamic(Arc::new(move |recv: &RObj, args: &[RubyValue], block| {
-        check_method_call_shape(&body, name, args)?;
+        check_method_call_shape(&body, args)?;
         let self_val = RubyValue::Object(recv.clone());
         push_method_frame(defining, name);
         // The body was lifted to a top-level method before being installed
@@ -37,10 +37,8 @@ pub fn dynamic_from_proc(defining: ClassId, name: Symbol, body: RProc) -> Method
 /// METHOD arity, applied to a body that is physically a Proc.
 ///
 /// `define_method` hardens proc semantics: the installed method arity-checks
-/// like a `def`, and an undeclared keyword is an error. The block binder
-/// underneath is lenient on both counts -- it pads missing positionals with
-/// nil and drops an unknown keyword -- so the shape is checked HERE, before
-/// the body runs.
+/// like a `def`. The block binder underneath pads missing positionals with
+/// nil, so the count is checked HERE, before the body runs.
 ///
 /// The descriptor stores parameter kinds canonically, LAMBDA-style (the
 /// proc-style demotion happens only at the reflection site), so `{ |a, b| }`
@@ -50,7 +48,7 @@ pub fn dynamic_from_proc(defining: ClassId, name: Symbol, body: RProc) -> Method
 /// A runtime-INTERNAL proc -- an Enumerator shuttle, `Symbol#to_proc` --
 /// declares no parameters and takes var-args; it is skipped, because it has
 /// no Ruby-level shape to check against.
-fn check_method_call_shape(body: &RProc, name: Symbol, args: &[RubyValue]) -> Result<(), Signal> {
+fn check_method_call_shape(body: &RProc, args: &[RubyValue]) -> Result<(), Signal> {
     // A body with no Ruby SOURCE was built by the runtime -- an accessor
     // installed by `attr_accessor`, an Enumerator shuttle, `Symbol#to_proc`
     // -- and has no Ruby-level shape to check against. Its `parameters()`
@@ -62,14 +60,13 @@ fn check_method_call_shape(body: &RProc, name: Symbol, args: &[RubyValue]) -> Re
     }
 
     let (mut req, mut opt, mut rest) = (0usize, 0usize, false);
-    let (mut keys, mut keyrest) = (Vec::new(), false);
+    let mut accepts_kw = false;
     for pm in params {
         match pm.kind {
             "req" => req += 1,
             "opt" => opt += 1,
             "rest" => rest = true,
-            "keyreq" | "key" => keys.push(pm.name.unwrap_or_default()),
-            "keyrest" => keyrest = true,
+            "keyreq" | "key" | "keyrest" => accepts_kw = true,
             "nokey" => crate::dispatch::reject_marked_kwargs(args)?,
             _ => {}
         }
@@ -82,12 +79,12 @@ fn check_method_call_shape(body: &RProc, name: Symbol, args: &[RubyValue]) -> Re
     // Only a MARKED hash counts even then: the block binder's "any trailing
     // Hash" rule is the one NOT to copy, since it would peel a genuine
     // positional Hash and then report the wrong arity for it.
-    let accepts_kw = !keys.is_empty() || keyrest;
-    let (positional, kw) = match args.split_last() {
+    // Which keywords are missing or unknown is the body's own binder's to say.
+    let positional = match args.split_last() {
         Some((RubyValue::Hash(h), head)) if accepts_kw && crate::collections::hash_is_kwargs(h) => {
-            (head, Some(h.clone()))
+            head
         }
-        _ => (args, None),
+        _ => args,
     };
     let given = positional.len();
     let over = !rest && given > req + opt;
@@ -119,32 +116,6 @@ fn check_method_call_shape(body: &RProc, name: Symbol, args: &[RubyValue]) -> Re
             "wrong number of arguments (given {given}, expected {max}; required {label}: {})",
             required.join(", ")
         ));
-    }
-    if let Some(h) = kw
-        && !keyrest
-    {
-        let unknown: Vec<String> = h
-            .lock()
-            .values()
-            .filter_map(|(k, _)| match k {
-                RubyValue::Symbol(s) if !keys.contains(&s.name_str()) => {
-                    Some(format!(":{}", s.name_str()))
-                }
-                _ => None,
-            })
-            .collect();
-        if !unknown.is_empty() {
-            let label = if unknown.len() == 1 {
-                "keyword"
-            } else {
-                "keywords"
-            };
-            let _ = name;
-            return Err(crate::builtins::arg_error!(
-                "unknown {label}: {}",
-                unknown.join(", ")
-            ));
-        }
     }
     Ok(())
 }

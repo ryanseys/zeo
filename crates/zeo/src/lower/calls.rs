@@ -789,7 +789,7 @@ fn lower_ruby2_keywords(
             && only.as_def_node().is_some()
         {
             let id = lower_node(result, hir, only)?;
-            hir.set_flag(id, crate::hir::NodeFlag::RUBY2_KEYWORDS);
+            hir.collects_ruby2_keywords(id);
             return Ok(Some(id));
         }
     }

@@ -26,7 +26,6 @@ catalogue; that file is the per-program record.
   - [`TracePoint`](#tracepoint)
   - [`openssl`](#openssl)
   - [`Binding`](#binding)
-  - [`Hash.ruby2_keywords_hash`](#hashruby2keywordshash)
   - [`GC`](#gc)
   - [`Fiber`](#fiber)
   - [`IO#timeout`](#iotimeout)
@@ -601,13 +600,6 @@ behind it — `Symbol#to_proc` and the other runtime-internal ones — raises
 CRuby's `ArgumentError: Can't create Binding from C level Proc`, and so does any
 proc in a program the compiler never saw ask for a `Proc#binding` (the capture
 is pay-per-use; see `docs/explanation/eval.md`).
-
-### `Hash.ruby2_keywords_hash`
-
-The marker flag does not exist at run time — Zeo resolves keyword forwarding at
-COMPILE time — so `Hash.ruby2_keywords_hash(h)` answers a plain copy and
-`.ruby2_keywords_hash?` is false for every Hash, which is CRuby's answer for
-any hash that was not marked.
 
 ### `GC`
 

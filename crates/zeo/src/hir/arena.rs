@@ -71,12 +71,6 @@ impl NodeFlag {
     /// The receiver of a call the SOURCE wrote no receiver for -- see
     /// [`Hir::note_implicit_self_receiver`].
     pub const IMPLICIT_SELF_RECEIVER: NodeFlag = NodeFlag(1 << 8);
-    /// A `def` the `ruby2_keywords` directive marked. Its `*rest` keeps the
-    /// KEYWORD mark on a trailing hash it captured, so forwarding it through a
-    /// splat re-promotes it to keywords instead of passing it positionally.
-    /// That is the whole point of the directive: a method written before ruby
-    /// 3 separated them can still forward either kind unchanged.
-    pub const RUBY2_KEYWORDS: NodeFlag = NodeFlag(1 << 9);
     /// An `If` that `try_conditional_reopen` SYNTHESIZED around a whole class
     /// body when it pushed a `class X ... end if cond` guard inside. The
     /// condition was written OUTSIDE the body, so `clif::collect::split_guard`
@@ -1038,6 +1032,27 @@ impl Hir {
     /// this is the raw table access behind it.
     pub fn const_write_values(&self, name: &str) -> &[NodeId] {
         self.const_writes.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// A `ruby2_keywords` directive names `def`: a `def`, or a
+    /// `define_method` with its block. Ruby refuses one whose parameters are
+    /// not a plain `*rest`.
+    pub fn collects_ruby2_keywords(&mut self, def: NodeId) {
+        let body = match &self[def] {
+            HirNode::Call { block: Some(b), .. } => *b,
+            _ => def,
+        };
+        match &mut self[body] {
+            HirNode::DefMethod { params, .. }
+            | HirNode::Lambda { params, .. }
+            | HirNode::Block { params, .. } => {
+                params.ruby2_keywords = params.rest.is_some()
+                    && params.post.is_empty()
+                    && params.keywords.is_empty()
+                    && params.keyword_rest.is_none();
+            }
+            _ => {}
+        }
     }
 
     /// Records `flag` about `id` -- see [`NodeFlag`].

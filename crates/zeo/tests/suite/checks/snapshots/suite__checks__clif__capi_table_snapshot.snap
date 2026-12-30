@@ -230,6 +230,7 @@ zeo_rt_send_value_kw_in ([U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr]) -> Some(I32
 zeo_rt_send_value_vcall_cached ([Ptr, U32, Ptr, U32, Ptr]) -> Some(I32)
 zeo_rt_send_value_vcall_in ([U32, Ptr, U32, Ptr]) -> Some(I32)
 zeo_rt_set_line ([U32]) -> None
+zeo_rt_settle_kwargs ([Ptr, Usize]) -> None
 zeo_rt_signal_drop ([Ptr]) -> None
 zeo_rt_signal_kind ([]) -> Some(U8)
 zeo_rt_signal_restore ([Ptr]) -> None
@@ -263,4 +264,4 @@ zeo_rt_validate_alias_source ([U32, Ptr, Usize]) -> Some(I32)
 zeo_rt_value_super_args ([Ptr, Ptr, Usize, Ptr, U8, Ptr, Ptr, Ptr]) -> Some(I32)
 zeo_rt_wrong_arity ([Usize, Usize, Usize]) -> Some(I32)
 zeo_rt_yield ([Ptr, Ptr, Usize, Ptr]) -> Some(I32)
-zeo_rt_yield_args ([Ptr, Ptr, Ptr, Ptr]) -> Some(I32)
+zeo_rt_yield_args ([Ptr, Ptr, U8, Ptr, Ptr]) -> Some(I32)

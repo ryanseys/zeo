@@ -681,6 +681,7 @@ pub(crate) fn define_param_desc(
     bytes[std::mem::offset_of!(ParamDescC, kwrest)] = star(&p.keyword_rest);
     bytes[std::mem::offset_of!(ParamDescC, no_keywords)] = u8::from(p.no_keywords);
     bytes[std::mem::offset_of!(ParamDescC, implicit_rest)] = u8::from(p.implicit_rest);
+    bytes[std::mem::offset_of!(ParamDescC, ruby2_keywords)] = u8::from(p.ruby2_keywords);
     put_usize(
         &mut bytes,
         std::mem::offset_of!(ParamDescC, n_kws),

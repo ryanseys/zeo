@@ -1916,39 +1916,101 @@ fn is_positional_mixin_site(compiler: &Compiler, class_id: ClassId, site_idx: us
         || is_reopen_site(compiler, class_id, site_idx)
 }
 
-/// Sets [`crate::hir::NodeFlag::RUBY2_KEYWORDS`] on every `def` a
-/// `ruby2_keywords` directive names as its argument.
+/// Marks what every `ruby2_keywords` directive names: the `def` written as its
+/// argument, or -- `ruby2_keywords :fwd` -- each definition of that name in
+/// the same class body.
 ///
-/// The CALL stays exactly where it was -- it is an ordinary
+/// The CALL stays exactly where it was: it is an ordinary
 /// `Module#ruby2_keywords` send, and the class-body walk's treatment of the
-/// statement must not change. Only the flag is added, and only the codegen
-/// that decides whether a splat clears a captured keyword mark reads it.
+/// statement must not change.
 pub(super) fn mark_ruby2_keywords_defs(hir: &mut Hir) {
-    let mut defs: Vec<NodeId> = Vec::new();
-    for (_, node) in hir.iter_with_ids() {
-        let HirNode::Call {
+    let mut marked: Vec<NodeId> = Vec::new();
+    let directive = |hir: &Hir, id: NodeId| match &hir[id] {
+        HirNode::Call {
             receiver: None,
             name,
             args,
             ..
-        } = node
-        else {
-            continue;
-        };
-        if name != "ruby2_keywords" {
-            continue;
-        }
-        for a in args {
-            if let ArrayElem::Single(n) = a
-                && matches!(hir[*n], HirNode::DefMethod { .. })
-            {
-                defs.push(*n);
+        } if name == "ruby2_keywords" => Some(args.clone()),
+        _ => None,
+    };
+    for (id, node) in hir.iter_with_ids() {
+        let body = match node {
+            HirNode::ClassDef { body, .. } => body,
+            _ => {
+                for a in directive(hir, id).into_iter().flatten() {
+                    if let ArrayElem::Single(n) = a
+                        && matches!(hir[n], HirNode::DefMethod { .. })
+                    {
+                        marked.push(n);
+                    }
+                }
+                continue;
             }
+        };
+        let stmts = guarded_statements(hir, body);
+        let named: Vec<String> = stmts
+            .iter()
+            .filter_map(|&s| directive(hir, s))
+            .flatten()
+            .filter_map(|a| match a {
+                ArrayElem::Single(n) => match &hir[n] {
+                    HirNode::SymbolLit(name) => Some(name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        if named.is_empty() {
+            continue;
+        }
+        marked.extend(stmts.into_iter().filter(|&s| {
+            matches!(&hir[s], HirNode::DefMethod { name, .. } if named.contains(name))
+                || defines_from_block(hir, s).is_some_and(|name| named.contains(name))
+        }));
+    }
+    for def in marked {
+        hir.collects_ruby2_keywords(def);
+    }
+}
+
+/// The name a `define_method(:name) { ... }` statement gives its block.
+fn defines_from_block(hir: &Hir, id: NodeId) -> Option<&String> {
+    match &hir[id] {
+        HirNode::Call {
+            receiver: None,
+            name,
+            args,
+            block: Some(_),
+            ..
+        } if name == "define_method" => match args.first() {
+            Some(ArrayElem::Single(n)) => match &hir[*n] {
+                HirNode::SymbolLit(name) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `body`'s statements, with those under an `if` or a `begin` among them.
+fn guarded_statements(hir: &Hir, body: &[NodeId]) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack: Vec<NodeId> = body.iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        out.push(id);
+        match &hir[id] {
+            HirNode::If {
+                then_body,
+                else_body,
+                ..
+            } => stack.extend(then_body.iter().chain(else_body)),
+            HirNode::Begin { body, .. } => stack.extend(body),
+            _ => {}
         }
     }
-    for d in defs {
-        hir.set_flag(d, crate::hir::NodeFlag::RUBY2_KEYWORDS);
-    }
+    out
 }
 
 /// The verbs that read a namespace's constant LIST, so a class declared later

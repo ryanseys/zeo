@@ -447,6 +447,7 @@ pub unsafe extern "C" fn zeo_rt_yield(
 pub unsafe extern "C" fn zeo_rt_yield_args(
     blk: *const RubyValue,
     args: *const RubyValue,
+    spread: u8,
     kw: *const RubyValue,
     out: *mut RubyValue,
 ) -> i32 {
@@ -460,9 +461,14 @@ pub unsafe extern "C" fn zeo_rt_yield_args(
     let mut full: Vec<RubyValue> = a.lock().iter().cloned().collect();
     // A `**h` the yield spelled as KEYWORDS contributes nothing when it is
     // empty at run time: the block sees one fewer argument, not a `{}`.
-    if !kw.is_null() {
+    if kw.is_null() {
+        super::dispatch::settle_spread(&mut full, spread);
+    } else {
+        super::dispatch::settle_spread(&mut full, zeo_abi::abi::SPREAD_INNER);
         let h = unsafe { &*kw };
-        if crate::value::collections::hash_len(&h.as_hash_unchecked()) != 0 {
+        let hash = h.as_hash_unchecked();
+        if crate::value::collections::hash_len(&hash) != 0 {
+            crate::value::collections::hash_mark_kwargs(&hash);
             full.push(h.clone());
         }
     }

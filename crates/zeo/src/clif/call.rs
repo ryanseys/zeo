@@ -443,10 +443,23 @@ impl Recv {
     }
 }
 
+/// How the argument Array of a call with these arguments got its last element
+/// (`SPREAD_*`): a splat that ends them can hold keywords a `ruby2_keywords`
+/// method collected.
+pub(crate) fn spread_of(args: &[ArrayElem], kwargs: &[crate::hir::KwArg]) -> i64 {
+    let splat = |a: &ArrayElem| matches!(a, ArrayElem::Splat(_));
+    i64::from(if kwargs.is_empty() && args.last().is_some_and(splat) {
+        zeo_abi::abi::SPREAD_LAST
+    } else if args.iter().any(splat) {
+        zeo_abi::abi::SPREAD_INNER
+    } else {
+        zeo_abi::abi::SPREAD_NONE
+    })
+}
+
 /// A splat-bearing dynamic send: args built as a runtime Array, keywords
-/// (when present) as the kw Hash; the runtime entry unmarks the splat
-/// tail (a splat-expanded hash is positional again -- `ruby2_keywords`
-/// will pass 0 here when it lands) and appends the keywords.
+/// (when present) as the kw Hash; the runtime entry settles the splat tail
+/// (see [`spread_of`]) and appends the keywords.
 pub(crate) fn splat_send(
     fx: &mut Fx,
     site: NodeId,
@@ -475,9 +488,7 @@ pub(crate) fn splat_send(
     };
     let sym = fx.sym_id(name);
     let zero_box = fx.box_v();
-    // `ruby2_keywords`' whole purpose: a marked forwarder's splat keeps a
-    // trailing hash's keyword mark.
-    let unmark = fx.b.ins().iconst(types::I8, i64::from(!fx.ruby2_keywords));
+    let spread = fx.b.ins().iconst(types::I8, spread_of(args, kwargs));
     let blk_ptr = blk.open(fx, site)?;
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
@@ -493,7 +504,7 @@ pub(crate) fn splat_send(
             fx.call(
                 "zeo_rt_send_value_args_cached",
                 &[
-                    cache, zero_box, recv_ptr, sym, args_ptr, unmark, kw_ptr, blk_ptr, out,
+                    cache, zero_box, recv_ptr, sym, args_ptr, spread, kw_ptr, blk_ptr, out,
                 ],
             )
         }
@@ -502,14 +513,14 @@ pub(crate) fn splat_send(
             fx.call(
                 "zeo_rt_send_value_explicit_args_in",
                 &[
-                    zero_box, recv_ptr, sym, args_ptr, unmark, kw_ptr, blk_ptr, caller, out,
+                    zero_box, recv_ptr, sym, args_ptr, spread, kw_ptr, blk_ptr, caller, out,
                 ],
             )
         }
         (None, None) => fx.call(
             "zeo_rt_send_value_args_in",
             &[
-                zero_box, recv_ptr, sym, args_ptr, unmark, kw_ptr, blk_ptr, out,
+                zero_box, recv_ptr, sym, args_ptr, spread, kw_ptr, blk_ptr, out,
             ],
         ),
     }
@@ -1153,9 +1164,8 @@ pub(crate) fn indexed_send(
 
 /// What a BARE `super` forwards: the enclosing method's parameters read by
 /// NAME at the moment it runs -- rest splatted in place, keywords gathered
-/// into one hash, and `unmark` saying whether a splatted tail keeps its
-/// keyword mark (the `ruby2_keywords` opt-out). Answers
-/// `(args Array, kw Hash or null, unmark)`.
+/// into one hash, and [`spread_of`]'s answer for that list. Answers
+/// `(args Array, kw Hash or null, spread)`.
 ///
 /// Shared with the eval home (`emit::method_body`): a snippet's own bare
 /// `super` forwards the same list, published when the enclosing method
@@ -1166,7 +1176,7 @@ pub(crate) fn build_zsuper_args(
 ) -> CResult<(
     cranelift_codegen::ir::Value,
     cranelift_codegen::ir::Value,
-    bool,
+    i64,
 )> {
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
@@ -1236,8 +1246,18 @@ pub(crate) fn build_zsuper_args(
     } else {
         fx.b.ins().iconst(fx.em.ptr, 0)
     };
-    let unmark = matches!(params.rest, Some(Some(_))) && !fx.ruby2_keywords;
-    Ok((out, kw_ptr, unmark))
+    let spread = i64::from(match params.rest {
+        None | Some(None) => zeo_abi::abi::SPREAD_NONE,
+        Some(Some(_))
+            if params.post.is_empty()
+                && params.keywords.is_empty()
+                && params.keyword_rest.is_none() =>
+        {
+            zeo_abi::abi::SPREAD_LAST
+        }
+        Some(Some(_)) => zeo_abi::abi::SPREAD_INNER,
+    });
+    Ok((out, kw_ptr, spread))
 }
 
 /// `super` -- the instance-method channels only
@@ -1315,8 +1335,8 @@ pub(crate) fn lower_super(
         None => crate::hir::Params::default(),
     };
 
-    // The argument Array + kw hash + unmark.
-    let (args_ptr, kw_ptr, unmark) = if zsuper {
+    // The argument Array + kw hash + spread.
+    let (args_ptr, kw_ptr, spread) = if zsuper {
         build_zsuper_args(fx, &params)?
     } else {
         let args_ptr = build_array(fx, args)?;
@@ -1325,8 +1345,8 @@ pub(crate) fn lower_super(
         } else {
             build_hash(fx, kwargs)?
         };
-        let unmark = args.iter().any(|a| matches!(a, ArrayElem::Splat(_))) && !fx.ruby2_keywords;
-        (args_ptr, kw_ptr, unmark)
+        let spread = spread_of(args, kwargs);
+        (args_ptr, kw_ptr, spread)
     };
 
     // The block: a literal proc moves in; `&expr` coerces; neither written
@@ -1387,12 +1407,10 @@ pub(crate) fn lower_super(
         let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
         let ss = fx.temp_slot();
         let out = fx.slot_addr(ss, 0);
-        let unmark_v =
-            fx.b.ins()
-                .iconst(cranelift_codegen::ir::types::I8, i64::from(unmark));
+        let spread_v = fx.b.ins().iconst(cranelift_codegen::ir::types::I8, spread);
         let status = fx.call_status(
             "zeo_rt_send_super_dynamic_args",
-            &[self_ptr, args_ptr, unmark_v, kw_ptr, blk_ptr, out],
+            &[self_ptr, args_ptr, spread_v, kw_ptr, blk_ptr, out],
         );
         fx.fallible(status);
         fx.owned_created += 1;
@@ -1431,9 +1449,7 @@ pub(crate) fn lower_super(
                 .iconst(cranelift_codegen::ir::types::I32, i64::from(owner.0));
         let ss = fx.temp_slot();
         let out = fx.slot_addr(ss, 0);
-        let unmark_v =
-            fx.b.ins()
-                .iconst(cranelift_codegen::ir::types::I8, i64::from(unmark));
+        let spread_v = fx.b.ins().iconst(cranelift_codegen::ir::types::I8, spread);
         let status = match target {
             Some((t, _sid, module_instance)) => {
                 let t_v =
@@ -1445,7 +1461,7 @@ pub(crate) fn lower_super(
                 fx.call_status(
                     "zeo_rt_call_singleton_super_target_args",
                     &[
-                        t_v, mi, recv_v, sym, args_ptr, unmark_v, kw_ptr, blk_ptr, out,
+                        t_v, mi, recv_v, sym, args_ptr, spread_v, kw_ptr, blk_ptr, out,
                     ],
                 )
             }
@@ -1455,7 +1471,7 @@ pub(crate) fn lower_super(
                         .iconst(cranelift_codegen::ir::types::I32, i64::from(resume.0));
                 fx.call_status(
                     "zeo_rt_send_super_class_from_args",
-                    &[recv_v, def_v, sym, args_ptr, unmark_v, kw_ptr, blk_ptr, out],
+                    &[recv_v, def_v, sym, args_ptr, spread_v, kw_ptr, blk_ptr, out],
                 )
             }
         };
@@ -1488,15 +1504,13 @@ pub(crate) fn lower_super(
     let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
-    let unmark_v =
-        fx.b.ins()
-            .iconst(cranelift_codegen::ir::types::I8, i64::from(unmark));
+    let spread_v = fx.b.ins().iconst(cranelift_codegen::ir::types::I8, spread);
     let status = if value_channel {
         let (nptr, nlen) = super::expr::rodata_name(fx, &mname);
         fx.call_status(
             "zeo_rt_value_super_args",
             &[
-                self_ptr, nptr, nlen, args_ptr, unmark_v, kw_ptr, blk_ptr, out,
+                self_ptr, nptr, nlen, args_ptr, spread_v, kw_ptr, blk_ptr, out,
             ],
         )
     } else {
@@ -1507,7 +1521,7 @@ pub(crate) fn lower_super(
         fx.call_status(
             "zeo_rt_send_super_from_args",
             &[
-                self_ptr, def_v, sym, args_ptr, unmark_v, kw_ptr, blk_ptr, out,
+                self_ptr, def_v, sym, args_ptr, spread_v, kw_ptr, blk_ptr, out,
             ],
         )
     };
