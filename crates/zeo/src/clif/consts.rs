@@ -21,7 +21,7 @@ pub(crate) fn const_read(fx: &mut Fx, id: NodeId, name: &str) -> CResult<Operand
         .hir
         .has_flag(id, crate::hir::NodeFlag::RUNTIME_CONST);
     if !asks_run_time && let Some(cid) = super::boxes::resolve_class_here(fx, name) {
-        return class_value_of(fx, id, name, cid);
+        return class_value_of(fx, name, cid);
     }
     // A PATH whose leaf is not a class -- `M::ALIAS` where the constant only
     // HOLDS one -- is the scope operator's question, not the bare-name cref
@@ -69,20 +69,42 @@ pub(crate) fn const_read(fx: &mut Fx, id: NodeId, name: &str) -> CResult<Operand
         // registered and this compiler has no entry for -- so the miss
         // always goes through the dispatch, whose default row raises the
         // same NameError the baked one would.
-        return const_cref_call(fx, &chain, name, &qualified, true);
+        return const_cref_call(fx, &chain, name, &qualified, Miss::Hook);
     }
-    let owner = compiler
-        .class_opt(defining)
-        .and_then(|c| c.const_owners.get(name))
-        .filter(|_| !asks_run_time)
-        .copied()
-        .unwrap_or(defining);
+    let (owner, chain) = cref_chain(compiler, defining, top, name, !asks_run_time);
     // A miss on an owner whose chain defines a USER `const_missing`
     // dispatches the hook instead of the baked raise (CRuby's protocol);
     // the runtime does it so the walk and the hook stay one call.
-    let hook = compiler
-        .class_method_in_chain(owner, "const_missing")
-        .is_some();
+    let miss = match compiler.class_method_in_chain(owner, "const_missing") {
+        Some(_) => Miss::Hook,
+        None => Miss::Raise,
+    };
+    if let Some(&class) = compiler.hir.runtime_class_reads.get(&id) {
+        return const_cref_call_in(fx, class, &chain, name);
+    }
+    let qualified = if defining == top {
+        name.to_string()
+    } else {
+        format!("{}::{name}", compiler.fq_name(defining))
+    };
+    const_cref_call(fx, &chain, name, &qualified, miss)
+}
+
+/// The scopes a bare `name` read in `defining` is looked up in: the class the
+/// claim map says owns it, each scope around that one, then the top.
+fn cref_chain(
+    compiler: &crate::compiler::Compiler,
+    defining: crate::compiler::ClassId,
+    top: crate::compiler::ClassId,
+    name: &str,
+    claimed: bool,
+) -> (crate::compiler::ClassId, Vec<u32>) {
+    let owner = compiler
+        .class_opt(defining)
+        .and_then(|c| c.const_owners.get(name))
+        .filter(|_| claimed)
+        .copied()
+        .unwrap_or(defining);
     let mut chain: Vec<u32> = vec![owner.0];
     let mut at = compiler.class_opt(owner).and_then(|c| c.cref_parent);
     while let Some(cid) = at {
@@ -94,15 +116,26 @@ pub(crate) fn const_read(fx: &mut Fx, id: NodeId, name: &str) -> CResult<Operand
     if owner != top {
         chain.push(top.0);
     }
-    if let Some(&class) = compiler.hir.runtime_class_reads.get(&id) {
-        return const_cref_call_in(fx, class, &chain, name);
-    }
-    let qualified = if defining == top {
-        name.to_string()
-    } else {
-        format!("{}::{name}", compiler.fq_name(defining))
-    };
-    const_cref_call(fx, &chain, name, &qualified, hook)
+    (owner, chain)
+}
+
+/// The read half of a bare `NAME ||= value`: the search [`const_read`] makes,
+/// answering nil where that one raises. `X ||= 1` in a module writes nothing
+/// when a scope around it has an `X`.
+pub(crate) fn const_read_or_nil(fx: &mut Fx, name: &str) -> CResult<Operand> {
+    let top = super::boxes::box_top(fx);
+    let defining = super::boxes::lexical_class(fx).unwrap_or(top);
+    let (_, chain) = cref_chain(&fx.an.compiler, defining, top, name, true);
+    const_cref_call(fx, &chain, name, name, Miss::Nil)
+}
+
+/// What a cref walk that finds nothing does.
+#[derive(Clone, Copy)]
+enum Miss {
+    Raise,
+    /// Ask the owner's `const_missing`.
+    Hook,
+    Nil,
 }
 
 /// The cref walk itself: ids in `.rodata`, the name, and the qualified
@@ -112,7 +145,7 @@ fn const_cref_call(
     chain: &[u32],
     name: &str,
     qualified: &str,
-    hook: bool,
+    miss: Miss,
 ) -> CResult<Operand> {
     // A bare `Thing` written inside `module Demo` names `Demo::Thing`, and
     // that may be an `autoload` target whose unit has not run. The walk
@@ -124,7 +157,12 @@ fn const_cref_call(
     let (ids_ptr, n_ids) = fx.cid_array(chain);
     let (nptr, nlen) = super::expr::rodata_name(fx, name);
     let (qptr, qlen) = super::expr::rodata_name(fx, qualified);
-    let flags = u8::from(hook) | if fx.box_id == 0 { 0 } else { 2 };
+    let on_miss = match miss {
+        Miss::Raise => 0,
+        Miss::Hook => 1,
+        Miss::Nil => 4,
+    };
+    let flags = on_miss | if fx.box_id == 0 { 0u8 } else { 2 };
     let hook_v = fx.b.ins().iconst(types::I8, i64::from(flags));
     // Which box, not merely whether. The `flags` bit above says a box is
     // reading; the read also has to reach that box's OWN record for a shared
@@ -265,20 +303,20 @@ pub(super) fn scoped_const_read(
         // leaf up. Only `class_value_of` touched, so `Holder::Composed`
         // alone ran the unit and `Holder::Composed::MARK` raised
         // `uninitialized constant` for a constant the unit assigns.
-        autoload_touch(fx, scope_cid);
+        class_read_for_effect(fx, scope, scope_cid)?;
         emit_private_constant_guard(fx, scope_cid, name);
     }
     // `Scope::NAME` naming a nested class/module is a Class immediate.
     let path = format!("{scope}::{name}");
     if let Some(cid) = super::boxes::resolve_class_here(fx, &path) {
-        return class_value_of(fx, id, &path, cid);
+        return class_value_of(fx, &path, cid);
     }
     // A top-level anchor `::Name` lowers with scope "Object", where the
     // name may be an ordinary top-level class.
     if scope == "Object"
         && let Some(cid) = fx.an.compiler.resolve_class(name, &[], 0)
     {
-        return class_value_of(fx, id, name, cid);
+        return class_value_of(fx, name, cid);
     }
     let Some(scope_cid) = super::boxes::resolve_class_here(fx, scope) else {
         return runtime_scope_const_read(fx, id, scope, name);
@@ -468,10 +506,42 @@ pub(super) fn autoload_touch(fx: &mut Fx, cid: crate::compiler::ClassId) {
     }
 }
 
+/// Reads the class at `path` for what the read DOES, and drops the value:
+/// runs an `autoload` it owes, hands a class whose file has not run yet to
+/// its scope's `const_missing`, and raises the `NameError` when neither
+/// brings it into being.
+///
+/// For the reads a compile-time answer would otherwise swallow. `A::B::C`
+/// reads `A::B` before it asks it for `C`, and `B` can be registered from
+/// startup while the file that defines it is still unrun. coderay's
+/// `Encoders::Terminal::TOKEN_COLORS` is the case: `Terminal` comes from
+/// `Encoders.const_missing`, which requires the file.
+///
+/// Outermost scope first, which is ruby's order and what names the segment
+/// that is really missing.
+pub(super) fn class_read_for_effect(
+    fx: &mut Fx,
+    path: &str,
+    cid: crate::compiler::ClassId,
+) -> CResult<()> {
+    if let (Some(scope), _) = crate::hir::split_const_path(path)
+        && !scope.is_empty()
+        && let Some(scope_cid) = super::boxes::resolve_class_here(fx, scope)
+    {
+        class_read_for_effect(fx, scope, scope_cid)?;
+    }
+    if !fx.an.compiler.constant_is_positional(cid) {
+        autoload_touch(fx, cid);
+        return Ok(());
+    }
+    let read = class_value_of(fx, path, cid)?;
+    ownership::discard(fx, read);
+    Ok(())
+}
+
 /// The Class-immediate materialization for an already-resolved id.
 fn class_value_of(
     fx: &mut Fx,
-    _id: NodeId,
     name: &str,
     cid: crate::compiler::ClassId,
 ) -> CResult<Operand> {

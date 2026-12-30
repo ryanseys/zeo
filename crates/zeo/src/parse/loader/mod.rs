@@ -1120,8 +1120,36 @@ impl Loader {
         // printed before/after/inner and raised `uninitialized constant
         // M::X`. A target with no unit spelling (a builtin activation, a
         // synthesized shim) still splices trailing.
+        //
+        // A top-level require written ABOVE one of those comes first, and is
+        // lowered first: whichever file claims a shared dependency is the file
+        // it runs from, and `require "ffi"` on line 1 must not wait for a
+        // class body further down to ask for it again.
         let mut nested_spliced = Vec::new();
+        let mut leading: std::collections::HashMap<usize, Option<Vec<NodeId>>> =
+            std::collections::HashMap::new();
         for call in &requires.nested {
+            let nested_at = call.location().start_offset();
+            for earlier in body.iter().filter_map(|n| n.as_call_node()) {
+                let at = earlier.location().start_offset();
+                let name = String::from_utf8_lossy(earlier.name().as_slice()).into_owned();
+                if at < nested_at
+                    && earlier.receiver().is_none()
+                    && matches!(name.as_str(), "require" | "require_relative")
+                    && !leading.contains_key(&at)
+                {
+                    let spliced = self.lower_require_statement(
+                        hir,
+                        result,
+                        &earlier,
+                        &name,
+                        dir,
+                        file_idx,
+                        current_box,
+                    )?;
+                    leading.insert(at, spliced);
+                }
+            }
             let name = String::from_utf8_lossy(call.name().as_slice()).into_owned();
             let unit = self.nested_unit_target(hir, result, call, &name, dir)?;
             // Whether THIS statement is the one that loads the target, asked
@@ -1176,18 +1204,23 @@ impl Loader {
                 let name = String::from_utf8_lossy(call.name().as_slice()).into_owned();
                 if call.receiver().is_none()
                     && matches!(name.as_str(), "require" | "require_relative" | "load")
-                    && let Some(spliced) = self.lower_require_statement(
-                        hir,
-                        result,
-                        &call,
-                        &name,
-                        dir,
-                        file_idx,
-                        current_box,
-                    )?
                 {
-                    combined.extend(spliced);
-                    continue;
+                    let spliced = match leading.remove(&call.location().start_offset()) {
+                        Some(lowered) => lowered,
+                        None => self.lower_require_statement(
+                            hir,
+                            result,
+                            &call,
+                            &name,
+                            dir,
+                            file_idx,
+                            current_box,
+                        )?,
+                    };
+                    if let Some(spliced) = spliced {
+                        combined.extend(spliced);
+                        continue;
+                    }
                 }
                 // A dynamic `load`/`require` (computed target): not spliced.
                 // Fall through to the general lowering so it becomes a

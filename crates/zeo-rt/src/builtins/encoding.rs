@@ -298,7 +298,9 @@ ruby_class! {
         Ok(RubyValue::Str(crate::string_new(recv_encoding(recv).name().to_string())))
     }
     def "inspect"(recv) {
-        Ok(RubyValue::Str(crate::string_new(format!("#<Encoding:{}>", recv_encoding(recv).inspect_name()))))
+        let enc = recv_encoding(recv);
+        let dummy = if enc.is_dummy() { " (dummy)" } else { "" };
+        Ok(RubyValue::Str(crate::string_new(format!("#<Encoding:{}{dummy}>", enc.inspect_name()))))
     }
     def "names"(recv) {
         let names = recv_encoding(recv)

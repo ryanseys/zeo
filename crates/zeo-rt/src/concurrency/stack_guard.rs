@@ -28,41 +28,49 @@ const UNAVAILABLE: usize = 1;
 /// (heap work, but with real native callees), and rescue dispatch.
 const MARGIN: usize = 512 * 1024;
 
+/// This thread's native stack: its lowest address and its size. `None` when
+/// the platform will not say.
 #[cfg(target_os = "macos")]
-fn current_thread_floor() -> usize {
+fn thread_stack() -> Option<(usize, usize)> {
     unsafe {
         let t = libc::pthread_self();
         // On macOS `stackaddr` is the HIGHEST address; the stack grows down.
         let top = libc::pthread_get_stackaddr_np(t) as usize;
         let size = libc::pthread_get_stacksize_np(t);
-        if top == 0 || size == 0 {
-            return UNAVAILABLE;
-        }
-        top.saturating_sub(size).saturating_add(MARGIN)
+        (top != 0 && size != 0).then(|| (top.saturating_sub(size), size))
     }
 }
 
 #[cfg(target_os = "linux")]
-fn current_thread_floor() -> usize {
+fn thread_stack() -> Option<(usize, usize)> {
     unsafe {
         let mut attr: libc::pthread_attr_t = std::mem::zeroed();
         if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 {
-            return UNAVAILABLE;
+            return None;
         }
         let mut addr: *mut libc::c_void = std::ptr::null_mut();
         let mut size: libc::size_t = 0;
         let ok = libc::pthread_attr_getstack(&attr, &mut addr, &mut size) == 0;
         libc::pthread_attr_destroy(&mut attr);
-        if !ok || addr.is_null() || size == 0 {
-            return UNAVAILABLE;
-        }
-        (addr as usize).saturating_add(MARGIN)
+        (ok && !addr.is_null() && size != 0).then_some((addr as usize, size))
     }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn thread_stack() -> Option<(usize, usize)> {
+    None
+}
+
 fn current_thread_floor() -> usize {
-    UNAVAILABLE
+    thread_stack().map_or(UNAVAILABLE, |(low, _)| low.saturating_add(MARGIN))
+}
+
+/// How much native stack this thread has, or the most any thread is given
+/// where the platform will not say. A fiber's stack is never larger.
+pub(crate) fn thread_stack_size() -> usize {
+    // An unlimited stack is no bound at all.
+    const MOST: usize = 1 << 30;
+    thread_stack().map_or(crate::MAIN_STACK_SIZE, |(_, size)| size.min(MOST))
 }
 
 /// Install a floor for a coroutine (fiber) stack whose bounds the entry code

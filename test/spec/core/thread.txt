@@ -1,0 +1,50 @@
+# The examples of ruby/spec's core/thread that zeo does not pass.
+# `cargo xtask spec --write core/thread` writes this file.
+backtrace/limit_spec.rb
+  Thread::Backtrace.limit returns maximum backtrace length set by --backtrace-limit command-line option
+backtrace/location/absolute_path_spec.rb
+  Thread::Backtrace::Location#absolute_path canonicalization returns a canonical path without symlinks, even when __FILE__ does not
+  Thread::Backtrace::Location#absolute_path canonicalization returns a canonical path without symlinks, even when __FILE__ is removed
+  Thread::Backtrace::Location#absolute_path returns an absolute path when using a relative main script path
+  Thread::Backtrace::Location#absolute_path returns the correct absolute path when using a relative main script path and changing CWD
+  Thread::Backtrace::Location#absolute_path when used in #method_added returns the user filename that defined the method
+  Thread::Backtrace::Location#absolute_path when used in eval with a given filename returns nil with absolute_path
+backtrace/location/base_label_spec.rb
+  Thread::Backtrace::Location#base_label is 'singleton class' for a singleton class body
+backtrace/location/label_spec.rb
+  Thread::Backtrace::Location#label is Module#method for a block in an instance method defined in Ruby
+  Thread::Backtrace::Location#label is Module#method for a core method defined in Ruby
+  Thread::Backtrace::Location#label is Module#method for a core method defined natively
+  Thread::Backtrace::Location#label is Module#method for a method defined via module_eval
+  Thread::Backtrace::Location#label is Module#method for a method defined via module_exec
+  Thread::Backtrace::Location#label is Module#method for a nested block in an instance method defined in Ruby
+  Thread::Backtrace::Location#label is Module#method for an instance method defined in Ruby
+  Thread::Backtrace::Location#label is Module.method for a singleton method defined via def Const.method
+  Thread::Backtrace::Location#label is correct for M#module_eval_method
+  Thread::Backtrace::Location#label is correct for M.mod_function
+  Thread::Backtrace::Location#label is correct for M.sdef_module_eval_method
+  Thread::Backtrace::Location#label is correct for ThreadBacktraceLocationSpecs#top
+  Thread::Backtrace::Location#label is correct for ThreadBacktraceLocationSpecs.nested_class_method
+  Thread::Backtrace::Location#label is correct for block_in_sdef_expression
+  Thread::Backtrace::Location#label is correct for main.label_sdef_method_of_main
+  Thread::Backtrace::Location#label is correct for sdef_expression
+  Thread::Backtrace::Location#label is correct for unknown_def_singleton_method
+  Thread::Backtrace::Location#label is correct for unknown_sdef_singleton_method
+  Thread::Backtrace::Location#label sets the location label for a top-level block differently depending on it being in the main file or a required file
+  Thread::Backtrace::Location#label shows the original method name for an aliased method
+backtrace/location/path_spec.rb
+  Thread::Backtrace::Location#path canonicalization returns a non-canonical path with symlinks, the same as __FILE__
+backtrace_locations_spec.rb
+  Thread#backtrace_locations [1..-1] is the same as #caller_locations(0..-1) for Thread.current
+each_caller_location_spec.rb
+  Thread.each_caller_location doesn't accept keyword arguments
+group_spec.rb
+  Thread#group returns the thread group explicitly set for this thread
+join_spec.rb
+  Thread#join with Fiber scheduler blocks the fiber through the scheduler until the thread finishes
+  Thread#join with Fiber scheduler passes the time left of the timeout to the scheduler
+report_on_exception_spec.rb
+  Thread#report_on_exception= when set to true prints a backtrace on $stderr in the regular backtrace order
+  Thread#report_on_exception= when set to true prints the backtrace even if the thread was killed just after Thread#raise
+to_s_spec.rb
+  Thread#to_s returns a description including a thread name if given any

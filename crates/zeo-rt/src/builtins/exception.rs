@@ -225,6 +225,11 @@ fn exc(recv: &RObj) -> Arc<RubyException> {
         .expect("exception method received a non-RubyException receiver")
 }
 
+/// Whether `recv` is an exception, whichever class it was minted from.
+pub(crate) fn is_exception(recv: &RObj) -> bool {
+    downcast_robj::<RubyException>(recv).is_some()
+}
+
 /// The frozen-write guard the generated `initialize` emitted: writing a frozen
 /// exception (its message or result slot) raises `FrozenError` with CRuby's
 /// message shape.

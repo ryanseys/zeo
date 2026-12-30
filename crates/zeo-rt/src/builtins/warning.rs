@@ -139,6 +139,13 @@ pub(crate) fn warn_removed_in(what: &str, version: &str, instead: &str) {
     ));
 }
 
+/// `Fiber#storage=`'s notice, which ruby prints every time.
+pub(crate) fn warn_fiber_storage_experimental() {
+    if EXPERIMENTAL.load(Ordering::Relaxed) {
+        rb_warn("Fiber#storage= is experimental and may be removed in the future!");
+    }
+}
+
 /// Ruby's PARSE-time warnings, which CRuby prints before the program's first
 /// line runs. zeo parses at COMPILE time, so the compiler collects them and
 /// generated `main()` replays them here -- ahead of `run_main`, which is the

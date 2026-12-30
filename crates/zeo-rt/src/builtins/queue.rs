@@ -119,7 +119,7 @@ ruby_class! {
     }
     def "close"(recv) {
         let q = recv.as_queue_unchecked();
-        queue_close(&q);
+        queue_close(&q)?;
         Ok(RubyValue::Queue(q))
     }
     def "closed?"(recv) {
@@ -135,7 +135,7 @@ ruby_class! {
     // pusher; it answers the queue, as every Ruby `clear` does.
     def "clear"(recv) {
         let q = live_queue(recv)?;
-        crate::thread::queue_clear(&q);
+        crate::thread::queue_clear(&q)?;
         Ok(RubyValue::Queue(q))
     }
     // Seeds from an optional enumerable like `Queue.new(items)`; a queue is
@@ -146,7 +146,7 @@ ruby_class! {
             return Err(crate::builtins::runtime_error!("cannot initialize twice"));
         }
         crate::thread::queue_mark_initialized(&q);
-        crate::thread::queue_clear(&q);
+        crate::thread::queue_clear(&q)?;
         if let Some(src) = args.first()
             && !src.is_nil()
         {

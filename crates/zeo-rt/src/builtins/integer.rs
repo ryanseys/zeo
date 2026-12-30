@@ -39,68 +39,7 @@ pub fn int_from_u32_digits(negative: bool, digits: &[u32]) -> RubyValue {
     int_value(BigInt::from_slice(sign, digits))
 }
 
-/// Encodes a codepoint in `enc` for `Integer#chr(encoding)`: UTF-8 as a
-/// multibyte sequence (0..=0x10FFFF, surrogates excluded), a byte encoding as
-/// a single byte within its range. `Err` distinguishes CRuby's two
-/// `RangeError` messages: `Ok`-shaped values that are simply too big are
-/// `OutOfRange` ("N out of char range"), while a multibyte split that can't
-/// spell a character is `InvalidCodepoint` ("invalid codepoint 0xNNNN in
-/// ENC") -- oracle-verified.
-pub(crate) fn encode_codepoint(
-    cp: i64,
-    enc: crate::encoding::EncodingId,
-) -> Result<Vec<u8>, crate::encoding::MbCodepointError> {
-    use crate::encoding::{EncKind, MbCodepointError};
-    let out_of_range = Err(MbCodepointError::OutOfRange);
-    if cp < 0 {
-        return out_of_range;
-    }
-    match enc.kind() {
-        EncKind::Utf8 => match u32::try_from(cp).ok().filter(|v| *v <= 0x10FFFF) {
-            // A surrogate (0xD800..=0xDFFF) is in Unicode's range but has no
-            // UTF-8 encoding: CRuby reports it as an invalid codepoint, unlike
-            // a value past U+10FFFF which is simply out of range.
-            Some(v) => match char::from_u32(v) {
-                Some(c) => Ok(c.to_string().into_bytes()),
-                None => Err(MbCodepointError::InvalidCodepoint),
-            },
-            None => out_of_range,
-        },
-        EncKind::Ascii => {
-            if cp <= 0x7F {
-                Ok(vec![cp as u8])
-            } else {
-                out_of_range
-            }
-        }
-        // Codepoint == byte for every single-byte encoding (oracle-verified:
-        // `233.chr(Encoding::Windows_1252)` is the byte 0xE9, 256 raises).
-        EncKind::Latin1 | EncKind::Binary | EncKind::Registered | EncKind::SingleByte => {
-            if cp <= 0xFF {
-                Ok(vec![cp as u8])
-            } else {
-                out_of_range
-            }
-        }
-        EncKind::MultiByte(family) => match u32::try_from(cp) {
-            Ok(cp) => crate::encoding::mb_codepoint_bytes(family, cp),
-            Err(_) => out_of_range,
-        },
-        // UTF-16/32 codepoints are Unicode SCALARS (`65.chr(UTF_16LE)` is
-        // the two bytes 41 00): surrogates are invalid codepoints, values
-        // past U+10FFFF out of range.
-        EncKind::Utf16 { .. } | EncKind::Utf32 { .. } => {
-            match u32::try_from(cp).ok().filter(|v| *v <= 0x10FFFF) {
-                Some(v) => match char::from_u32(v) {
-                    Some(c) => Ok(crate::encoding::encode_scalar(enc, c)
-                        .expect("wide encodings represent every scalar")),
-                    None => Err(MbCodepointError::InvalidCodepoint),
-                },
-                None => out_of_range,
-            }
-        }
-    }
-}
+pub(crate) use crate::encoding::encode_codepoint;
 
 /// The `BigInt` view of a proven-Integer value (the cold half's working
 /// representation).

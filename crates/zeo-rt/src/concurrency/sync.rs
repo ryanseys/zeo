@@ -14,6 +14,7 @@
 //! `lock`/`unlock` calls are not. Freeing it wakes one waiter, which tries
 //! again; a thread that arrives in between may take it first, as in CRuby.
 
+use super::scheduler::deliver_unblocks;
 use super::thread::{check_interrupt, execution_id, note_contended};
 use super::wait::{Parked, WaitKind, WaitList, park};
 use crate::{RubyValue, Signal};
@@ -106,9 +107,15 @@ pub fn mutex_lock(m: &RMutex) -> Result<(), WaitFailure> {
 
 /// The re-lock at the end of `Mutex#sleep`: whatever arrived meanwhile is
 /// delivered by the caller once the lock is held again, never instead of it.
-fn mutex_relock(m: &RMutex) {
-    // Only an interrupt or a wait for oneself fails, and this is neither.
-    let _ = lock_loop(m, execution_id(), false);
+///
+/// What a scheduler raises in the fiber meanwhile is the answer, but only
+/// once the lock is held.
+fn mutex_relock(m: &RMutex) -> Result<(), Signal> {
+    let mut raised = Ok(());
+    while let Err(WaitFailure::Interrupted(sig)) = lock_loop(m, execution_id(), false) {
+        raised = Err(sig);
+    }
+    raised
 }
 
 fn take(m: &RMutex, me: u64) -> bool {
@@ -137,12 +144,17 @@ fn lock_loop(m: &RMutex, me: u64, interruptible: bool) -> Result<(), WaitFailure
                 .compare_exchange(owner, 0, Ordering::SeqCst, Ordering::Relaxed);
             continue;
         }
-        if interruptible && same_thread(owner, me) && !super::thread::ignore_deadlock() {
+        let w = super::wait::Waiter::here(|| RubyValue::Mutex(m.clone()));
+        // A scheduler can run the sibling fiber that will free it.
+        if interruptible
+            && !w.scheduled()
+            && same_thread(owner, me)
+            && !super::thread::ignore_deadlock()
+        {
             return Err(WaitFailure::Thread(
                 "deadlock; lock already owned by another fiber belonging to the same thread",
             ));
         }
-        let w = super::wait::Waiter::here();
         {
             let mut waiters = m.waiters.lock();
             // One that was woken and lost the race keeps its place.
@@ -163,12 +175,13 @@ fn lock_loop(m: &RMutex, me: u64, interruptible: bool) -> Result<(), WaitFailure
         };
         leave(m, &w);
         if parked == Parked::Interrupted
-            && let Err(sig) = check_interrupt()
+            && let Err(sig) = w.interruption()
         {
             // An unlock may have woken this waiter before it was interrupted;
             // pass that on.
             if m.owner.load(Ordering::SeqCst) == 0 {
                 wake_next(m);
+                let _ = deliver_unblocks();
             }
             return Err(WaitFailure::Interrupted(sig));
         }
@@ -227,6 +240,7 @@ pub(super) fn mutex_abandon(m: &RMutex, thread: u64) {
     }
 }
 
+/// Frees the lock. The caller owes [`deliver_unblocks`] a call.
 pub fn mutex_unlock(m: &RMutex) -> Result<(), &'static str> {
     // Only the holder writes over its own id, so the check and the store need
     // not be one operation.
@@ -270,15 +284,17 @@ pub fn mutex_owned(m: &RMutex) -> bool {
 /// `Mutex#sleep`, and the wait inside `ConditionVariable#wait`: free the
 /// lock, park, take it back. `Ok(false)` says the deadline ended it.
 ///
+/// `timeout` is the deadline as the program wrote it, for a scheduler.
 /// `enlist` runs after the caller's state is settled and before the lock is
 /// free, which is where a condition variable adds the waiter to its own list
 /// without losing a signal sent the moment the lock opens.
 pub(crate) fn mutex_sleep(
     m: &RMutex,
     deadline: Option<Instant>,
+    timeout: Option<&RubyValue>,
     enlist: impl FnOnce(&Arc<super::wait::Waiter>),
 ) -> Result<bool, Signal> {
-    let w = super::wait::Waiter::here();
+    let w = super::wait::Waiter::here(|| RubyValue::Mutex(m.clone()));
     if !mutex_owned(m) {
         // The unlock's own refusal, before anything is enlisted.
         return match mutex_unlock(m) {
@@ -288,10 +304,17 @@ pub(crate) fn mutex_sleep(
     }
     enlist(&w);
     let _ = mutex_unlock(m);
-    let parked = park(&w, deadline, WaitKind::OnThreads);
-    mutex_relock(m);
+    let slept = deliver_unblocks().and_then(|()| match w.scheduled() {
+        // The scheduler's own sleep, which a signal ends through `#unblock`
+        // like any other. It does not say which of the two it was.
+        true => super::scheduler::sleep(&[timeout.cloned().unwrap_or(RubyValue::Nil)]),
+        false => Ok(park(&w, deadline, WaitKind::OnThreads) != Parked::TimedOut),
+    });
+    let relocked = mutex_relock(m);
+    let woken = slept?;
+    relocked?;
     check_interrupt()?;
-    Ok(parked != Parked::TimedOut)
+    Ok(woken)
 }
 
 // ---------------------------------------------------------------------------
@@ -380,7 +403,7 @@ pub fn queue_max(q: &RQueue) -> Option<i64> {
 }
 
 /// `SizedQueue#max=` -- a raised bound lets that many parked pushers in.
-pub fn queue_set_max(q: &RQueue, n: i64) {
+pub fn queue_set_max(q: &RQueue, n: i64) -> Result<(), Signal> {
     let mut inner = q.inner.lock();
     let n = n.max(0) as usize;
     let grown = n.saturating_sub(inner.max.unwrap_or(0));
@@ -388,6 +411,8 @@ pub fn queue_set_max(q: &RQueue, n: i64) {
     for _ in 0..grown.min(inner.pushers.len()) {
         inner.pushers.wake_one();
     }
+    drop(inner);
+    deliver_unblocks()
 }
 
 /// How long a queue operation may wait.
@@ -433,18 +458,20 @@ pub fn queue_push(q: &RQueue, value: RubyValue, patience: Patience) -> Result<bo
         if patience.deadline().is_some_and(|d| Instant::now() >= d) {
             return Ok(false);
         }
-        let w = inner.pushers.enter();
+        let w = inner.pushers.enter(|| RubyValue::Queue(q.clone()));
         drop(inner);
         let parked = park(&w, patience.deadline(), patience.kind());
         inner = q.inner.lock();
         inner.pushers.leave(&w);
         if parked == Parked::Interrupted {
             drop(inner);
-            let delivered = check_interrupt();
+            let delivered = w.interruption();
             inner = q.inner.lock();
             if let Err(sig) = delivered {
                 if w.was_woken() {
                     inner.pushers.wake_one();
+                    drop(inner);
+                    let _ = deliver_unblocks();
                 }
                 return Err(WaitFailure::Interrupted(sig));
             }
@@ -452,6 +479,8 @@ pub fn queue_push(q: &RQueue, value: RubyValue, patience: Patience) -> Result<bo
     }
     inner.items.push_back(value);
     inner.poppers.wake_one();
+    drop(inner);
+    deliver_unblocks().map_err(WaitFailure::Interrupted)?;
     Ok(true)
 }
 
@@ -462,6 +491,8 @@ pub fn queue_pop(q: &RQueue, patience: Patience) -> Result<Option<RubyValue>, Wa
     loop {
         if let Some(v) = inner.items.pop_front() {
             inner.pushers.wake_one();
+            drop(inner);
+            deliver_unblocks().map_err(WaitFailure::Interrupted)?;
             return Ok(Some(v));
         }
         // An EMPTY queue refuses the non-blocking form whether it is closed
@@ -472,18 +503,20 @@ pub fn queue_pop(q: &RQueue, patience: Patience) -> Result<Option<RubyValue>, Wa
         if inner.closed || patience.deadline().is_some_and(|d| Instant::now() >= d) {
             return Ok(None);
         }
-        let w = inner.poppers.enter();
+        let w = inner.poppers.enter(|| RubyValue::Queue(q.clone()));
         drop(inner);
         let parked = park(&w, patience.deadline(), patience.kind());
         inner = q.inner.lock();
         inner.poppers.leave(&w);
         if parked == Parked::Interrupted {
             drop(inner);
-            let delivered = check_interrupt();
+            let delivered = w.interruption();
             inner = q.inner.lock();
             if let Err(sig) = delivered {
                 if w.was_woken() && !inner.items.is_empty() {
                     inner.poppers.wake_one();
+                    drop(inner);
+                    let _ = deliver_unblocks();
                 }
                 return Err(WaitFailure::Interrupted(sig));
             }
@@ -500,22 +533,25 @@ pub fn queue_num_waiting(q: &RQueue) -> i64 {
 
 /// `Queue#clear` -- drop every queued element and let any back-pressured
 /// pusher through. Answers nothing; the caller returns the queue.
-pub fn queue_clear(q: &RQueue) {
+pub fn queue_clear(q: &RQueue) -> Result<(), Signal> {
     let mut inner = q.inner.lock();
     let dropped = std::mem::take(&mut inner.items);
     inner.pushers.wake_all();
     drop(inner);
     // Outside the lock: releasing an element can run a finalizer.
     drop(dropped);
+    deliver_unblocks()
 }
 
-pub fn queue_close(q: &RQueue) {
+pub fn queue_close(q: &RQueue) -> Result<(), Signal> {
     let mut inner = q.inner.lock();
     inner.closed = true;
     // Every parked thread has to see it: a popper drains or answers nil, a
     // pusher raises.
     inner.poppers.wake_all();
     inner.pushers.wake_all();
+    drop(inner);
+    deliver_unblocks()
 }
 
 pub fn queue_closed(q: &RQueue) -> bool {
@@ -544,7 +580,7 @@ mod tests {
             queue_pop(q, Patience::Forever),
             Ok(Some(RubyValue::Int(1)))
         ));
-        queue_close(q);
+        queue_close(q).unwrap();
         assert!(
             queue_push(q, RubyValue::Int(3), Patience::Forever).is_err(),
             "push to closed queue"

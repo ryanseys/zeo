@@ -1,0 +1,11 @@
+# The examples of ruby/spec's core/random that zeo does not pass.
+# `cargo xtask spec --write core/random` writes this file.
+rand_spec.rb
+  Random#rand with Range supports custom object types
+random_number_spec.rb
+  Random.random_number returns a Float if no max argument is passed
+  Random.random_number returns a Float if no max argument is passed
+  Random.random_number returns an Integer if an Integer argument is passed
+  Random.random_number returns an Integer if an Integer argument is passed
+srand_spec.rb
+  Random.srand seeds Kernel.rand such that its return value is deterministic

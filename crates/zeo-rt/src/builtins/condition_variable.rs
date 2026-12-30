@@ -9,6 +9,7 @@
 
 use crate::RubyValue;
 use crate::builtins::type_error;
+use crate::concurrency::scheduler::deliver_unblocks;
 use crate::dispatch::{RObj, RubyObject};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -94,7 +95,7 @@ ruby_class! {
         let waiters = cv_of(recv).waiters.clone();
         let timeout = arg2.filter(|v| !v.is_nil());
         let RubyValue::Mutex(rm) = arg1 else {
-            let w = waiters.lock().enter();
+            let w = waiters.lock().enter(|| arg1.clone());
             let slept = crate::dispatch::send_value(
                 arg1,
                 crate::Symbol::intern("sleep"),
@@ -110,7 +111,7 @@ ruby_class! {
         };
         let began = std::time::Instant::now();
         let mut enlisted = None;
-        let woken = crate::thread::mutex_sleep(rm, deadline, |w| {
+        let woken = crate::thread::mutex_sleep(rm, deadline, timeout, |w| {
             waiters.lock().add(w.clone());
             enlisted = Some(w.clone());
         });
@@ -121,6 +122,8 @@ ruby_class! {
             // belongs to the next in line.
             if signalled && woken.is_err() {
                 list.wake_one();
+                drop(list);
+                let _ = deliver_unblocks();
             }
         }
         Ok(match woken? {
@@ -135,11 +138,13 @@ ruby_class! {
     }
     def "signal"(recv) {
         cv_of(recv).waiters.lock().wake_one();
+        deliver_unblocks()?;
         Ok(recv.clone())
     }
     // Wake all waiters; returns self.
     def "broadcast"(recv) {
         cv_of(recv).waiters.lock().wake_all();
+        deliver_unblocks()?;
         Ok(recv.clone())
     }
     // A condition variable owns a condvar and its parked waiters, none of

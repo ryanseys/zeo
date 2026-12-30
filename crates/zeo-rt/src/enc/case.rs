@@ -1,5 +1,9 @@
-//! Case mapping per encoding family: full Unicode for UTF-8, ASCII-only for
-//! US-ASCII/BINARY, ASCII plus the accented-letter ranges for Latin-1.
+//! Case mapping: Unicode's own for the Unicode encodings, what an encoding
+//! can show of it for the single-byte ones, and the ASCII letters alone for
+//! the rest.
+
+use crate::enc::case_tables::{self as tables, Run};
+use crate::enc::{EncKind, StrBuf, wide};
 
 #[derive(Clone, Copy)]
 pub(crate) enum CaseMode {
@@ -13,7 +17,7 @@ pub(crate) enum CaseMode {
 /// case-mapping rows take (CRuby's `check_case_options`).
 ///
 /// `lithuanian` is accepted and carried but changes nothing here, exactly as
-/// in CRuby: Onigmo's tables implement the Turkish/Azeri rules and leave the
+/// in CRuby: Onigmo's code implements the Turkish/Azeri rules and leave the
 /// Lithuanian accent rules to the ordinary map, so `"i".upcase(:lithuanian)`
 /// is `"I"`. It stays a field so the combination `(:turkic, :lithuanian)` is
 /// still the one ruby accepts.
@@ -25,202 +29,266 @@ pub(crate) struct CaseOptions {
     pub fold: bool,
 }
 
-impl CaseOptions {
-    pub(crate) fn is_plain(self) -> bool {
-        !self.ascii && !self.turkic && !self.fold
-    }
+/// Why a string cannot be mapped.
+#[derive(Debug)]
+pub(crate) enum CaseError {
+    /// Its characters are not all sound.
+    Broken,
+    /// Its encoding is a dummy, whose characters nobody knows.
+    Dummy,
 }
 
-/// Turkish/Azeri dotted-vs-dotless I, the one place a language changes the
-/// map: `i` upcases to `İ`, `I` downcases to `ı`, and `İ` downcases to a
-/// plain `i` rather than to `i` plus a combining dot.
-fn turkic_map(c: char, up: bool) -> Option<&'static str> {
-    match (c, up) {
-        ('i', true) => Some("\u{130}"),
-        ('I', false) => Some("\u{131}"),
-        ('\u{130}', false) => Some("i"),
-        ('\u{131}', true) => Some("I"),
-        _ => None,
-    }
+const DOTTED_CAPITAL_I: char = '\u{130}';
+const DOTLESS_SMALL_I: char = '\u{131}';
+
+/// What one character becomes.
+enum Cased {
+    One(char),
+    Many(&'static str),
 }
 
-/// One character's cased form under `opts` -- the shared core of every
-/// encoding's mapping.
-pub(crate) fn case_char(c: char, up: bool, opts: CaseOptions) -> String {
-    if opts.ascii {
-        return if up {
-            c.to_ascii_uppercase().to_string()
-        } else {
-            c.to_ascii_lowercase().to_string()
-        };
+use Cased::{Many, One};
+
+/// `c` mapped through the run that holds it, if one does.
+fn in_runs(runs: &[Run], c: char) -> Option<char> {
+    let code = c as u32;
+    // Nothing between the Latin, Greek and Georgian letters and the Lisu ones
+    // has a case, and most text that is not in the first is in between.
+    if (0x2e80..0xa640).contains(&code) {
+        return None;
     }
-    if opts.turkic
-        && let Some(mapped) = turkic_map(c, up)
-    {
-        return mapped.to_string();
-    }
-    if opts.fold {
-        // Folding is downcasing with the expansions `to_lowercase` does not
-        // make -- see `crate::enc::casefold`.
-        if let Ok(i) = crate::enc::casefold::FOLD_EXCEPTIONS.binary_search_by_key(&c, |(k, _)| *k) {
-            return crate::enc::casefold::FOLD_EXCEPTIONS[i].1.to_string();
-        }
-        return c.to_lowercase().collect();
-    }
-    if up {
-        c.to_uppercase().collect()
-    } else {
-        c.to_lowercase().collect()
-    }
+    let run = &runs[..runs.partition_point(|run| run.first <= code)].last()?;
+    (code <= run.last && (code - run.first).is_multiple_of(run.step))
+        .then(|| char::from_u32(code.wrapping_add_signed(run.delta)))
+        .flatten()
 }
 
-/// ASCII-only case fold (US-ASCII / ASCII-8BIT): only `a-z`/`A-Z` flip.
-pub(crate) fn ascii_case_byte(b: u8, up: bool) -> u8 {
-    if up && b.is_ascii_lowercase() {
-        b - 32
-    } else if !up && b.is_ascii_uppercase() {
-        b + 32
-    } else {
-        b
-    }
+fn listed(table: &'static [(char, &'static str)], c: char) -> Option<Cased> {
+    let at = table.binary_search_by_key(&c, |(k, _)| *k).ok()?;
+    Some(Many(table[at].1))
 }
 
-/// Case mapping for a 1-byte-per-character encoding through FULL Unicode
-/// case rules -- CRuby's own model for the Latin/Windows/ISO single-byte
-/// families (oracle-verified: Windows-1252 `\xE9` (é) upcases to `\xC9` (É),
-/// Latin-1 `\xDF` (ß) upcases to `"SS"`, and a character whose cased form
-/// the encoding can't represent -- `µ` -> `Μ` -- stays UNCHANGED).
+fn upper(c: char) -> Option<Cased> {
+    in_runs(tables::UP, c)
+        .map(One)
+        .or_else(|| listed(tables::UP_MORE, c))
+}
+
+fn lower(c: char) -> Option<Cased> {
+    in_runs(tables::DOWN, c).map(One)
+}
+
+/// One character, ASCII or not, mapped under `opts` but for `:ascii`.
 ///
-/// Per byte: decode to its scalar (an unmapped byte stays as-is), apply the
-/// mode's Unicode mapping (which may expand, ß -> SS), then re-encode every
-/// resulting scalar; if ANY result scalar has no byte, the original byte is
-/// kept verbatim.
-pub(crate) fn case_single_byte(
-    bytes: &[u8],
-    mode: CaseMode,
-    decode: &dyn Fn(u8) -> Option<char>,
-    encode: &dyn Fn(char) -> Option<u8>,
-) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    for (i, &b) in bytes.iter().enumerate() {
-        let Some(c) = decode(b) else {
-            out.push(b);
-            continue;
-        };
-        let up = match mode {
-            CaseMode::Up => true,
-            CaseMode::Down => false,
-            CaseMode::Swap => !c.is_uppercase(),
-            CaseMode::Cap => i == 0,
-        };
-        let cased: Vec<char> = if up {
-            c.to_uppercase().collect()
-        } else {
-            c.to_lowercase().collect()
-        };
-        match cased
-            .iter()
-            .map(|cc| encode(*cc))
-            .collect::<Option<Vec<u8>>>()
-        {
-            Some(bs) => out.extend(bs),
-            None => out.push(b),
+/// `:turkic` is about the dotted and the dotless I, the one place a language
+/// changes the map: `i` pairs with `İ` there and `ı` with `I`.
+fn map_char(c: char, mode: CaseMode, opts: CaseOptions) -> Cased {
+    let (up, down) = (
+        !matches!(mode, CaseMode::Down),
+        matches!(mode, CaseMode::Down | CaseMode::Swap),
+    );
+    match c {
+        'i' if up && opts.turkic => return One(DOTTED_CAPITAL_I),
+        'I' if down && opts.turkic => return One(DOTLESS_SMALL_I),
+        DOTTED_CAPITAL_I if down && opts.turkic => return One('i'),
+        DOTTED_CAPITAL_I if down => return Many("i\u{307}"),
+        _ if c.is_ascii() => return One(map_ascii(c as u8, mode) as char),
+        _ => {}
+    }
+    let mapped = match mode {
+        CaseMode::Up => upper(c),
+        CaseMode::Down if opts.fold => listed(tables::FOLD, c).or_else(|| lower(c)),
+        CaseMode::Down => lower(c),
+        CaseMode::Swap => listed(tables::SWAP, c)
+            .or_else(|| lower(c))
+            .or_else(|| upper(c)),
+        CaseMode::Cap => listed(tables::TITLE, c).or_else(|| upper(c)),
+    };
+    mapped.unwrap_or(One(c))
+}
+
+fn map_ascii(b: u8, mode: CaseMode) -> u8 {
+    match mode {
+        CaseMode::Up | CaseMode::Cap => b.to_ascii_uppercase(),
+        CaseMode::Down => b.to_ascii_lowercase(),
+        CaseMode::Swap if b.is_ascii_alphabetic() => b ^ 0x20,
+        CaseMode::Swap => b,
+    }
+}
+
+/// `capitalize` maps the characters after its first one down.
+fn after_first(mode: CaseMode) -> CaseMode {
+    match mode {
+        CaseMode::Cap => CaseMode::Down,
+        mode => mode,
+    }
+}
+
+/// `buf` with each character mapped, and nothing else taken into account: as
+/// in ruby, a sigma at the end of a word is lowercased like any other.
+pub(crate) fn cased(buf: &StrBuf, mode: CaseMode, opts: CaseOptions) -> Result<StrBuf, CaseError> {
+    let (bytes, enc) = (buf.bytes(), buf.encoding());
+    if enc.is_dummy() {
+        return Err(CaseError::Dummy);
+    }
+    let one_byte_each = enc.is_single_byte();
+    let ascii_bytes = if opts.ascii {
+        one_byte_each || enc == crate::enc::UTF_8
+    } else {
+        !opts.turkic && (buf.ascii_only() || enc == crate::enc::ASCII_8BIT)
+    };
+    // `swapcase(:ascii)` alone walks the characters of these encodings too.
+    let walks = opts.ascii && matches!(mode, CaseMode::Swap);
+    if (walks || !ascii_bytes && !one_byte_each) && !buf.valid_encoding() {
+        return Err(CaseError::Broken);
+    }
+    let out = match enc.kind() {
+        _ if ascii_bytes => by_ascii_byte(bytes, mode),
+        EncKind::Utf8 => utf8(bytes, mode, opts),
+        EncKind::Latin1 => {
+            let encode = |c| u8::try_from(c as u32).ok();
+            single_byte(bytes, mode, opts, &|b| Some(b as char), &encode)
         }
+        EncKind::SingleByte if enc.single_byte_table().unicode_case => {
+            let table = enc.single_byte_table();
+            if enc == crate::enc::WINDOWS_1257 && opts.turkic {
+                windows_1257_turkic(bytes, mode)
+            } else {
+                single_byte(bytes, mode, opts, &|b| table.decode(b), &|c| {
+                    table.encode(c)
+                })
+            }
+        }
+        EncKind::Utf16 { .. } | EncKind::Utf32 { .. } => wide(enc.kind(), bytes, mode, opts),
+        _ if one_byte_each => by_ascii_byte(bytes, mode),
+        _ => multibyte(buf, mode),
+    };
+    Ok(StrBuf::from_bytes(out, enc))
+}
+
+fn by_ascii_byte(bytes: &[u8], mode: CaseMode) -> Vec<u8> {
+    let mut out: Vec<u8> = match after_first(mode) {
+        CaseMode::Up => bytes.to_ascii_uppercase(),
+        CaseMode::Down => bytes.to_ascii_lowercase(),
+        rest => bytes.iter().map(|b| map_ascii(*b, rest)).collect(),
+    };
+    if let (Some(first), Some(byte)) = (out.first_mut(), bytes.first()) {
+        *first = map_ascii(*byte, mode);
     }
     out
 }
 
-pub(crate) fn case_bytes(bytes: &[u8], mode: CaseMode, fold: fn(u8, bool) -> u8) -> Vec<u8> {
-    match mode {
-        CaseMode::Up => bytes.iter().map(|b| fold(*b, true)).collect(),
-        CaseMode::Down => bytes.iter().map(|b| fold(*b, false)).collect(),
-        CaseMode::Swap => bytes
-            .iter()
-            .map(|b| {
-                let up = fold(*b, true);
-                if up != *b { up } else { fold(*b, false) }
-            })
-            .collect(),
-        CaseMode::Cap => bytes
-            .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                if i == 0 {
-                    fold(*b, true)
-                } else {
-                    fold(*b, false)
-                }
-            })
-            .collect(),
+/// Only the ASCII letters of a multibyte encoding map; the bytes of a longer
+/// character can look like them.
+fn multibyte(buf: &StrBuf, mode: CaseMode) -> Vec<u8> {
+    let bytes = buf.bytes();
+    let mut out = bytes.to_vec();
+    let (mut at, mut mode) = (0, mode);
+    while at < bytes.len() {
+        if let Some((byte, _)) = buf.encoding().ascii_at(&bytes[at..]) {
+            out[at] = map_ascii(byte, mode);
+        }
+        at += buf.encoding().char_at(&bytes[at..]).len;
+        mode = after_first(mode);
     }
+    out
 }
 
-pub(crate) fn case_unicode_opts(s: &str, mode: CaseMode, opts: CaseOptions) -> String {
-    // The plain map is `str`'s own, which handles the context-sensitive
-    // rules (a final sigma, `İ` -> `i` plus a combining dot) that a
-    // per-character walk cannot.
-    if opts.is_plain() {
-        return match mode {
-            CaseMode::Up => s.to_uppercase(),
-            CaseMode::Down => s.to_lowercase(),
-            CaseMode::Swap => s
-                .chars()
-                .map(|c| match swapcase_exception(c) {
-                    // A TITLECASE character swaps per HALF (`Dz` -> `dZ`),
-                    // which is not "the other case" of anything -- see
-                    // `enc::titlecase`.
-                    Some(t) => t.to_string(),
-                    None if c.is_uppercase() => c.to_lowercase().collect(),
-                    None => c.to_uppercase().collect(),
-                })
-                .collect(),
-            CaseMode::Cap => {
-                let mut chars = s.chars();
-                match chars.next() {
-                    // The first character TITLECASES, which is not the same
-                    // as uppercasing it: `\u{1f3}` capitalizes to `\u{1f2}`
-                    // and upcases to `\u{1f1}`.
-                    Some(c) => titlecase(c) + &chars.as_str().to_lowercase(),
-                    None => String::new(),
-                }
+fn utf8(bytes: &[u8], mode: CaseMode, opts: CaseOptions) -> Vec<u8> {
+    let text = std::str::from_utf8(bytes).expect("a sound UTF-8 string");
+    let mut out = String::with_capacity(bytes.len());
+    let mut mode = mode;
+    for c in text.chars() {
+        match map_char(c, mode, opts) {
+            One(c) => out.push(c),
+            Many(s) => out.push_str(s),
+        }
+        mode = after_first(mode);
+    }
+    out.into_bytes()
+}
+
+fn wide(kind: EncKind, bytes: &[u8], mode: CaseMode, opts: CaseOptions) -> Vec<u8> {
+    let layout = wide::wide_of(kind).expect("wide kind");
+    let mut out = Vec::with_capacity(bytes.len());
+    let (mut at, mut mode) = (0, mode);
+    while at < bytes.len() {
+        let unit = wide::wide_unit(layout, &bytes[at..]);
+        let c = unit.scalar.expect("a sound wide string");
+        let mut one = [0; 4];
+        let text = if opts.ascii {
+            let c = if c.is_ascii() {
+                map_ascii(c as u8, mode) as char
+            } else {
+                c
+            };
+            c.encode_utf8(&mut one)
+        } else {
+            match map_char(c, mode, opts) {
+                One(c) => c.encode_utf8(&mut one),
+                Many(s) => s,
             }
         };
+        for c in text.chars() {
+            out.extend(wide::wide_encode_char(layout, c));
+        }
+        at += unit.len;
+        mode = after_first(mode);
     }
-    s.chars()
-        .enumerate()
-        .map(|(i, c)| {
-            let up = match mode {
-                CaseMode::Up => true,
-                CaseMode::Down => false,
-                CaseMode::Swap => !c.is_uppercase(),
-                CaseMode::Cap => i == 0,
-            };
-            if up && matches!(mode, CaseMode::Cap) && i == 0 && opts.is_plain() {
-                return titlecase(c);
-            }
-            case_char(c, up, opts)
-        })
-        .collect()
+    out
 }
 
-/// `c`'s TITLECASE, which is not its uppercase for the Dz/Lj/Nj digraphs or
-/// the Greek iota-subscript forms -- Rust's standard library has no mapping
-/// for the third member of Unicode's case triple, so the deltas are a
-/// generated table (`enc::titlecase`).
-pub(crate) fn titlecase(c: char) -> String {
-    match crate::enc::titlecase::TITLECASE.binary_search_by_key(&c, |(k, _)| *k) {
-        Ok(i) => crate::enc::titlecase::TITLECASE[i].1.to_string(),
-        Err(_) => c.to_uppercase().collect(),
+/// The encodings with a letter to each byte map as Unicode does, and a letter
+/// whose other case they do not have stays as it is.
+fn single_byte(
+    bytes: &[u8],
+    mode: CaseMode,
+    opts: CaseOptions,
+    decode: &dyn Fn(u8) -> Option<char>,
+    encode: &dyn Fn(char) -> Option<u8>,
+) -> Vec<u8> {
+    // Where the encoding has no `İ`, a language that wants it is ignored.
+    let turkic = opts.turkic && encode(DOTTED_CAPITAL_I).is_some();
+    let opts = CaseOptions { turkic, ..opts };
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut mode = mode;
+    for &b in bytes {
+        match decode(b).map(|c| map_char(c, mode, opts)) {
+            None => out.push(b),
+            // There is no combining dot to spell this one out with.
+            Some(Many("i\u{307}")) => out.push(b'i'),
+            Some(One(c)) => out.push(encode(c).unwrap_or(b)),
+            Some(Many(s)) => match s.chars().map(encode).collect::<Option<Vec<u8>>>() {
+                Some(mapped) => out.extend(mapped),
+                None => out.push(b),
+            },
+        }
+        mode = after_first(mode);
     }
+    out
 }
 
-/// `c`'s swap when it is not simply the other case -- a titlecase character
-/// swaps per HALF (`Dz` -> `dZ`), which no per-char mapping can express.
-fn swapcase_exception(c: char) -> Option<&'static str> {
-    crate::enc::titlecase::SWAPCASE_EXCEPTIONS
-        .binary_search_by_key(&c, |(k, _)| *k)
-        .ok()
-        .map(|i| crate::enc::titlecase::SWAPCASE_EXCEPTIONS[i].1)
+/// Windows-1257 has neither Turkish letter, but ruby maps to the bytes that
+/// hold them elsewhere all the same, which are `©` and `¹` here.
+fn windows_1257_turkic(bytes: &[u8], mode: CaseMode) -> Vec<u8> {
+    let table = crate::enc::WINDOWS_1257.single_byte_table();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut mode = mode;
+    for b in bytes {
+        match (b, mode) {
+            (b'i', CaseMode::Up | CaseMode::Cap | CaseMode::Swap) => out.push(0xa9),
+            (b'I', CaseMode::Down | CaseMode::Swap) => out.push(0xb9),
+            _ => out.extend(single_byte(
+                std::slice::from_ref(b),
+                mode,
+                CaseOptions::default(),
+                &|b| table.decode(b),
+                &|c| table.encode(c),
+            )),
+        }
+        mode = after_first(mode);
+    }
+    out
 }
 
 /// CRuby's `check_case_options`, term for term -- the acceptance set is not

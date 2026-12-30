@@ -39,6 +39,9 @@ $ cargo xtask bless core::string/upcase.rb
 | `divergences/` | programs zeo answers differently on purpose |
 | `milestones/` | whole require graphs (the `full` profile) |
 | `bench/` | the benchmark bank's inputs, run once as goldens under `-P full` |
+| `gems/` | one program per popular gem; `cargo xtask gems` runs them |
+| `spec/` | what zeo does not pass of ruby/spec; `cargo xtask spec` writes it |
+| `speed/` | loops whose instructions `cargo xtask speed` counts |
 | `fixtures/` | files several programs share |
 
 The four topic roots are exactly two levels deep. Anything deeper is a

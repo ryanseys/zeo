@@ -86,7 +86,8 @@ frames, so its objects must carry unwind tables: `RbConfig`'s `cflags` add
 `-fno-` twins with a warning, and zeo refuses to build a Makefile that still
 carries one. A C++ extension that wraps a Ruby call in `catch (...)`
 intercepts the unwind; `rb_protect` is the spelling for that. A genuine bug
-in zeo (a Rust panic) is never turned into a Ruby exception.
+in zeo (a Rust panic) passes through the extension's frames as it arrived and
+becomes a `RuntimeError` in the compiled code that called it.
 
 `crates/zeo-capi/src/api.rs` is the full list: every symbol an extension can link
 against, read off clang's AST of every public header. 33 of them are

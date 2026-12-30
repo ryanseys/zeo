@@ -1,0 +1,54 @@
+# The examples of ruby/spec's core/exception that zeo does not pass.
+# `cargo xtask spec --write core/exception` writes this file.
+backtrace_locations_spec.rb
+  Exception#backtrace_locations returns an Array that can be updated
+backtrace_spec.rb
+  Exception#backtrace returns an Array that can be updated
+  Exception#backtrace returns the same array after duping
+dup_spec.rb
+  Exception#dup does not copy constants defined in the singleton class
+equal_value_spec.rb
+  Exception#== returns false if the two exceptions differ only in their backtrace
+errno_spec.rb
+  Errno::EINVAL.new accepts an optional custom message and location
+  Errno::ENOENT lets subclasses inherit the default error message
+exception_spec.rb
+  Exception#exception returns self when passed self as an argument
+exit_value_spec.rb
+  LocalJumpError#exit_value returns the value given to return
+full_message_spec.rb
+  Exception#full_message converts #detailed_message returned value to String if it isn't a String
+  Exception#full_message passes all its own keyword arguments (with :highlight default value and without :order default value) to #detailed_message
+  Exception#full_message uses class name if #detailed_message returns nil
+  Exception#full_message uses class name if exception object doesn't respond to #detailed_message
+name_error_spec.rb
+  NameError.new accepts a :receiver keyword argument
+name_spec.rb
+  NameError#name returns a class variable name as a symbol
+  NameError#name returns the first argument passed to the method when a NameError is raised from #class_variable_get
+  NameError#name returns the first argument passed to the method when a NameError is raised from #instance_variable_get
+no_method_error_spec.rb
+  NoMethodError#message uses #name when receiver is a class
+  NoMethodError#message uses #name when receiver is a module
+  NoMethodError#message uses class #name when receiver is an ordinary object
+  NoMethodError.new accepts a :receiver keyword argument
+reason_spec.rb
+  LocalJumpError#reason returns 'return' for a return
+receiver_spec.rb
+  NameError#receiver returns a class when an undefined class variable is called in a subclass' namespace
+  NameError#receiver returns the Object class when an undefined class variable is called
+  NameError#receiver returns the receiver when raised from #class_variable_get
+  NameError#receiver returns the receiver when raised from #instance_variable_get
+set_backtrace_spec.rb
+  Exception#set_backtrace allows the user to set the backtrace from a rescued exception
+syntax_error_spec.rb
+  SyntaxError#path returns the file path provided to eval
+  SyntaxError#path returns the file path that raised an exception
+system_call_error_spec.rb
+  SystemCallError.new accepts an optional third argument specifying the location
+  SystemCallError.new coerces location if it is not a String
+  SystemCallError.new converts to Integer if errno is a Complex convertible to Integer
+  SystemCallError.new converts to Integer if errno is a Float
+  SystemCallError.new raises RangeError if errno is a Complex not convertible to Integer
+  SystemCallError.new raises TypeError if errno is not an Integer
+  SystemCallError.new requires at least one argument

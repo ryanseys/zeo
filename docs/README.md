@@ -13,6 +13,7 @@ Four kinds of page, and the kind tells you what to expect from it.
 | Page | |
 |---|---|
 | [Run the tests](how-to/run-the-tests.md) | profiles, filters, one case |
+| [Run the Ruby specs](how-to/run-the-ruby-specs.md) | ruby/spec, and the known failures |
 | [Add a test](how-to/add-a-test.md) | directives, the trailer, fixtures, divergences |
 | [Record an answer](how-to/record-an-answer.md) | the oracle, and what `bless` needs |
 | [Update the gem versions](how-to/update-gem-versions.md) | bump the lock, refetch, re-record |
@@ -43,7 +44,7 @@ Four kinds of page, and the kind tells you what to expect from it.
 | [Architecture](explanation/architecture.md) | parse, lower, analyze, clif, backend |
 | [The backend](explanation/backend.md) | Cranelift, the JIT, the link line |
 | [`eval`](explanation/eval.md) | why the compiler is the runtime's evaluator |
-| [Four divergences](explanation/divergences.md) | the mechanism behind the four that are structural |
+| [Two divergences](explanation/divergences.md) | the mechanism behind the two that are structural |
 | [Gems and the payload](explanation/gems-and-payload.md) | the tiers, and why ruby is only for recording |
 | [Testing](explanation/testing.md) | the oracle model, and what the suite refuses to do |
 | [Performance](explanation/performance.md) | what the generated code costs, measured |

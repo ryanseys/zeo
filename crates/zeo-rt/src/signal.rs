@@ -190,8 +190,8 @@ pub fn proc_home_alive(home: &ProcHome) -> bool {
 
 /// Install `new` as this context's home stack, returning the previous one
 /// -- the fiber ec-swap's slice of this cell (see `crate::ec`).
-pub fn swap_home_stack(new: Vec<ProcHome>) -> Vec<ProcHome> {
-    HOME_STACK.with(|s| s.replace(new))
+pub fn swap_home_stack(other: &mut Vec<ProcHome>) {
+    HOME_STACK.with_borrow_mut(|s| std::mem::swap(s, other));
 }
 
 // The pending-signal slot of the C-ABI status protocol: a compiled function
@@ -228,8 +228,8 @@ pub(crate) fn with_pending<R>(f: impl FnOnce(&Option<Signal>) -> R) -> R {
 
 /// Install `new` as this context's pending signal, returning the previous
 /// one -- the fiber ec-swap's slice of this cell (see `crate::ec`).
-pub fn swap_pending(new: Option<Signal>) -> Option<Signal> {
-    PENDING.with(|p| p.replace(new))
+pub fn swap_pending(other: &mut Option<Signal>) {
+    PENDING.with_borrow_mut(|p| std::mem::swap(p, other));
 }
 
 /// Install `new` as this context's in-flight `Signal::Return` target,
@@ -238,6 +238,6 @@ pub fn swap_pending(new: Option<Signal>) -> Option<Signal> {
 /// be in flight per coroutine"): a `Fiber.yield` inside an `ensure` running
 /// under a propagating return must not let another fiber's return retarget
 /// this one.
-pub fn swap_return_target(new: Option<ProcHome>) -> Option<ProcHome> {
-    RETURN_TARGET.with(|t| t.replace(new))
+pub fn swap_return_target(other: &mut Option<ProcHome>) {
+    RETURN_TARGET.with_borrow_mut(|t| std::mem::swap(t, other));
 }

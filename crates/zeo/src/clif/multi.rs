@@ -215,19 +215,11 @@ pub(super) fn const_multi_write(
         },
         None => fx.method_class.unwrap_or_else(|| super::boxes::box_top(fx)),
     };
-    let owner = fx
-        .an
-        .compiler
-        .class_opt(owner_class)
-        .and_then(|c| c.const_owners.get(name))
-        .copied()
-        .unwrap_or(owner_class)
-        .0;
     let Some((file, line)) = crate::analyze::source::source_location(&fx.an.compiler, site) else {
         return fx.unsupported(site, "a span-less constant multi-assignment");
     };
     let (file, line) = (file.to_string(), line);
-    let owner_v = fx.b.ins().iconst(types::I32, i64::from(owner));
+    let owner_v = fx.b.ins().iconst(types::I32, i64::from(owner_class.0));
     let (nptr, nlen) = super::stmt::name_pair(fx, name);
     let (fptr, flen) = super::stmt::name_pair(fx, &file);
     let line_v = fx.b.ins().iconst(types::I32, i64::from(line));

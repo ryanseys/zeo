@@ -202,19 +202,23 @@ fn char_indexing_is_encoding_aware() {
     assert_eq!(bin.char_substr(1, 2).unwrap().bytes(), &[0x61, 0x66]);
 }
 
+fn upcased(buf: &StrBuf) -> StrBuf {
+    cased(buf, CaseMode::Up, CaseOptions::default()).expect("a sound string")
+}
+
 #[test]
 fn casing_is_encoding_aware() {
     assert_eq!(
-        StrBuf::from_utf8("caf\u{e9}".into()).upcased().bytes(),
+        upcased(&StrBuf::from_utf8("caf\u{e9}".into())).bytes(),
         "CAF\u{c9}".as_bytes()
     );
     // BINARY: only ASCII bytes fold; high bytes are untouched.
     let bin = StrBuf::from_bytes(vec![0x63, 0x61, 0x66, 0xC3, 0x89], ASCII_8BIT);
-    assert_eq!(bin.upcased().bytes(), &[0x43, 0x41, 0x46, 0xC3, 0x89]);
+    assert_eq!(upcased(&bin).bytes(), &[0x43, 0x41, 0x46, 0xC3, 0x89]);
     // Latin-1: é (0xE9) uppercases to É (0xC9).
     let latin = StrBuf::from_bytes(vec![0x63, 0x61, 0x66, 0xE9], ISO_8859_1);
-    assert_eq!(latin.upcased().bytes(), &[0x43, 0x41, 0x46, 0xC9]);
-    assert_eq!(latin.upcased().encoding(), ISO_8859_1);
+    assert_eq!(upcased(&latin).bytes(), &[0x43, 0x41, 0x46, 0xC9]);
+    assert_eq!(upcased(&latin).encoding(), ISO_8859_1);
 }
 
 #[test]
@@ -386,8 +390,7 @@ fn undefined_conversion_messages_match_crubys_shapes() {
 #[test]
 fn windows_and_iso_case_map_through_unicode_koi8_ascii_only() {
     let up = |bytes: &[u8], enc: EncodingId| {
-        StrBuf::from_bytes(bytes.to_vec(), enc)
-            .upcased()
+        upcased(&StrBuf::from_bytes(bytes.to_vec(), enc))
             .bytes()
             .to_vec()
     };
@@ -476,5 +479,5 @@ fn multibyte_inspect_braces_sequences_and_cases_ascii_only() {
     // ASCII-only case fold: trail bytes in the letter range are NOT
     // touched (0x82 0x61 is one character whose trail is 'a').
     let t = StrBuf::from_bytes(vec![0x82, 0x61, 0x62], SHIFT_JIS);
-    assert_eq!(t.upcased().bytes(), &[0x82, 0x61, 0x42]);
+    assert_eq!(upcased(&t).bytes(), &[0x82, 0x61, 0x42]);
 }

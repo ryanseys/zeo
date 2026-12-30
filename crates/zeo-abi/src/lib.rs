@@ -24,7 +24,7 @@ mod errno;
 pub mod ffi;
 
 pub use builtins::{
-    BUILTINS, INSTANCELESS, NOT_PAYLOAD_ROOTS, builtin_class, is_instanceless, is_payload_root,
+    BUILTINS, INSTANCELESS, NOT_PAYLOAD_ROOTS, builtin_class, is_bare_value_root, is_instanceless, is_payload_root,
     payload_root_of,
 };
 pub use errno::{ERRNO_ALIASES, ERRNO_CLASSES, ErrnoClass};

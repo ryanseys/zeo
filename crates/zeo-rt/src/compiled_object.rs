@@ -327,7 +327,7 @@ mod tests {
             let o = CompiledObject::alloc(ClassId(77), layout);
             let last = n - 1;
             for o in [o.dup_object(false), o] {
-                assert!(o.ivar_slot_set(last, RubyValue::Int(41)).is_ok());
+                o.ivar_slot_set(last, RubyValue::Int(41)).unwrap();
                 let v = RubyValue::Object(o.clone());
                 let words = (&raw const v).cast::<usize>();
                 // SAFETY: the layout under test, inside a live allocation.

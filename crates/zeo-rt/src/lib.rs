@@ -191,8 +191,8 @@ pub use builtins::rmodule::{
 #[cfg(feature = "ext-coverage")]
 pub use ext::coverage::{cov_file_loaded, cov_line, coverage_install};
 pub use fiber::{
-    FiberHandle, FiberResume, FiberYield, RFiber, fiber_alive, fiber_current, fiber_new,
-    fiber_raise, fiber_resume, fiber_transfer, fiber_yield,
+    FiberHandle, RFiber, fiber_alive, fiber_current, fiber_raise, fiber_resume, fiber_transfer,
+    fiber_yield,
 };
 pub use frames::{FrameGuard, caller_lines, capture_backtrace, set_line, synthetic_c_frame};
 pub use globals::{

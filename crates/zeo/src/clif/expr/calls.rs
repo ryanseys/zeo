@@ -363,10 +363,21 @@ pub(super) fn plain_call(
                 None => crate::clif::call::dynamic_send(fx, id, recv, &name, &args),
             }
         }
-        Some(recv) => match crate::clif::call::indexed_send(fx, id, recv, &name, &args)? {
-            Some(fast) => Ok(fast),
-            None => crate::clif::call::dynamic_send(fx, id, recv, &name, &args),
-        },
+        Some(recv) => {
+            let on_self = matches!(fx.an.compiler.hir[recv], HirNode::SelfRef);
+            let fast = match on_self {
+                true => crate::clif::call::self_direct_send(fx, id, &name, &args)?,
+                false => None,
+            };
+            let fast = match fast {
+                None => crate::clif::call::indexed_send(fx, id, recv, &name, &args)?,
+                hit => hit,
+            };
+            match fast {
+                Some(fast) => Ok(fast),
+                None => crate::clif::call::dynamic_send(fx, id, recv, &name, &args),
+            }
+        }
         None if let Some(folded) =
             crate::clif::boxes::inline_accessor(fx, id, &name, &args, &[], None, None) =>
         {
@@ -386,7 +397,10 @@ pub(super) fn plain_call(
             // Unknown names and arity mismatches go through the
             // implicit-self dynamic send (the runtime raises the
             // NoMethodError/ArgumentError).
-            Some(_) | None => crate::clif::call::implicit_send(fx, id, &name, &args),
+            Some(_) | None => match crate::clif::call::self_direct_send(fx, id, &name, &args)? {
+                Some(fast) => Ok(fast),
+                None => crate::clif::call::implicit_send(fx, id, &name, &args),
+            },
         },
     }
 }

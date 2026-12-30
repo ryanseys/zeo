@@ -1,0 +1,14 @@
+# ruby/spec and mspec -- the conformance suite `cargo xtask spec` runs.
+#
+# Both live in ruby's own tree, under `spec/`, so one pin names them
+# together. The suite is written for every supported ruby at once: an example
+# for a newer version sits behind `ruby_version_is`, which asks the running
+# ruby. So this may be AHEAD of `.ruby-version`, and bumping it is its own
+# change, made together with the lists under `test/spec/`.
+#
+# `rev` is what the tag resolved to when it was recorded. A fetch that lands
+# on a different commit is refused.
+
+repo = https://github.com/ruby/ruby
+tag = v4.1.0
+rev = 149c31e378308005379fb8ccaf649426ebb7a5e1
