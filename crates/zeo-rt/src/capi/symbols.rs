@@ -111,6 +111,7 @@ capi_symbols!(
     kernel::zeo_rt_eval_super,
     kernel::zeo_rt_eval_super_defined,
     kernel::zeo_rt_eval_using,
+    kernel::zeo_rt_eval_method_in_scope,
     kernel::zeo_rt_eval_value_in_scope,
     kernel::zeo_rt_eval_value_in_scope_argv,
     kernel::zeo_rt_eval_yield,

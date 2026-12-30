@@ -77,6 +77,33 @@ pub unsafe extern "C" fn zeo_rt_eval_value_in_scope(
     )
 }
 
+/// `recv.instance_eval(source, ...)`, and `class_eval`/`module_eval`: the site
+/// hands over its own Binding, whose locals and lexical classes the source
+/// sees. A receiver that defines the name itself is called as usual, for
+/// `caller`.
+///
+/// # Safety
+/// `recv` and `scope` are live values, `argv` points at `argc` of them, and
+/// `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_eval_method_in_scope(
+    recv: *const RubyValue,
+    name: u32,
+    argv: *const RubyValue,
+    argc: usize,
+    scope: *const RubyValue,
+    caller: u32,
+    out: *mut RubyValue,
+) -> i32 {
+    let args = unsafe { std::slice::from_raw_parts(argv, argc) };
+    let (recv, scope) = unsafe { (&*recv, &*scope) };
+    let name = crate::Symbol::from_u32(name);
+    status_out(
+        || crate::eval::eval_method_in_scope(recv, name, args, scope, caller),
+        out,
+    )
+}
+
 /// `eval(*args)` -- the splat-bearing spelling of the site above. `args`
 /// is the Array the site built; the arity check happens inside.
 ///
@@ -276,7 +303,10 @@ pub unsafe extern "C" fn zeo_rt_using_value(
     out: *mut RubyValue,
 ) -> i32 {
     let (recv, module) = unsafe { (&*recv, &*module) };
-    status_out(crate::eval::using_value(box_id, recv, module, slot), out)
+    status_out(
+        || crate::eval::using_value(box_id, recv, module, slot),
+        out,
+    )
 }
 
 /// The next `Module#refine` this thread runs is the site `slot` belongs to:

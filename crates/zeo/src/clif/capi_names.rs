@@ -119,7 +119,9 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_binding_new",
-        params: &[Ptr, Ptr, Ptr, Usize, Ptr, Usize, U32, U32, U32, Ptr],
+        params: &[
+            Ptr, Ptr, Ptr, Usize, Ptr, Usize, U32, U32, Ptr, Usize, Ptr,
+        ],
         ret: None,
     },
     CapiSig {
@@ -401,6 +403,11 @@ pub const CAPI: &[CapiSig] = &[
         name: "zeo_rt_eval_home_push",
         params: &[Ptr, Ptr, U8, Ptr, U32, U32],
         ret: None,
+    },
+    CapiSig {
+        name: "zeo_rt_eval_method_in_scope",
+        params: &[Ptr, U32, Ptr, Usize, Ptr, U32, Ptr],
+        ret: Some(I32),
     },
     CapiSig {
         name: "zeo_rt_eval_refined_send",

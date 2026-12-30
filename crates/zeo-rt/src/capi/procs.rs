@@ -526,8 +526,8 @@ fn proc_param_kind(kind: u8) -> &'static str {
 /// `Kernel#binding` -- the caller's own frame, captured. The names and their
 /// cells come from the emitter (only a CELL local can be in one, which is
 /// why a `binding` in a scope promotes its locals), the `file`/`line` are
-/// the call's, and `cref` is `u32::MAX` where a top-level binding must not
-/// claim `Object`.
+/// the call's, and `cref` is the scope's lexical class chain, innermost first
+/// and without `Object`.
 ///
 /// The name pointers are `.rodata`, so the `'static` the binding stores is
 /// real.
@@ -541,7 +541,8 @@ pub unsafe extern "C" fn zeo_rt_binding_new(
     file_len: usize,
     line: u32,
     box_id: u32,
-    cref: u32,
+    cref: *const u32,
+    cref_len: usize,
     out: *mut RubyValue,
 ) {
     let locals: Vec<(&'static str, LocalCell)> = (0..n)
@@ -560,7 +561,10 @@ pub unsafe extern "C" fn zeo_rt_binding_new(
         unsafe { super::static_str(file, file_len) },
         line,
         box_id,
-        cref,
+        unsafe { std::slice::from_raw_parts(cref, cref_len) }
+            .iter()
+            .map(|&id| zeo_abi::ClassId(id))
+            .collect(),
     );
     super::leakcheck::created(&v);
     unsafe { out.write(v) };

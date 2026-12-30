@@ -163,10 +163,11 @@ pub struct RBinding {
     pub label: &'static str,
     /// The defining box, for constant/global resolution in `#eval`.
     pub box_id: u32,
-    /// The lexical class enclosing the capture -- CRuby's cref, which is what
-    /// makes `binding.eval("K")` inside `module M` find `M::K`. `None` at the
-    /// top level.
-    pub cref: Option<ClassId>,
+    /// The lexical classes enclosing the capture, innermost first -- CRuby's
+    /// cref list, which is what makes `binding.eval("K")` inside `module M`
+    /// find `M::K`, and a class nested in `M` find it too. Empty at the top
+    /// level.
+    pub cref: Vec<ClassId>,
     pub(crate) frozen: AtomicBool,
 }
 
@@ -200,7 +201,7 @@ impl RubyObject for RBinding {
             line: self.line,
             label: self.label,
             box_id: self.box_id,
-            cref: self.cref,
+            cref: self.cref.clone(),
             frozen: AtomicBool::new(false),
         };
         if copy_frozen {
@@ -219,7 +220,7 @@ pub fn binding_new(
     file: &'static str,
     line: u32,
     box_id: u32,
-    cref: u32,
+    cref: Vec<ClassId>,
 ) -> RubyValue {
     binding_value(
         self_val,
@@ -235,9 +236,7 @@ pub fn binding_new(
         // own label and not the label of wherever the Binding is later used.
         crate::frames::current_frame_label().unwrap_or("<main>"),
         box_id,
-        // `u32::MAX` is codegen's "no enclosing class" marker: `ClassId(0)` is
-        // `Object`, a real cref a top-level binding must NOT claim.
-        (cref != u32::MAX).then_some(ClassId(cref)),
+        cref,
     )
 }
 
@@ -248,7 +247,7 @@ pub(crate) fn binding_value(
     line: u32,
     label: &'static str,
     box_id: u32,
-    cref: Option<ClassId>,
+    cref: Vec<ClassId>,
 ) -> RubyValue {
     RubyValue::Object(Arc::new(RBinding {
         self_val,
@@ -277,11 +276,26 @@ pub(crate) fn rebind(v: &RubyValue) -> RubyValue {
         b.line,
         b.label,
         b.box_id,
-        b.cref,
+        b.cref.clone(),
     )
 }
 
 impl RBinding {
+    /// The same scope with a layer of its own on top: an eval in it reads and
+    /// writes these locals, and a name it introduces dies with it.
+    pub(crate) fn child(&self) -> RBinding {
+        RBinding {
+            self_val: self.self_val.clone(),
+            scope: self.scope.child(),
+            file: self.file.clone(),
+            line: self.line,
+            label: self.label,
+            box_id: self.box_id,
+            cref: self.cref.clone(),
+            frozen: AtomicBool::new(false),
+        }
+    }
+
     /// Every local this Binding sees, `local_variables` order -- what a
     /// compiled `eval` under it must bind before it runs (`zeo::eval`).
     pub fn local_names(&self) -> Vec<String> {
@@ -431,7 +445,7 @@ mod tests {
             "test.rb",
             3,
             0,
-            u32::MAX,
+            vec![],
         );
         (b, cell)
     }
@@ -500,7 +514,7 @@ mod tests {
         install_core();
         let cell = new_cell(RubyValue::Nil);
         let this = RubyValue::Int(7);
-        let b = binding_new(this, vec![("x", cell)], "test.rb", 3, 0, u32::MAX);
+        let b = binding_new(this, vec![("x", cell)], "test.rb", 3, 0, vec![]);
 
         assert!(matches!(call(&b, "receiver", &[]), Ok(RubyValue::Int(7))));
         let Ok(RubyValue::Array(loc)) = call(&b, "source_location", &[]) else {

@@ -46,47 +46,90 @@ pub struct EvalRequest<'a> {
     pub cref_chain: &'a [zeo_abi::ClassId],
 }
 
-/// The classes a snippet resolves its constants against, and the name a
-/// NameError qualifies with -- CRuby's rule: a Binding names its
-/// capture's lexical class; otherwise only the two `*_eval` string forms
-/// on a CLASS have one, and `instance_eval`'s is the singleton, which owns
-/// no constants at all -- so the miss IS the answer, in the `#<Class:X>`
-/// spelling. A `class` body opened inside a snippet prepends its own.
+/// The lexical classes a snippet runs under -- CRuby's cref list.
+#[derive(Default)]
+pub struct Cref {
+    /// What a bare constant searches, innermost first. A constant the source
+    /// writes, and a `class` it opens, belong to the first one.
+    pub chain: Vec<zeo_abi::ClassId>,
+    /// What a NameError qualifies a missing constant with.
+    pub name: Option<String>,
+    /// The class a `@@x` belongs to, which skips every singleton class
+    /// (`vm_get_cvar_base`). `None` is ruby's toplevel, where one raises.
+    pub cvar_base: Option<zeo_abi::ClassId>,
+}
+
+/// The cref of one eval. A Binding names its capture's own. The two `*_eval`
+/// string forms push the receiver onto the CALLER's chain: `class_eval` the
+/// class itself, `instance_eval` the class the receiver's methods come from,
+/// which is its singleton class where it has one. A `class` body opened
+/// inside a snippet prepends its own.
 ///
 /// The compiler and the runtime must read this from ONE place, or a
-/// resolves `K` differently depending on which one ran it.
-pub fn cref_of(req: &EvalRequest<'_>) -> (Vec<zeo_abi::ClassId>, Option<String>) {
-    if let Some(&head) = req.cref_chain.first() {
-        return (req.cref_chain.to_vec(), crate::dispatch::class_name(head));
-    }
-    if let Some(b) = req.binding {
-        // A Binding records the class it was taken in, and the scope that
-        // calls a bare `eval` publishes the classes around that one too.
-        let caller = caller_cref();
-        let chain = match caller.first() {
-            Some(&head) if b.cref == Some(head) => caller,
-            _ => b.cref.into_iter().collect(),
-        };
-        return (
-            chain,
-            b.cref.and_then(crate::dispatch::class_name),
-        );
-    }
-    match (req.mode, &req.self_val) {
+/// constant resolves differently depending on which one ran it.
+pub fn cref_of(req: &EvalRequest<'_>) -> Cref {
+    // The caller's chain comes with its Binding, or off the published stack
+    // when a reflective send brought the call here.
+    let caller = || match req.binding {
+        Some(b) => b.cref.clone(),
+        None => caller_cref(),
+    };
+    let mut chain = match (req.mode, &req.self_val) {
+        _ if !req.cref_chain.is_empty() => req.cref_chain.to_vec(),
         (EvalMode::ClassEval, RubyValue::Class(cid)) => {
-            // CRuby pushes the receiver onto the CALLER's cref -- rss's
-            // `DublinCoreModel.module_eval("class X < Element")` resolves
-            // `Element` through the module the CALL is written in. The
-            // caller's chain rides the published cref stack.
             let mut chain = vec![*cid];
-            chain.extend(caller_cref());
-            (chain, crate::dispatch::class_name(*cid))
+            chain.extend(caller());
+            chain
         }
-        (EvalMode::InstanceEval, RubyValue::Class(cid)) => (
-            Vec::new(),
-            crate::dispatch::class_name(*cid).map(|n| format!("#<Class:{n}>")),
-        ),
-        _ => (Vec::new(), None),
+        (EvalMode::InstanceEval, recv) => {
+            let mut chain = vec![methods_come_from(recv)];
+            chain.extend(caller());
+            chain
+        }
+        _ => req.binding.map(|b| b.cref.clone()).unwrap_or_default(),
+    };
+    // `Object`'s table IS the top level, which every search ends at anyway.
+    let name = chain
+        .first()
+        .filter(|&&head| head != zeo_abi::OBJECT_CLASS)
+        .and_then(|&head| crate::dispatch::class_name(head));
+    let first_written = usize::from(req.mode == EvalMode::InstanceEval);
+    let cvar_base = chain[first_written.min(chain.len())..]
+        .iter()
+        .copied()
+        .find(|&c| {
+            crate::runtime_meta::singleton_owner_value(c).is_none()
+        })
+        .filter(|&c| c != zeo_abi::OBJECT_CLASS);
+    chain.retain(|&c| c != zeo_abi::OBJECT_CLASS);
+    Cref {
+        chain,
+        name,
+        cvar_base,
+    }
+}
+
+/// `CLASS_OF` for `instance_eval`'s cref. An ordinary object answers its
+/// singleton class only when that class holds constants or modules of its own:
+/// the compiled snippet is cached by its cref, and one singleton class per
+/// object would compile the same source again for each.
+fn methods_come_from(recv: &RubyValue) -> zeo_abi::ClassId {
+    let singleton = match recv {
+        RubyValue::Class(_) => crate::runtime_meta::runtime_singleton_class(recv),
+        _ if crate::runtime_meta::has_singleton_class(recv) => {
+            crate::runtime_meta::runtime_singleton_class(recv)
+        }
+        _ => return recv.class_id(),
+    };
+    match singleton {
+        Ok(RubyValue::Class(c))
+            if matches!(recv, RubyValue::Class(_))
+                || !crate::constants::const_names_of(c.0).is_empty()
+                || !crate::runtime_meta::extended_modules(recv).is_empty() =>
+        {
+            c
+        }
+        _ => recv.class_id(),
     }
 }
 
@@ -826,19 +869,26 @@ struct FileScope {
 
 impl FileScope {
     fn enter() -> FileScope {
-        FileScope {
-            homes: swap_eval_homes(Vec::new()),
-            crefs: swap_cref_stack(Vec::new()),
-            methods: crate::signal::swap_home_stack(Vec::new()),
-        }
+        let mut scope = FileScope {
+            homes: Vec::new(),
+            crefs: Vec::new(),
+            methods: Vec::new(),
+        };
+        scope.swap();
+        scope
+    }
+
+    /// Exchange what is held here with what is current.
+    fn swap(&mut self) {
+        swap_eval_homes(&mut self.homes);
+        swap_cref_stack(&mut self.crefs);
+        crate::signal::swap_home_stack(&mut self.methods);
     }
 }
 
 impl Drop for FileScope {
     fn drop(&mut self) {
-        swap_eval_homes(std::mem::take(&mut self.homes));
-        swap_cref_stack(std::mem::take(&mut self.crefs));
-        crate::signal::swap_home_stack(std::mem::take(&mut self.methods));
+        self.swap();
     }
 }
 
@@ -943,6 +993,87 @@ pub fn eval_value_located(
     eval_string_located(&code, self_val, box_id, mode, file, line)
 }
 
+/// `instance_eval` and `class_eval` with a source String and no Binding of the
+/// call -- what a reflective send of either reaches.
+pub fn eval_method(
+    recv: &RubyValue,
+    args: &[RubyValue],
+    mode: EvalMode,
+) -> Result<RubyValue, Signal> {
+    eval_method_under(recv, args, mode, None)
+}
+
+/// The compiled `recv.instance_eval(source, ...)` site, which hands over the
+/// Binding of its own scope: the source reads and writes the caller's locals.
+pub fn eval_method_in_scope(
+    recv: &RubyValue,
+    name: crate::Symbol,
+    args: &[RubyValue],
+    scope: &RubyValue,
+    caller_class: u32,
+) -> Result<RubyValue, Signal> {
+    let (mode, home) = match name.name_str() {
+        "instance_eval" => (EvalMode::InstanceEval, zeo_abi::BASIC_OBJECT_CLASS),
+        _ => (EvalMode::ClassEval, zeo_abi::MODULE_CLASS),
+    };
+    let own = matches!(recv, RubyValue::Class(c)
+        if crate::dispatch::class_method_owner(*c, name).is_some_and(|o| o != home))
+        || crate::runtime_meta::has_singleton_class(recv)
+            && crate::runtime_meta::object_has_singleton_method(recv, name);
+    match crate::builtins::binding::as_binding(scope) {
+        Some(b) if !own && crate::dispatch::method_owner(recv.class_id(), name) == Some(home) => {
+            eval_method_under(recv, args, mode, Some(&b.child()))
+        }
+        _ => crate::dispatch::send_value_explicit_in(0, recv, name, args, None, caller_class),
+    }
+}
+
+fn eval_method_under(
+    recv: &RubyValue,
+    args: &[RubyValue],
+    mode: EvalMode,
+    scope: Option<&RBinding>,
+) -> Result<RubyValue, Signal> {
+    let (src, file, line) = match args {
+        [src] => (src, None, None),
+        [src, file] => (src, Some(file), None),
+        [src, file, line] => (src, Some(file), Some(line)),
+        _ => return Err(crate::dispatch::wrong_arity(args.len(), "1..3")),
+    };
+    let code = source_text(src)?;
+    let line = match line {
+        Some(l) => crate::builtins::convert::to_index(l)? as u32,
+        None => 1,
+    };
+    let file = match file {
+        Some(f) if !f.is_nil() => Some(source_text(f)?),
+        _ => None,
+    };
+    // Read before the cfunc's own frame goes on: the snippet runs in the
+    // caller's name.
+    let label = crate::frames::current_frame_label().unwrap_or("<main>");
+    let _c = crate::frames::synthetic_c_frame(entry_label(mode));
+    let path = eval_path(file.as_deref());
+    compiler()?.eval(&EvalRequest {
+        src: &code,
+        file: &path,
+        line,
+        self_val: recv.clone(),
+        box_id: scope.map_or(0, |b| b.box_id),
+        mode,
+        label,
+        binding: scope,
+        cref_chain: &[],
+    })
+}
+
+fn source_text(v: &RubyValue) -> Result<String, Signal> {
+    Ok(crate::builtins::convert::to_rstr(v)?
+        .lock()
+        .to_utf8_lossy()
+        .into_owned())
+}
+
 /// [`eval_value_mode`] in the default `Kernel#eval` mode.
 pub fn eval_value(src: RubyValue, self_val: RubyValue, box_id: u32) -> Result<RubyValue, Signal> {
     eval_value_mode(src, self_val, box_id, EvalMode::Caller)
@@ -983,28 +1114,14 @@ pub fn eval_value_in_scope(
     // there the Binding IS the scope.
     let implicit;
     let b = if binding.is_nil() {
-        implicit = RBinding {
-            self_val: b.self_val.clone(),
-            scope: b.scope.child(),
-            file: b.file.clone(),
-            line: b.line,
-            label: b.label,
-            box_id: b.box_id,
-            cref: b.cref,
-            frozen: std::sync::atomic::AtomicBool::new(false),
-        };
+        implicit = b.child();
         &implicit
     } else {
         b
     };
     let file = match &file {
         RubyValue::Nil => None,
-        v => Some(
-            crate::builtins::convert::to_rstr(v)?
-                .lock()
-                .to_utf8_lossy()
-                .into_owned(),
-        ),
+        v => Some(source_text(v)?),
     };
     let line = match &line {
         RubyValue::Nil => None,

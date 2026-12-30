@@ -76,12 +76,13 @@ pub(crate) struct LoopCtl {
 /// thing both sides always agreed on, so the ids travel as immediates and
 /// every static fold stands down beside them.
 pub(crate) struct EvalCref {
-    /// The chain, innermost first. EMPTY for an `instance_eval` on a class:
-    /// its cref is the singleton, which owns no constants at all -- the
-    /// miss IS the answer, and `name` is what CRuby qualifies it with.
+    /// The chain, innermost first.
     pub chain: Vec<u32>,
-    /// How a `NameError` raised in this scope spells the miss.
-    pub name: String,
+    /// How a `NameError` raised in this scope qualifies the miss. `None` where
+    /// the innermost class is `Object`, which ruby leaves out.
+    pub name: Option<String>,
+    /// The class a `@@x` belongs to -- see `zeo_rt::eval::Cref::cvar_base`.
+    pub cvar_base: Option<u32>,
 }
 
 pub(crate) struct Fx<'e, 'f> {

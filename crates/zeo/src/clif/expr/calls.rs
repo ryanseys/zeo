@@ -323,6 +323,9 @@ pub(super) fn plain_call(
     if let Some(op) = runtime_eval(fx, id, receiver, &name, &args)? {
         return Ok(op);
     }
+    if let Some(op) = runtime_method_eval(fx, id, receiver, &name, &args)? {
+        return Ok(op);
+    }
     if args.iter().any(|a| matches!(a, ArrayElem::Splat(_))) {
         let later = later_nodes(&args, &[], None);
         let recv = match receiver {

@@ -18,25 +18,24 @@ pub(super) fn cref_chain<'a>(fx: &'a Fx) -> &'a [crate::compiler::ClassId] {
         .unwrap_or(&[])
 }
 
+/// The scope's lexical classes, innermost first and without `Object`, as
+/// `(ids, count)`: a snippet's are the ones its caller had.
+pub(super) fn cref_ids(fx: &mut Fx) -> (cranelift_codegen::ir::Value, cranelift_codegen::ir::Value) {
+    let mut chain: Vec<u32> = match &fx.eval_cref {
+        Some(cref) => cref.chain.clone(),
+        None => cref_chain(fx).iter().rev().map(|c| c.0).collect(),
+    };
+    chain.retain(|&c| c != zeo_abi::OBJECT_CLASS.0);
+    fx.cid_array(&chain)
+}
+
 /// Publish this scope's lexical cref chain (innermost first) for the
 /// length of the call -- what a string `*_eval` called from here builds
 /// its cref against. The caller pairs it with `zeo_rt_cref_pop` on every
 /// exit path. Ids go through [`Fx::cid_value`], so a packaged object's
 /// chain translates like every other class-id immediate.
 pub(super) fn emit_cref_push(fx: &mut Fx) {
-    let chain: Vec<crate::compiler::ClassId> = cref_chain(fx).iter().rev().copied().collect();
-    let slot =
-        fx.b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-            (chain.len() * 4) as u32,
-            2,
-        ));
-    for (i, cid) in chain.iter().enumerate() {
-        let v = fx.cid_value(cid.0);
-        fx.b.ins().stack_store(fx.em.ptr, v, slot, (i * 4) as i32);
-    }
-    let addr = fx.b.ins().stack_addr(fx.em.ptr, slot, 0);
-    let len = fx.b.ins().iconst(fx.em.ptr, chain.len() as i64);
+    let (addr, len) = cref_ids(fx);
     fx.call("zeo_rt_cref_push", &[addr, len]);
 }
 

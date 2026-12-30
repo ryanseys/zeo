@@ -61,20 +61,14 @@ pub(crate) fn binding_value_with_self(
     // `BoxScope`, and the box is what makes its globals and constants the
     // BOX's rather than main's.
     let box_v = fx.box_v();
-    // `u32::MAX`, not 0: `ClassId(0)` is `Object`, a cref a top-level
-    // binding must not claim. A CLASS BODY has no `defining_class` -- there
-    // is no `def` around it -- but its own cref is its class, which is what
-    // a constant read through the binding resolves against.
-    let owner = fx
-        .defining_class
-        .or_else(|| fx.self_is_class.then_some(fx.method_class).flatten());
-    let cref = fx.cid_value(owner.map_or(u32::MAX, |c| c.0));
+    let (cref_ptr, n_cref) = crate::clif::boxes::cref_ids(fx);
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
     fx.call(
         "zeo_rt_binding_new",
         &[
-            self_ptr, names_ptr, cells_ptr, n, fptr, flen, line_v, box_v, cref, out,
+            self_ptr, names_ptr, cells_ptr, n, fptr, flen, line_v, box_v, cref_ptr,
+            n_cref, out,
         ],
     );
     fx.owned_created += 1;
@@ -117,7 +111,7 @@ pub(super) fn runtime_def(
         // there -- so the frame names the class, not the `Object` the
         // snippet's own top level would give.
         let owner = match (&fx.eval_cref, fx.method_class) {
-            (Some(cref), _) => Some(cref.name.clone()),
+            (Some(cref), _) => cref.name.clone(),
             (None, Some(c)) if c != crate::compiler::OBJECT_CLASS => {
                 Some(fx.an.compiler.fq_name(c))
             }
@@ -452,6 +446,54 @@ pub(super) fn runtime_eval(
     let status = fx.call_status(
         "zeo_rt_eval_value_in_scope",
         &[ptrs[0], scope_ptr, ptrs[1], ptrs[2], ptrs[3], out],
+    );
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Some(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Unknown,
+    }))
+}
+
+/// `recv.instance_eval(source, ...)`, and `class_eval`/`module_eval`: the
+/// source sees the caller's locals and lexical classes, so the site hands over
+/// a Binding of its own scope the way [`runtime_eval`] does. The runtime asks
+/// first whether the receiver still answers the name with ruby's own method.
+pub(super) fn runtime_method_eval(
+    fx: &mut Fx,
+    id: NodeId,
+    receiver: Option<NodeId>,
+    name: &str,
+    args: &[crate::hir::ArrayElem],
+) -> CResult<Option<Operand>> {
+    if !crate::analyze::captures::is_method_eval(name, args) {
+        return Ok(None);
+    }
+    let bypass = receiver.is_none() || super::bypasses_visibility(fx, receiver);
+    let recv_ptr = match receiver {
+        Some(r) => {
+            let op = lower_expr(fx, r)?;
+            let p = ownership::borrow_ptr(fx, &op);
+            if op.owned() {
+                ownership::pool_owned(fx, p, op.tag());
+            }
+            p
+        }
+        None => fx.self_ptr.expect("self_ptr is set in the prologue"),
+    };
+    let argv = crate::clif::call::build_argv(fx, id, args)?;
+    let argc = fx.b.ins().iconst(fx.em.ptr, args.len() as i64);
+    let scope = binding_value_at(fx, "(eval)", 0);
+    let scope_ptr = ownership::borrow_ptr(fx, &scope);
+    ownership::pool_owned(fx, scope_ptr, scope.tag());
+    let sym = fx.sym_id(name);
+    let caller = crate::clif::call::caller_class(fx, bypass);
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let status = fx.call_status(
+        "zeo_rt_eval_method_in_scope",
+        &[recv_ptr, sym, argv, argc, scope_ptr, caller, out],
     );
     fx.fallible(status);
     fx.owned_created += 1;

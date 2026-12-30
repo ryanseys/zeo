@@ -236,6 +236,7 @@ pub fn block_captures(
 /// - a dynamic `eval`, receiver-less or reached through a literal
 ///   `send(:eval, ...)`, which CRuby runs in the caller's own frame and zeo
 ///   therefore compiles into a Binding of it;
+/// - `instance_eval` or `class_eval` with a source ([`is_method_eval`]);
 /// - any block or lambda literal, when the program can ask a `Proc` for its
 ///   `#binding` ([`crate::hir::Hir::uses_proc_binding`]) -- what that answers
 ///   is a Binding of the scope the block was WRITTEN in, which is this one.
@@ -266,7 +267,7 @@ fn scope_calls_binding(compiler: &Compiler, id: NodeId) -> bool {
                 && (name == "binding" && args.is_empty()
                     || name == "eval" && (1..=4).contains(&args.len()));
             let ids: Vec<NodeId> = args.iter().map(|a| a.node_id()).collect();
-            if bare || is_sent_eval(compiler, name, &ids) {
+            if bare || is_sent_eval(compiler, name, &ids) || is_method_eval(name, args) {
                 return true;
             }
         }
@@ -289,6 +290,15 @@ pub(crate) fn is_sent_eval(compiler: &Compiler, name: &str, args: &[NodeId]) -> 
     matches!(name, "send" | "__send__")
         && (2..=5).contains(&args.len())
         && compiler.hir.sent_name(args[0]) == Some("eval")
+}
+
+/// Whether this call is a string `instance_eval` or `class_eval`, which runs
+/// its source in the caller's scope with another `self`. A block takes no
+/// arguments beside it, so arguments mean a source.
+pub(crate) fn is_method_eval(name: &str, args: &[ArrayElem]) -> bool {
+    matches!(name, "instance_eval" | "class_eval" | "module_eval")
+        && (1..=3).contains(&args.len())
+        && args.iter().all(|a| matches!(a, ArrayElem::Single(_)))
 }
 
 /// A scope that materializes a `Binding` has to hand out every one of its own

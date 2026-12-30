@@ -1263,21 +1263,10 @@ ruby_class! {
     // `def`/`define_method` inside installs on the receiver via the dynamic-
     // self path (self is a Class). `module_eval` is an alias.
     def "class_eval" | "module_eval" (recv, *args, &block) {
-        if let Some(arg) = args.first() {
-            // The string form, compiled with `self` rebound to the
-            // class -- the same routing `instance_eval` already uses, and the
-            // compiler ALREADY links the eval runtime for it
-            // (`Hir::uses_runtime_eval`). Ignoring `args` here meant a string
-            // form fell through to the block path and reported the misleading
-            // "tried to create Proc object without a block".
-            return crate::eval::eval_value_mode(
-                arg.clone(),
-                recv.clone(),
-                0,
-                crate::eval::EvalMode::ClassEval,
-            );
+        if block.is_none() && !args.is_empty() {
+            return crate::eval::eval_method(recv, args, crate::eval::EvalMode::ClassEval);
         }
-        let blk = crate::builtins::basic_object::block_proc(block, "class_eval")?;
+        let blk = crate::builtins::basic_object::eval_block(block, args, "class_eval")?;
         crate::runtime_meta::with_body_frame(recv_cid(recv), || blk.call_with_self(recv, &[]))
     }
     // `Module#class_exec`/`module_exec(*args) { |*a| ... }` -- like class_eval
