@@ -177,6 +177,17 @@ pub(super) fn short_circuit(
     })
 }
 
+/// Stamp the line of a `when` clause's test, if it can run code that raises.
+fn stamp_test_line(fx: &mut Fx, elem: &ArrayElem) {
+    let (ArrayElem::Single(node) | ArrayElem::Splat(node)) = elem;
+    if matches!(elem, ArrayElem::Single(v) if crate::clif::patterns::value_test_is_quiet(fx, *v)) {
+        return;
+    }
+    if let Some(span) = fx.an.compiler.hir.span(*node) {
+        crate::clif::stmt::stamp_clause_line(fx, span);
+    }
+}
+
 /// `case`/`when` in VALUE position: the subject is evaluated once and
 /// parked borrowed; each `when` value tests through the runtime's `===`
 /// dispatch (`case_eq`; a splatted list through `case_eq_any`, which
@@ -211,7 +222,10 @@ pub(super) fn case_when(
     let join = fx.b.create_block();
     for (values, body) in arms {
         let body_block = fx.b.create_block();
+        let mut lines = Vec::with_capacity(values.len());
         for elem in values {
+            stamp_test_line(fx, elem);
+            lines.push(fx.prev_line);
             let hit = match (elem, subj) {
                 (ArrayElem::Single(v), Some(s)) => {
                     let op = lower_expr(fx, *v)?;
@@ -262,12 +276,19 @@ pub(super) fn case_when(
         // tests continue; remember it, fill this arm's body, come back.
         let fall = fx.b.current_block().expect("a block is under construction");
         fx.b.switch_to_block(body_block);
+        let tested_line = fx.prev_line;
+        if lines.windows(2).any(|pair| pair[0] != pair[1]) {
+            fx.prev_line = None;
+        }
         crate::clif::stmt::lower_value_body_into(fx, body, dst)?;
         fx.b.ins().jump(join, &[]);
         fx.b.switch_to_block(fall);
+        fx.prev_line = tested_line;
     }
     crate::clif::stmt::lower_value_body_into(fx, else_body, dst)?;
     fx.b.ins().jump(join, &[]);
+    // Which clause ran is not known here, nor is the line it left.
+    fx.prev_line = None;
     fx.b.switch_to_block(join);
     fx.owned_created += 1;
     Ok(Operand::Slot {

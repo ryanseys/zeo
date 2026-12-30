@@ -15,7 +15,11 @@ pub(crate) fn source_location(
     compiler: &Compiler,
     node: crate::hir::NodeId,
 ) -> Option<(&str, u32)> {
-    let span = compiler.hir.span(node)?;
+    span_location(compiler, compiler.hir.span(node)?)
+}
+
+/// Where `span` starts.
+pub(crate) fn span_location(compiler: &Compiler, span: crate::hir::Span) -> Option<(&str, u32)> {
     let file = compiler.hir.files.get(span.file.0 as usize)?;
     let upto = (span.start as usize).min(file.source.len());
     // Borrowed, not cloned. This is asked once per emitted statement and once

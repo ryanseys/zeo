@@ -529,7 +529,7 @@ impl Walker {
         match pattern {
             Pattern::Bind(n) => self.bind(n),
             Pattern::Value(n) | Pattern::Pin(n) => self.visit(hir, *n),
-            Pattern::ClassCheck(_) => {}
+            Pattern::ClassCheck(..) => {}
             Pattern::Range {
                 start,
                 end,

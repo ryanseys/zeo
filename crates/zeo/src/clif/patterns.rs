@@ -16,7 +16,7 @@ use super::ctx::Fx;
 use super::operand::{Operand, TagInfo};
 use super::ownership;
 use crate::diagnostics::clif::CResult;
-use crate::hir::{HashPatternRest, NodeId, Pattern, PatternArm};
+use crate::hir::{HashPatternRest, HirNode, NodeId, Pattern, PatternArm, StrPart};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
 use zeo_abi::abi::{TAG_OFFSET, ValueTag};
@@ -57,9 +57,14 @@ pub(crate) fn lower_case_in(
     let done = fx.b.create_block();
     for arm in arms {
         let fail = fx.b.create_block();
+        if takes_apart(&arm.pattern) {
+            super::stmt::stamp_clause_line(fx, arm.span);
+        }
+        let tested_line = fx.prev_line;
         match_pattern(fx, site, &arm.pattern, scrut, fail)?;
         if let Some((guard, is_unless)) = &arm.guard {
             let (guard, is_unless) = (*guard, *is_unless);
+            stamp_value_line(fx, guard);
             let g = super::expr::lower_expr(fx, guard)?;
             let t = ownership::truthy(fx, g);
             let ok = fx.b.create_block();
@@ -76,14 +81,20 @@ pub(crate) fn lower_case_in(
             fx.b.ins().jump(fail, &[]);
             fx.b.switch_to_block(ok);
         }
+        let fail_line = tested_line.filter(|_| fx.prev_line == tested_line);
         super::stmt::lower_value_body_into(fx, &arm.body, dst)?;
         fx.b.ins().jump(done, &[]);
         fx.b.switch_to_block(fail);
+        // A rejection may come from any line of the pattern.
+        fx.prev_line = fail_line;
     }
     // Every arm rejected.
     match else_body {
         Some(body) => super::stmt::lower_value_body_into(fx, body, dst)?,
         None => {
+            if let Some(span) = fx.an.compiler.hir.span(site) {
+                super::stmt::stamp_clause_line(fx, span);
+            }
             let f = if single {
                 "zeo_rt_pat_match_error"
             } else {
@@ -97,6 +108,8 @@ pub(crate) fn lower_case_in(
     }
     fx.b.ins().jump(done, &[]);
     fx.b.switch_to_block(done);
+    // Which branch ran is not known here, nor is the line it left.
+    fx.prev_line = None;
     Ok(())
 }
 
@@ -117,6 +130,7 @@ pub(crate) fn lower_match_predicate(
     let join = fx.b.create_block();
     fx.b.append_block_param(join, types::I8);
     match_pattern(fx, site, pattern, subj, fail)?;
+    fx.prev_line = None;
     let yes = fx.b.ins().iconst(types::I8, 1);
     fx.b.ins().jump(join, &[yes.into()]);
     fx.b.switch_to_block(fail);
@@ -144,6 +158,7 @@ pub(crate) fn lower_match_required(
     let fail = fx.b.create_block();
     let ok = fx.b.create_block();
     match_pattern(fx, site, pattern, subj, fail)?;
+    fx.prev_line = None;
     fx.b.ins().jump(ok, &[]);
     fx.b.switch_to_block(fail);
     let st = fx.call_status("zeo_rt_pat_match_error", &[subj]);
@@ -202,6 +217,7 @@ fn match_pattern(
         // `when` cannot drift apart.
         Pattern::Value(node) | Pattern::Pin(node) => {
             let node = *node;
+            stamp_value_line(fx, node);
             let pat = super::expr::lower_expr(fx, node)?;
             let p = ownership::borrow_ptr(fx, &pat);
             if pat.owned() {
@@ -209,7 +225,12 @@ fn match_pattern(
             }
             case_eq_check(fx, p, scrut.at, fail)
         }
-        Pattern::ClassCheck(name) => class_check(fx, site, name, scrut.at, fail),
+        Pattern::ClassCheck(name, span) => {
+            if !class_test_is_quiet(fx, name) {
+                super::stmt::stamp_clause_line(fx, *span);
+            }
+            class_check(fx, site, name, scrut.at, fail)
+        }
         Pattern::Range {
             start,
             end,
@@ -223,9 +244,13 @@ fn match_pattern(
         // an alternative from binding, so no bindings escape a failed one.
         Pattern::Or(pats) => {
             let hit = fx.b.create_block();
+            let line = fx.prev_line;
             for p in pats {
                 let next = fx.b.create_block();
                 match_pattern(fx, site, p, scrut, next)?;
+                if fx.prev_line != line {
+                    fx.prev_line = None;
+                }
                 fx.b.ins().jump(hit, &[]);
                 fx.b.switch_to_block(next);
             }
@@ -289,6 +314,59 @@ fn case_eq_check(fx: &mut Fx, pat: ir::Value, scrut: ir::Value, fail: ir::Block)
     Ok(())
 }
 
+/// Whether the program wrote the `===` that answers for `class`.
+fn has_own_test(fx: &Fx, class: Option<crate::compiler::ClassId>) -> bool {
+    let compiler = &fx.an.compiler;
+    compiler.may_be_patched_at_runtime("===")
+        || class.is_some_and(|cid| compiler.class_method_in_chain(cid, "===").is_some())
+}
+
+/// Whether testing a value against the constant `name` runs no code that can
+/// raise: it is a class, and its `===` is `Module`'s.
+fn class_test_is_quiet(fx: &Fx, name: &str) -> bool {
+    let class = super::boxes::resolve_class_here(fx, name);
+    class.is_some() && !has_own_test(fx, class)
+}
+
+/// The same for the value of `node`: a literal, or a constant that names such
+/// a class.
+pub(super) fn value_test_is_quiet(fx: &Fx, node: NodeId) -> bool {
+    match &fx.an.compiler.hir[node] {
+        HirNode::IntegerLit(_)
+        | HirNode::FloatLit(_)
+        | HirNode::SymbolLit(_)
+        | HirNode::BoolLit(_)
+        | HirNode::NilLit => true,
+        HirNode::StringLit(parts) => parts.iter().all(|p| matches!(p, StrPart::Lit(_))),
+        HirNode::ClassRef(name) => class_test_is_quiet(fx, name),
+        _ => false,
+    }
+}
+
+/// Whether matching `pattern` asks the subject for its parts.
+fn takes_apart(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Array { .. } | Pattern::Find { .. } | Pattern::Hash { .. } => true,
+        Pattern::Or(branches) => branches.iter().any(takes_apart),
+        Pattern::Capture(inner, _) => takes_apart(inner),
+        Pattern::Bind(_)
+        | Pattern::Value(_)
+        | Pattern::Pin(_)
+        | Pattern::ClassCheck(..)
+        | Pattern::Range { .. } => false,
+    }
+}
+
+/// Stamp the line of `node`, unless testing its value runs no code.
+fn stamp_value_line(fx: &mut Fx, node: NodeId) {
+    if value_test_is_quiet(fx, node) {
+        return;
+    }
+    if let Some(span) = fx.an.compiler.hir.span(node) {
+        super::stmt::stamp_clause_line(fx, span);
+    }
+}
+
 /// `in Integer` / `in SomeClass` (also an Array/Hash/Find pattern's
 /// optional constant guard). A statically resolvable class is an `is_a?`
 /// over the linearized ancestry; a builtin primitive NAME is a runtime
@@ -306,9 +384,7 @@ fn class_check(
     let resolved = super::boxes::resolve_class_here(fx, name);
     // The two tests below ARE `Module#===`, so they stand only where nothing
     // the program wrote answers for it.
-    let compiler = &fx.an.compiler;
-    let own_test = compiler.may_be_patched_at_runtime("===")
-        || resolved.is_some_and(|cid| compiler.class_method_in_chain(cid, "===").is_some());
+    let own_test = has_own_test(fx, resolved);
     if let Some(tag) = builtin_tag(name).filter(|_| !own_test) {
         let fl = MemFlagsData::trusted();
         let t = fx.b.ins().load(types::I8, fl, scrut, TAG_OFFSET as i32);
@@ -592,6 +668,8 @@ fn find_pattern(
     fx.b.ins().brif(in_range, body, &[], none, &[]);
 
     fx.b.switch_to_block(body);
+    // A later window starts on the line the one before it stopped on.
+    fx.prev_line = None;
     for (i, p) in mid.iter().enumerate() {
         let idx = fx.b.ins().iadd_imm_s(start, i as i64);
         let elem = array_elem(fx, arr, idx);

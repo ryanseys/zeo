@@ -237,6 +237,7 @@ zeo_rt_send_value_kw_in ([U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr]) -> Some(I32
 zeo_rt_send_value_vcall_cached ([Ptr, U32, Ptr, U32, Ptr]) -> Some(I32)
 zeo_rt_send_value_vcall_in ([U32, Ptr, U32, Ptr]) -> Some(I32)
 zeo_rt_set_line ([U32]) -> None
+zeo_rt_set_line_untraced ([U32]) -> None
 zeo_rt_settle_kwargs ([Ptr, Usize]) -> None
 zeo_rt_signal_drop ([Ptr]) -> None
 zeo_rt_signal_kind ([]) -> Some(U8)

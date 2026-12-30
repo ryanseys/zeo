@@ -64,6 +64,12 @@ pub unsafe extern "C" fn zeo_rt_set_line(line: u32) {
     crate::frames::set_line(line);
 }
 
+/// [`zeo_rt_set_line`] for a line no `TracePoint` reports.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_set_line_untraced(line: u32) {
+    crate::frames::set_line_untraced(line);
+}
+
 /// [`zeo_rt_frame_push`] and [`zeo_rt_check_ints`] fused: the pair every
 /// prologue emits back-to-back, as ONE call.
 #[unsafe(no_mangle)]

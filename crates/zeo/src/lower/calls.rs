@@ -971,6 +971,7 @@ fn lower_loop_call(
                 return Ok(Some(hir.push(HirNode::Begin {
                     body: vec![native_loop],
                     rescues: vec![crate::hir::RescueClause {
+                        span: crate::hir::Span::SYNTH,
                         classes: vec!["StopIteration".to_string()],
                         splats: Vec::new(),
                         binding: Some(stop_name),

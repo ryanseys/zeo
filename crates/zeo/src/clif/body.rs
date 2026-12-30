@@ -395,8 +395,8 @@ fn define_method_body_as(
     fx.defining_class = def.defining_class;
     fx.lexical_home = def.lexical_home;
     fx.define_method_body = define_method_body;
-    // `def m = expr` stamps no line: ruby traces none in an endless body.
-    fx.skip_line_stamps = def.node.is_some_and(|n| {
+    // Ruby traces no line for the expression of `def m = expr`.
+    fx.first_line_untraced = def.node.is_some_and(|n| {
         analyzed
             .compiler
             .hir
@@ -516,6 +516,11 @@ fn define_method_body_as(
         let line_v = fx.b.ins().iconst(types::I32, i64::from(line));
         let end_v = fx.b.ins().iconst(types::I32, i64::from(end_line));
         let args = [file_ptr, file_len, label_ptr, label_len, line_v, end_v];
+        if fx.first_line_untraced {
+            // The push stamps the `def`'s line, where the expression mostly is.
+            fx.prev_line = Some(line);
+            fx.prev_file = Some(file.clone());
+        }
         if needs_svar {
             super::frames::fetch_frame_hot(&mut fx);
             super::frames::own_frame(&mut fx);

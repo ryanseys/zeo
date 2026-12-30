@@ -1860,7 +1860,7 @@ pub(crate) fn stamp_call_line(fx: &mut Fx, site: NodeId) {
     }
     fx.prev_line = Some(line);
     let v = fx.b.ins().iconst(types::I32, i64::from(line));
-    super::frames::emit_set_line(fx, v);
+    super::frames::emit_untraced_line(fx, v);
 }
 
 /// The line `body`'s first statement would stamp, claimed for the frame push
@@ -1871,8 +1871,11 @@ pub(crate) fn stamp_call_line(fx: &mut Fx, site: NodeId) {
 pub(super) fn claim_first_line(fx: &mut Fx, body: &[NodeId], file: &str) -> Option<u32> {
     let &first = body.first()?;
     if fx.em.cov_active
-        || fx.skip_line_stamps
-        || matches!(fx.an.compiler.hir[first], HirNode::FileEnd(_))
+        || fx.first_line_untraced
+        || matches!(
+            fx.an.compiler.hir[first],
+            HirNode::FileEnd(_) | HirNode::Begin { .. }
+        )
         || fx
             .an
             .compiler
@@ -1907,11 +1910,11 @@ pub(super) fn stamp_line(fx: &mut Fx, stmt: NodeId) {
         let loc = debug.srcloc(&file, line);
         fx.b.set_srcloc(loc);
     }
-    // An ENDLESS def's body carries no line trace in ruby, so it stamps none
-    // here either -- the DWARF row above still describes it.
-    if fx.skip_line_stamps {
+    // A `begin` is no statement of its own in ruby: what is in it reports.
+    if matches!(fx.an.compiler.hir[stmt], HirNode::Begin { .. }) {
         return;
     }
+    let untraced = std::mem::take(&mut fx.first_line_untraced);
     if fx.prev_line == Some(line) && fx.prev_file.as_deref() == Some(file.as_str()) {
         return;
     }
@@ -1930,6 +1933,10 @@ pub(super) fn stamp_line(fx: &mut Fx, stmt: NodeId) {
     fx.prev_line = Some(line);
     fx.prev_file = Some(file.clone());
     let v = fx.b.ins().iconst(types::I32, i64::from(line));
+    if untraced {
+        super::frames::emit_untraced_line(fx, v);
+        return;
+    }
     super::frames::emit_set_line(fx, v);
     // Line coverage's one hit per stamped statement -- a program without
     // the `require` emits nothing here at all.
@@ -1941,6 +1948,20 @@ pub(super) fn stamp_line(fx: &mut Fx, stmt: NodeId) {
         fx.call("zeo_rt_cov_line", &[fptr, flen, v]);
         fx.em.cov_lines.entry(file).or_default().insert(line);
     }
+}
+
+/// Stamp the line of a `when`, `in` or `rescue` clause whose test can raise.
+/// Ruby counts no coverage for one.
+pub(super) fn stamp_clause_line(fx: &mut Fx, span: crate::hir::Span) {
+    let Some((file, line)) = crate::analyze::source::span_location(&fx.an.compiler, span) else {
+        return;
+    };
+    if fx.prev_file.as_deref() != Some(file) || fx.prev_line == Some(line) {
+        return;
+    }
+    fx.prev_line = Some(line);
+    let v = fx.b.ins().iconst(types::I32, i64::from(line));
+    super::frames::emit_untraced_line(fx, v);
 }
 
 /// One class-body site's marker-time emission: record the declaration's

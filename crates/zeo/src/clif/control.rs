@@ -134,6 +134,8 @@ pub(crate) fn lower_begin(
 
     let no_match = fx.b.create_block();
     for (clause, matchers) in rescues.iter().zip(&clause_ids.clone()) {
+        // The line the body stopped on is not known here.
+        fx.prev_line = None;
         let m = match matchers.1.is_empty() {
             true => clause_match(fx, site, exc, &matchers.0, &[])?,
             false => {
@@ -141,6 +143,7 @@ pub(crate) fn lower_begin(
                 // the cause of one that raises there.
                 fx.call("zeo_rt_handling_push", &[exc]);
                 fx.handling_depth += 1;
+                super::stmt::stamp_clause_line(fx, clause.span);
                 let match_land = fx.b.create_block();
                 let saved_land = std::mem::replace(&mut fx.land, match_land);
                 let m = clause_match(fx, site, exc, &matchers.0, &matchers.1)?;

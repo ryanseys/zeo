@@ -1215,6 +1215,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: None,
     },
     CapiSig {
+        name: "zeo_rt_set_line_untraced",
+        params: &[U32],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_settle_kwargs",
         params: &[Ptr, Usize],
         ret: None,
