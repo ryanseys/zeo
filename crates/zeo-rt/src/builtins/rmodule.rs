@@ -35,16 +35,7 @@ fn constant_visibility(
     let cid = recv_cid(recv);
     let owner = crate::dispatch::class_name(cid).unwrap_or_else(|| "Object".to_string());
     for arg in args {
-        let name = match arg {
-            RubyValue::Symbol(s) => s.name().to_string(),
-            RubyValue::Str(s) => s.lock().to_utf8_lossy().into_owned(),
-            other => {
-                return Err(type_error!(
-                    "{} is not a symbol nor a string",
-                    other.inspect_string()
-                ));
-            }
-        };
+        let name = crate::builtins::convert::to_id_text(arg)?;
         let defined = crate::constants::const_get(cid.0, &name).is_some()
             || crate::dispatch::class_id_by_name(&format!("{owner}::{name}")).is_some();
         if !defined {
@@ -77,13 +68,15 @@ fn method_defined_with_vis(
 
 /// A Symbol-or-String constant name; TypeError on anything else.
 fn const_name_arg(v: &RubyValue) -> Result<String, crate::Signal> {
+    crate::builtins::convert::to_id_text(v)
+}
+
+/// The argument of a lookup that takes a PATH (`"A::B"`). Ruby reads that as a
+/// String, so it refuses a value the way a String argument does.
+fn const_path_arg(v: &RubyValue) -> Result<String, crate::Signal> {
     match v {
-        RubyValue::Symbol(s) => Ok(s.name()),
-        RubyValue::Str(s) => Ok(s.lock().to_utf8_lossy().into_owned()),
-        other => Err(type_error!(
-            "{} is not a symbol nor a string",
-            other.inspect_string()
-        )),
+        RubyValue::Symbol(_) => const_name_arg(v),
+        other => const_name_arg(&crate::builtins::convert::to_str(other)?),
     }
 }
 
@@ -624,13 +617,7 @@ ruby_class! {
     // answering the value (as CRuby does).
     def "const_set" (recv, arg1, arg2) {
         let cid = recv_cid(recv);
-        let name = match arg1 {
-            RubyValue::Symbol(s) => s.name(),
-            RubyValue::Str(s) => s.lock().to_utf8_lossy().into_owned(),
-            other => {
-                return Err(type_error!("{} is not a symbol nor a string", other.inspect_string()))
-            }
-        };
+        let name = crate::builtins::convert::to_id_text(arg1)?;
         // A single SEGMENT, unlike `const_get`'s path: `const_set("A::B")` is
         // `wrong constant name A::B` in ruby, not a nested write. `const_get`
         // already validated and this did not, so a lowercase constant was
@@ -685,7 +672,7 @@ ruby_class! {
     }
     def "const_get" cfunc (recv, name, inherit?) {
         let cid = recv_cid(recv);
-        let name = const_name_arg(name)?;
+        let name = const_path_arg(name)?;
         // `const_get("A::B::C")` walks the path, each segment resolved on what
         // the previous one answered (CRuby's own rule). Privacy is deliberately
         // NOT consulted: `const_get` reaches a `private_constant`, and only the
@@ -728,7 +715,7 @@ ruby_class! {
         }
     }
     def "const_defined?" cfunc (recv, name, inherit?) {
-        let name = const_name_arg(name)?;
+        let name = const_path_arg(name)?;
         check_const_name(&name, recv)?;
         let cid = recv_cid(recv);
         // A pending autoload counts: ruby announces the constant when the
@@ -1357,7 +1344,7 @@ ruby_class! {
     // exists with no source behind it. That last is CRuby's answer for every
     // constant defined in C, and so it is here for the ones the runtime seeds.
     def "const_source_location" cfunc (recv, name, inherit?) {
-        let name = const_name_arg(name)?;
+        let name = const_path_arg(name)?;
         if !is_const_path(&name) {
             return Err(name_error!("wrong constant name {name}"));
         }
@@ -1525,14 +1512,7 @@ fn module_ordering_op(
 /// A `:name`/`"name"` method-name argument as a bare `String`. Accepts a
 /// Symbol or String (real Ruby takes either); anything else is a TypeError.
 fn name_arg(v: &RubyValue) -> Result<String, crate::Signal> {
-    match v {
-        RubyValue::Symbol(s) => Ok(s.name().to_string()),
-        RubyValue::Str(s) => Ok(s.lock().to_utf8_lossy().into_owned()),
-        _ => Err(type_error!(
-            "{} is not a symbol nor a string",
-            v.inspect_string()
-        )),
-    }
+    crate::builtins::convert::to_id_text(v)
 }
 
 /// The `:@@x`/`"@@x"` argument of the `class_variable_*` family, as the bare

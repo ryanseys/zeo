@@ -531,6 +531,7 @@ pub fn report_uncaught(exc_value: &RubyValue) {
 /// middle of it.
 pub(crate) fn report_exception(exc_value: &RubyValue, preamble: Option<&str>) {
     use std::io::IsTerminal;
+    let stderr = crate::builtins::io::current_stderr();
     let mut out = String::new();
     if let Some(preamble) = preamble {
         out.push_str(preamble);
@@ -543,11 +544,11 @@ pub(crate) fn report_exception(exc_value: &RubyValue, preamble: Option<&str>) {
     render_exception(
         exc_value,
         None,
-        std::io::stderr().is_terminal(),
+        !crate::globals::stdio_redirected() && std::io::stderr().is_terminal(),
         false,
         &mut out,
     );
-    eprint!("{out}");
+    let _ = crate::builtins::io::write_bytes(&stderr, out.as_bytes());
 }
 
 /// The raised exception's formatted backtrace lines (`None` = never
@@ -615,6 +616,72 @@ pub fn set_explicit_cause(exc_value: &RubyValue, cause: RubyValue) -> Result<(),
     }
     *e.cause.lock() = cause;
     Ok(())
+}
+
+/// The exception `Thread#raise` and `Fiber#raise` hand to another context,
+/// built where `raise` was called -- CRuby's `rb_exception_setup`.
+///
+/// Its cause is settled here too, because the caller's `$!` is what ruby
+/// chains, not the target's. An exception that had a cause already gets the
+/// new one: these two rows replace it where `Kernel#raise` keeps it.
+pub(crate) fn exception_setup(args: &[RubyValue]) -> Result<RubyValue, Signal> {
+    let mut args = args.to_vec();
+    let mut cause = None;
+    if let Some(RubyValue::Hash(h)) = args.last()
+        && crate::collections::hash_is_kwargs(h)
+    {
+        let options = crate::collections::hash_except_keys(h, &["cause"]);
+        cause = crate::builtins::kw_take(args.last(), "cause");
+        args.pop();
+        if crate::collections::hash_len(&options) > 0 {
+            args.push(RubyValue::Hash(options));
+        }
+    }
+    crate::builtins::check_arity(args.len(), 0, Some(3))?;
+    let exc = match args.as_slice() {
+        [] if cause.is_some() => {
+            return Err(arg_error!("only cause is given with no arguments"));
+        }
+        [] => {
+            let empty = RubyValue::Str(crate::string_new(String::new()));
+            crate::dispatch::coerce_raise_arg(empty)?
+        }
+        [one] => {
+            let raisable = match one {
+                RubyValue::Str(_) => true,
+                RubyValue::Class(c) => crate::dispatch::is_a(*c, zeo_abi::EXCEPTION_CLASS),
+                other => {
+                    let hook = crate::Symbol::intern("exception");
+                    crate::dispatch::responds_to_value(other, hook, false)
+                }
+            };
+            if !raisable {
+                return Err(type_error!("exception class/object expected"));
+            }
+            crate::dispatch::coerce_raise_arg(one.clone())?
+        }
+        [class, message, ..] => {
+            crate::dispatch::coerce_raise_arg_with_message(class.clone(), message.clone())?
+        }
+    };
+    if let Some(bt) = args.get(2).filter(|bt| !bt.is_nil()) {
+        let set_backtrace = crate::Symbol::intern("set_backtrace");
+        crate::dispatch::send_value(&exc, set_backtrace, std::slice::from_ref(bt), None)?;
+    }
+    let exc = match exc.is_frozen() {
+        true => crate::dispatch::send_value(&exc, crate::Symbol::intern("dup"), &[], None)?,
+        false => exc,
+    };
+    if let RubyValue::Object(o) = &exc
+        && let Some(e) = downcast_robj::<RubyException>(o)
+    {
+        *e.cause.lock() = RubyValue::Nil;
+    }
+    match cause {
+        Some(cause) => set_explicit_cause(&exc, cause)?,
+        None => attach_cause(&exc),
+    }
+    Ok(exc)
 }
 
 /// Attach one typed introspection detail to a native exception at raise time --

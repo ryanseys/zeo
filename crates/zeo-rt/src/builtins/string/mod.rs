@@ -9,7 +9,7 @@ mod split;
 mod subst;
 
 use crate::builtins::{
-    arg_error, arg_int, arg_str, block_or_enum, convert, index_error, inherited_row, range_error,
+    arg_error, arg_int, arg_str, block_or_enum, convert, index_error, inherited_row, pack, range_error,
     recv_str, regexp_error, type_error,
 };
 use crate::{RubyValue, Signal};
@@ -911,24 +911,17 @@ ruby_class! {
     def "encode!"(recv, *args, &_block) {
         encode_impl(recv, args, true)
     }
-    // `unpack`/`unpack1`: deserialize the bytes per a template (see
-    // `builtins::pack`). `unpack` answers the whole Array; `unpack1` the
-    // first element (nil when empty).
-    def "unpack" params "fmt, offset: nil"(recv, fmt, **opts) {
-        let template = unpack_template(fmt)?;
-        let bytes = rstr.lock().bytes().to_vec();
-        let start = kw_unpack_offset(opts, bytes.len())?;
-        let assoc = pack_associated(recv);
-        let vals = crate::builtins::pack::unpack(&bytes[start..], &template, assoc.as_deref())?;
-        Ok(RubyValue::Array(crate::array_new(vals)))
+    ruby def "unpack"(recv, fmt, offset:?, &block) {
+        let fmt = crate::builtins::arg_str!(fmt);
+        let mode = match block {
+            Some(RubyValue::Proc(p)) => pack::Mode::Block(p),
+            _ => pack::Mode::Array,
+        };
+        pack::unpack(recv, rstr, &fmt, offset.as_ref(), mode)
     }
-    def "unpack1" params "fmt, offset: nil"(recv, fmt, **opts) {
-        let template = unpack_template(fmt)?;
-        let bytes = rstr.lock().bytes().to_vec();
-        let start = kw_unpack_offset(opts, bytes.len())?;
-        let assoc = pack_associated(recv);
-        let vals = crate::builtins::pack::unpack(&bytes[start..], &template, assoc.as_deref())?;
-        Ok(vals.into_iter().next().unwrap_or(RubyValue::Nil))
+    ruby def "unpack1"(recv, fmt, offset:?) {
+        let fmt = crate::builtins::arg_str!(fmt);
+        pack::unpack(recv, rstr, &fmt, offset.as_ref(), pack::Mode::First)
     }
     def "scrub"(recv, arg?, &block) {
         // Walked over `decode_spans` rather than transcoded, for two

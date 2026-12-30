@@ -271,7 +271,6 @@ pub(crate) mod wk {
         rt_freeze => "freeze",
         rt_initialize_copy => "initialize_copy",
         send => "send",
-        to_a => "to_a",
         to_ary => "to_ary",
         to_s => "to_s",
         write => "write",

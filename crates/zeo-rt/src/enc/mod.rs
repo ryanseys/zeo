@@ -37,6 +37,7 @@ pub use defaults::{
     default_external, default_internal, set_default_external, set_default_internal,
 };
 pub use inspect::inspect;
+pub(crate) use inspect::quote_unprintable;
 pub use mb::{MbCodepointError, MbFamily, mb_codepoint_bytes};
 pub(crate) use printable::escapes as escapes_in_inspect;
 pub use single_byte::SingleByteTable;

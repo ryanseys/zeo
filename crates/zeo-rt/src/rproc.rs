@@ -796,13 +796,9 @@ pub fn block_auto_splat(args: &[RubyValue]) -> Result<Cow<'_, [RubyValue]>, Sign
     match &args[0] {
         RubyValue::Array(a) => Ok(Cow::Owned(a.lock().to_vec())),
         v => {
-            let to_ary = crate::Symbol::intern("to_ary");
-            // `rb_check_array_type`: a `to_ary` answering a non-Array is
-            // simply not a coercion (no TypeError here, unlike a splice's
-            // explicit conversion) -- the value binds as one argument.
-            if crate::dispatch::responds_to(v.class_id(), to_ary, false)
-                && let RubyValue::Array(a) = crate::dispatch::send_value(v, to_ary, &[], None)?
-            {
+            // `rb_check_array_type`: no `to_ary`, or one answering nil, binds
+            // the value as one argument; any other non-Array is a TypeError.
+            if let Some(RubyValue::Array(a)) = crate::builtins::convert::check_to_ary(v)? {
                 return Ok(Cow::Owned(a.lock().to_vec()));
             }
             Ok(Cow::Borrowed(args))
@@ -834,8 +830,8 @@ pub fn block_arg_to_proc(v: crate::RubyValue) -> Result<Option<crate::RubyValue>
         // answer or no `to_proc` at all is the TypeError.
         other => {
             let to_proc = crate::Symbol::intern("to_proc");
-            if crate::dispatch::responds_to(other.class_id(), to_proc, false) {
-                return match crate::dispatch::send_value(&other, to_proc, &[], None)? {
+            if let Some(answer) = crate::dispatch::check_send(&other, to_proc, &[])? {
+                return match answer {
                     p @ crate::RubyValue::Proc(_) => Ok(Some(p)),
                     bad => Err(type_error!(
                         "can't convert {} into Proc ({}#to_proc gives {})",

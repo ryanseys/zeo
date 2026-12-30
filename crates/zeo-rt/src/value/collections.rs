@@ -15,7 +15,6 @@
 //! hand-implemented here.
 
 use crate::RubyValue;
-use crate::builtins::type_error;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -1328,36 +1327,20 @@ pub fn string_len_checked(s: &RStr) -> Result<i64, crate::Signal> {
 ///
 /// `"str"` is the case worth stating: it looks like it should splat into
 /// characters, and it doesn't, because modern Ruby's String simply has no
-/// `to_a`. Probing `respond_to?` rather than special-casing types is what
-/// gets that right for free -- and gets a user class with its own `to_a`
-/// right too.
+/// `to_a`. Asking for the method rather than special-casing types is what
+/// gets that right for free -- and gets a user class, or one object, with its
+/// own `to_a` right too. A `to_a` answering nil means "no conversion"; any
+/// other non-Array is a TypeError.
 ///
 /// Fallible now: `to_a` is a real dispatch and can raise.
 pub fn array_splat_into(out: &mut Vec<RubyValue>, value: &RubyValue) -> Result<(), crate::Signal> {
     match value {
         RubyValue::Array(a) => out.extend(a.lock().iter().cloned()),
         RubyValue::Nil => {}
-        other => {
-            let to_a = crate::symbol::wk::to_a();
-            if crate::dispatch::responds_to(other.class_id(), to_a, false) {
-                let arr = crate::dispatch::send_value(other, to_a, &[], None)?;
-                match arr {
-                    RubyValue::Array(a) => out.extend(a.lock().iter().cloned()),
-                    // A `to_a` that doesn't answer an Array is CRuby's
-                    // "can't convert X to Array" TypeError.
-                    bad => {
-                        return Err(type_error!(
-                            "can't convert {} into Array ({}#to_a gives {})",
-                            crate::builtins::class_name_of(other),
-                            crate::builtins::class_name_of(other),
-                            crate::builtins::class_name_of(&bad)
-                        ));
-                    }
-                }
-            } else {
-                out.push(other.clone());
-            }
-        }
+        other => match crate::builtins::convert::check_to_a(other)? {
+            Some(RubyValue::Array(a)) => out.extend(a.lock().iter().cloned()),
+            _ => out.push(other.clone()),
+        },
     }
     Ok(())
 }

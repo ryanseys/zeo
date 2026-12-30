@@ -35,7 +35,7 @@ function %zeo_m_A_go(i64, i64, i64) -> i32 ccall {
     fn4 = colocated %zeo_rt_check_ints sig4
     fn5 = colocated %zeo_rt_array_new sig5
     fn6 = colocated %zeo_rt_pool_push sig6
-    fn7 = colocated %zeo_rt_str_new sig7
+    fn7 = colocated %zeo_rt_str_lit sig7
     fn8 = colocated %zeo_rt_array_push sig8
     fn9 = colocated %zeo_rt_super_defined sig9
     fn10 = colocated %zeo_rt_send_value_cached sig10
@@ -131,8 +131,8 @@ block14:
     v39 = iconst.i64 6
     v40 = iadd.i64 v3, v39  ; v39 = 6
     v41 = iconst.i64 5
-    v42 = iconst.i8 1
-    call fn7(v40, v41, v42, v38)  ; v41 = 5, v42 = 1
+    v42 = iconst.i8 2
+    call fn7(v40, v41, v42, v38)  ; v41 = 5, v42 = 2
     jump block16
 
 block15:
@@ -155,8 +155,8 @@ block17:
     v49 = iconst.i64 11
     v50 = iadd.i64 v3, v49  ; v49 = 11
     v51 = iconst.i64 5
-    v52 = iconst.i8 1
-    call fn7(v50, v51, v52, v48)  ; v51 = 5, v52 = 1
+    v52 = iconst.i8 2
+    call fn7(v50, v51, v52, v48)  ; v51 = 5, v52 = 2
     jump block19
 
 block18:

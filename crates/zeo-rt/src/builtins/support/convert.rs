@@ -21,7 +21,7 @@
 //! live there.
 
 use crate::builtins::{convert_name_of, type_error};
-use crate::dispatch::{responds_to_value, send_value};
+use crate::dispatch::check_send;
 use crate::{ClassId, RubyValue, Signal, Symbol};
 
 /// The class behind a conversion target name -- the types this protocol
@@ -121,11 +121,9 @@ fn try_convert(v: &RubyValue, target: &str, meth: &str) -> Result<Option<RubyVal
 /// result and handing it back as it came -- a `to_str` answering a String
 /// SUBCLASS satisfies the check and stays that subclass.
 fn try_convert_raw(v: &RubyValue, target: &str, meth: &str) -> Result<Option<RubyValue>, Signal> {
-    let sym = Symbol::intern(meth);
-    if !responds_to_value(v, sym, true) {
+    let Some(answer) = check_send(v, Symbol::intern(meth), &[])? else {
         return Ok(None);
-    }
-    let answer = send_value(v, sym, &[], None)?;
+    };
     if matches!(answer, RubyValue::Nil) {
         return Ok(None);
     }
@@ -157,6 +155,45 @@ pub fn check_to_str(v: &RubyValue) -> Result<Option<RubyValue>, Signal> {
     check_convert(v, "String", "to_str")
 }
 
+/// `rb_to_id`: a NAME argument -- of a method, a variable, a constant -- as a
+/// `Symbol`. A Symbol is itself, a String is interned, and anything else gets
+/// one chance to answer `to_str`. The refusal INSPECTS the value rather than
+/// naming its class: `1 is not a symbol nor a string`.
+pub fn to_id(v: &RubyValue) -> Result<Symbol, Signal> {
+    if let RubyValue::Symbol(s) = v {
+        return Ok(*s);
+    }
+    let Some(RubyValue::Str(s)) = check_to_str(v)? else {
+        return Err(type_error!(
+            "{} is not a symbol nor a string",
+            v.inspect_string()
+        ));
+    };
+    // The lock drops before the message is built: `inspect_string` takes it
+    // again, and it is not reentrant.
+    let (valid, enc) = {
+        let s = s.lock();
+        (s.valid_encoding(), s.encoding())
+    };
+    if !valid {
+        return Err(crate::dispatch::raise_error(
+            "EncodingError",
+            format!(
+                "invalid symbol in encoding {} :{}",
+                enc.name(),
+                RubyValue::Str(s).inspect_string()
+            ),
+        ));
+    }
+    let s = s.lock();
+    Ok(Symbol::intern_bytes(s.bytes(), enc))
+}
+
+/// [`to_id`] for a table keyed on text.
+pub fn to_id_text(v: &RubyValue) -> Result<String, Signal> {
+    to_id(v).map(|s| s.name())
+}
+
 /// `to_r`, the first half of CRuby's `num_exact`. Not a `to_*` COERCION
 /// protocol like the others -- `to_r` is public and lossy on a String -- so
 /// there is no strict `to_r` beside it; every caller has to decide what a
@@ -185,6 +222,11 @@ pub fn to_hash(v: &RubyValue) -> Result<RubyValue, Signal> {
 
 pub fn check_to_hash(v: &RubyValue) -> Result<Option<RubyValue>, Signal> {
     check_convert(v, "Hash", "to_hash")
+}
+
+/// `rb_check_to_array`, the splat's own protocol: `to_a` rather than `to_ary`.
+pub fn check_to_a(v: &RubyValue) -> Result<Option<RubyValue>, Signal> {
+    check_convert(v, "Array", "to_a")
 }
 
 /// `rb_num2long` over the protocol: an integer-argument site's value as

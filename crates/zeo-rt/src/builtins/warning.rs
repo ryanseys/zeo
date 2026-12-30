@@ -112,9 +112,17 @@ pub fn rb_warn(msg: &str) {
     let Some((file, line)) = crate::frames::current_location() else {
         return;
     };
-    let line = format!("{file}:{line}: warning: {msg}\n");
+    write_warning(&format!("{file}:{line}: warning: {msg}\n"));
+}
+
+/// Puts already formatted warning lines on the Ruby-level `$stderr`, unless
+/// `$VERBOSE` is `nil`.
+pub(crate) fn write_warning(lines: &str) {
+    if matches!(crate::globals::global_get(0, "$VERBOSE"), RubyValue::Nil) {
+        return;
+    }
     let _ =
-        crate::builtins::io::write_bytes(&crate::builtins::io::current_stderr(), line.as_bytes());
+        crate::builtins::io::write_bytes(&crate::builtins::io::current_stderr(), lines.as_bytes());
 }
 
 /// `String#crypt`'s removal notice, which CRuby writes whatever the

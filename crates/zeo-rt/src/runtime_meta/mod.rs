@@ -906,6 +906,36 @@ fn mark_singletons_for(recv: &RubyValue) {
     }
 }
 
+/// The one row [`install_boot_singleton`] seated: the identity of the array
+/// carrying it, and its name.
+///
+/// It arms no gate and patches no class. Every program has this row, so
+/// marking `Array` for it turned off every inline cache keyed on an array,
+/// and arming [`GATE_OVERLAY`] left no program on the settled fast path --
+/// both for a name almost none of them send. Its readers ask about THIS
+/// receiver ([`singletons_may_answer`]) or THIS name ([`is_boot_singleton`])
+/// instead.
+static BOOT_SINGLETON: OnceLock<(usize, Symbol)> = OnceLock::new();
+
+/// Whether `recv` may carry a per-object row: the gate in front of every
+/// probe of the identity-keyed singleton tables. `live` is [`is_live`], from
+/// whichever gate load the caller already holds.
+#[inline]
+pub(crate) fn singletons_may_answer(live: bool, recv: &RubyValue) -> bool {
+    live || matches!(recv, RubyValue::Array(a)
+        if BOOT_SINGLETON.get().is_some_and(|b| b.0 == Arc::as_ptr(a).cast::<()>() as usize))
+}
+
+/// Whether a call site for `name` must not remember what a CLASS answers.
+///
+/// A program may define `Array#resolve_feature_path` for itself. `Array` is
+/// not patched, so a site that met an ordinary array first would remember
+/// that body and run it for `$LOAD_PATH` too, whose own row is closer.
+#[inline]
+pub(crate) fn is_boot_singleton(name: Symbol) -> bool {
+    BOOT_SINGLETON.get().is_some_and(|b| b.1 == name)
+}
+
 /// Arm [`GATE_ANY_SINGLETONS`] and nothing else -- for a seating whose rows
 /// the COMPILER already materialized, so no class's resolution changes.
 /// [`crate::runtime_meta::class_extend_at`] is the only caller.
@@ -1553,7 +1583,7 @@ pub(crate) fn clear_singleton_visibility(recv: &RubyValue, name: Symbol) {
 }
 
 /// The singleton method `name` installed directly on `recv`, or `None`. Always
-/// behind `is_live()`; the identity lookup is what a class-id walk cannot do.
+/// behind [`singletons_may_answer`]; the identity lookup is what a class-id walk cannot do.
 pub fn value_singleton_method(recv: &RubyValue, name: Symbol) -> Option<RProc> {
     let key = value_identity(recv)?;
     let s = maps().value_singletons.read().unwrap();
@@ -1566,7 +1596,7 @@ pub fn value_singleton_method(recv: &RubyValue, name: Symbol) -> Option<RProc> {
 /// class, Ruby's rule). The copy is pinned exactly as the original was, so
 /// its identity key stays sound for its lifetime.
 pub fn copy_value_singletons(from: &RubyValue, to: &RubyValue) {
-    if !is_live() {
+    if !singletons_may_answer(is_live(), from) {
         return;
     }
     let (Some(fk), Some(tk)) = (value_identity(from), value_identity(to)) else {
@@ -1617,11 +1647,11 @@ pub fn copy_value_singletons(from: &RubyValue, to: &RubyValue) {
     }
     if copied && let Some(weak) = crate::value::weak_owner(to) {
         maps().pinned.write().unwrap().insert(tk, weak);
-        // The copy's class already carries the source's patch (a clone keeps
-        // its class), but the rule is "every writer of a singleton table
-        // patches its class scope" and an unstated exception is how one gets
-        // broken.
+        // Every writer of a singleton table marks what it wrote. A clone of
+        // `$LOAD_PATH` depends on it: the source's own row is the one no
+        // gate announces ([`BOOT_SINGLETON`]).
         mark_singletons_for(to);
+        mark_live();
     }
 }
 

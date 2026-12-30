@@ -210,12 +210,7 @@ ruby_class! {
         Ok(RubyValue::Array(crate::array_new(all)))
     }
 
-    def "to_s" | "id2name" (recv) {
-        Ok(recv_sym(recv).to_frozen_str())
-    }
-    // `Symbol#name` returns a FROZEN String (unlike `to_s`, which is a fresh
-    // mutable copy) -- CRuby caches and freezes it.
-    def "name" (recv) {
+    def "to_s" | "id2name" | "name" (recv) {
         Ok(recv_sym(recv).to_frozen_str())
     }
     def "to_sym" | "intern" (recv) {

@@ -76,9 +76,9 @@ pub(crate) fn try_lower(
     }
 
     if let Some(s) = node.as_string_node() {
-        return Ok(Some(hir.push(HirNode::StringLit(vec![
-            string_literal_part(s.unescaped()),
-        ]))));
+        let id = hir.push(HirNode::StringLit(vec![string_literal_part(s.unescaped())]));
+        note_forced_encoding(hir, id, &[node]);
+        return Ok(Some(id));
     }
 
     // `:"hello_#{x}"` -- an interpolated symbol is exactly its interpolated
@@ -102,7 +102,10 @@ pub(crate) fn try_lower(
 
     if let Some(istr) = node.as_interpolated_string_node() {
         let parts = lower_string_parts(result, hir, istr.parts().iter())?;
-        return Ok(Some(hir.push(HirNode::StringLit(parts))));
+        let id = hir.push(HirNode::StringLit(parts));
+        let nodes: Vec<_> = istr.parts().iter().collect();
+        note_forced_encoding(hir, id, &nodes.iter().collect::<Vec<_>>());
+        return Ok(Some(id));
     }
 
     // `` `cmd` `` / `%x{cmd}` (and the interpolated form) -- CRuby compiles
@@ -368,6 +371,26 @@ fn forced_regexp_encoding(flags: RegexpEncodingFlags) -> zeo_abi::RegexpEncoding
         RegexpEncoding::Utf8
     } else {
         RegexpEncoding::Source
+    }
+}
+
+/// Records what a literal's escapes say about its encoding. Only a file whose
+/// script encoding is not UTF-8 can tell the difference, so nothing is
+/// recorded for the rest.
+fn note_forced_encoding(hir: &mut Hir, id: crate::hir::NodeId, pieces: &[&Node<'_>]) {
+    if hir.lowering_script_encoding().is_none() {
+        return;
+    }
+    let forced = pieces
+        .iter()
+        .filter_map(|n| n.as_string_node())
+        .find_map(|s| match () {
+            () if s.is_forced_utf8_encoding() => Some("UTF_8"),
+            () if s.is_forced_binary_encoding() => Some("ASCII_8BIT"),
+            () => None,
+        });
+    if let Some(encoding) = forced {
+        hir.force_literal_encoding(id, encoding);
     }
 }
 

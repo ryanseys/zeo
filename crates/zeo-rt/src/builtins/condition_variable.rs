@@ -1,36 +1,29 @@
 //! `ConditionVariable` (CRuby `Thread::ConditionVariable`, exposed top-level
 //! as `ConditionVariable` -- matching how `Mutex`/`Queue` are already
-//! simplified from `Thread::*`). A runtime-resident `RObj` over a
-//! parking_lot condvar.
+//! simplified from `Thread::*`): a list of parked threads and nothing else.
 //!
-//! `#wait(mutex, timeout=nil)` atomically releases the Ruby `Mutex` and parks:
-//! the internal handoff lock is held across the release so a concurrent
-//! `#signal`/`#broadcast` (which must take that same lock) cannot slip a wakeup
-//! in between the release and the park -- the classic no-lost-wakeup guarantee.
-//! On wake (or timeout) the Ruby mutex is re-acquired before returning.
+//! `#wait(mutex, timeout=nil)` is `mutex.sleep(timeout)` with the caller on
+//! that list. It joins the list while it still holds the mutex, so a
+//! `#signal` sent the moment the mutex opens finds it there -- the classic
+//! no-lost-wakeup guarantee.
 
 use crate::RubyValue;
-use crate::builtins::{thread_error, type_error};
+use crate::builtins::type_error;
 use crate::dispatch::{RObj, RubyObject};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 use zeo_abi::CONDITION_VARIABLE_CLASS;
 use zeo_macros::ruby_class;
 
 pub struct RConditionVariable {
-    /// Guards the wait/signal handoff -- see the module docs' no-lost-wakeup
-    /// note. The `()` payload is unused; the lock itself is the token.
-    lock: parking_lot::Mutex<()>,
-    cond: parking_lot::Condvar,
+    waiters: Arc<parking_lot::Mutex<crate::thread::WaitList>>,
     frozen: AtomicBool,
 }
 
 impl RConditionVariable {
     fn new() -> RConditionVariable {
         RConditionVariable {
-            lock: parking_lot::Mutex::new(()),
-            cond: parking_lot::Condvar::new(),
+            waiters: Arc::default(),
             frozen: AtomicBool::new(false),
         }
     }
@@ -94,48 +87,46 @@ ruby_class! {
     }
 
     // `wait(mutex, timeout=nil)` -- release `mutex`, park until signaled or
-    // `timeout` seconds elapse, re-acquire `mutex`, return self.
+    // `timeout` seconds elapse, re-acquire `mutex`. Answers what the mutex's
+    // own `#sleep` answers, which is how CRuby writes it: any object with a
+    // `#sleep` will do, and one that is not a Mutex is simply sent it.
     def "wait" params "mutex, timeout = nil"(recv, arg1, arg2?) {
+        let waiters = cv_of(recv).waiters.clone();
+        let timeout = arg2.filter(|v| !v.is_nil());
         let RubyValue::Mutex(rm) = arg1 else {
-            return Err(type_error!("no implicit conversion into Mutex"));
+            let w = waiters.lock().enter();
+            let slept = crate::dispatch::send_value(
+                arg1,
+                crate::Symbol::intern("sleep"),
+                &[arg2.cloned().unwrap_or(RubyValue::Nil)],
+                None,
+            );
+            waiters.lock().leave(&w);
+            return slept;
         };
-        let timeout = match arg2 {
-            None | Some(RubyValue::Nil) => None,
-            Some(RubyValue::Int(i)) => Some(Duration::from_secs_f64(*i as f64)),
-            Some(RubyValue::Float(f)) => Some(Duration::from_secs_f64(*f)),
-            Some(other) => {
-                return Err(crate::builtins::no_implicit(other, "Float"));
-            }
+        let deadline = match timeout {
+            Some(v) => crate::builtins::thread::time_interval(v)?,
+            None => None,
         };
-        let cv = cv_of(recv);
-        // Hold the handoff lock across the mutex release so a signaller can't
-        // race a wakeup in before we park.
-        let mut guard = cv.lock.lock();
-        if let Err(msg) = crate::thread::mutex_unlock(rm) {
-            return Err(thread_error!("{msg}"));
-        }
         let began = std::time::Instant::now();
-        // The park itself runs with an armed process Gvl released (a no-op
-        // when disabled, the default) -- the signaller needs to RUN to
-        // signal.
-        let mut expired = false;
-        crate::gvl::without_gvl(|| {
-            match timeout {
-                None => cv.cond.wait(&mut guard),
-                Some(dur) => {
-                    expired = cv.cond.wait_for(&mut guard, dur).timed_out();
-                }
-            }
-            drop(guard);
+        let mut enlisted = None;
+        let woken = crate::thread::mutex_sleep(rm, deadline, |w| {
+            waiters.lock().add(w.clone());
+            enlisted = Some(w.clone());
         });
-        crate::thread::mutex_lock(rm).map_err(crate::thread::WaitFailure::signal)?;
-        // `Mutex#sleep`'s contract, which CRuby's wait delegates to: the
-        // seconds slept (rounded) on a wakeup, `nil` when the timeout ran
-        // out with no signal.
-        if expired {
-            return Ok(RubyValue::Nil);
+        if let Some(w) = &enlisted {
+            let mut list = waiters.lock();
+            let signalled = !list.leave(w) && w.was_woken();
+            // Killed or raised at after a signal had picked it: the signal
+            // belongs to the next in line.
+            if signalled && woken.is_err() {
+                list.wake_one();
+            }
         }
-        Ok(RubyValue::Int(began.elapsed().as_secs_f64().round() as i64))
+        Ok(match woken? {
+            true => RubyValue::Int(began.elapsed().as_secs_f64().round() as i64),
+            false => RubyValue::Nil,
+        })
     }
     // Wake at most one waiter; returns self.
     // Re-init is a permitted no-op, like Mutex's.
@@ -143,18 +134,12 @@ ruby_class! {
         Ok(RubyValue::Nil)
     }
     def "signal"(recv) {
-        let cv = cv_of(recv);
-        let _g = cv.lock.lock();
-        crate::gvl::deadlock::note_progress();
-        cv.cond.notify_one();
+        cv_of(recv).waiters.lock().wake_one();
         Ok(recv.clone())
     }
     // Wake all waiters; returns self.
     def "broadcast"(recv) {
-        let cv = cv_of(recv);
-        let _g = cv.lock.lock();
-        crate::gvl::deadlock::note_progress();
-        cv.cond.notify_all();
+        cv_of(recv).waiters.lock().wake_all();
         Ok(recv.clone())
     }
     // A condition variable owns a condvar and its parked waiters, none of

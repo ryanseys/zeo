@@ -800,22 +800,6 @@ fn converter_not_found(
     )
 }
 
-/// The template argument of `unpack`/`unpack1` as a `String` (through the
-/// `to_str` protocol).
-pub(super) fn unpack_template(v: &RubyValue) -> Result<String, Signal> {
-    Ok(convert::to_rstr(v)?.lock().to_utf8_lossy().into_owned())
-}
-
-/// The strings a `p`/`P` pack hung off this one, for `unpack` to resolve a
-/// pointer back to. `None` when the string never came out of such a pack --
-/// which is what makes CRuby's "no associated pointer" reachable.
-pub(super) fn pack_associated(v: &RubyValue) -> Option<Vec<RubyValue>> {
-    match crate::value::value_ivars::get(v, crate::builtins::pack::ASSOCIATED) {
-        Some(RubyValue::Array(a)) => Some(a.lock().to_vec()),
-        _ => None,
-    }
-}
-
 /// The byte offset of the `char_idx`-th character (the string's byte length
 /// when past the end) -- bridges this runtime's char-indexed string API to
 /// Rust's byte-indexed slicing.
@@ -839,27 +823,4 @@ pub(super) fn kw_encoding(
         return Ok(None);
     }
     Ok(Some(crate::builtins::encoding::arg_encoding(&v)?))
-}
-
-/// `unpack`/`unpack1`'s `offset:` keyword: the byte index to start decoding
-/// from (default 0). CRuby allows `offset == bytesize` (an empty remainder ->
-/// nil), counts a negative one from the end and rejects whatever lands outside
-/// ("offset outside of string").
-pub(super) fn kw_unpack_offset(opts: Option<&RubyValue>, len: usize) -> Result<usize, Signal> {
-    let Some(RubyValue::Hash(h)) = opts else {
-        return Ok(0);
-    };
-    let v = crate::collections::hash_get(h, &RubyValue::Symbol(crate::Symbol::intern("offset")));
-    let off = match v {
-        RubyValue::Nil => return Ok(0),
-        other => convert::to_index(&other)?,
-    };
-    let from_start = match off < 0 {
-        true => off + len as i64,
-        false => off,
-    };
-    usize::try_from(from_start)
-        .ok()
-        .filter(|at| *at <= len)
-        .ok_or_else(|| arg_error!("offset outside of string"))
 }

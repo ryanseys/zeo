@@ -10,13 +10,78 @@ use crate::hir::{HirNode, NodeId};
 use cranelift_codegen::ir::{InstBuilder, types};
 use zeo_abi::abi::{TAG_OFFSET, ValueTag};
 
-/// `defined?(s)` -- a FRESH string answer or nil.
+/// One of `defined?`'s answers: the interned, frozen US-ASCII string CRuby
+/// hands out, the same object every time.
 fn defined_str(fx: &mut Fx, dst: cranelift_codegen::ir::Value, s: &str) {
     let off = fx.em.intern_rodata(s.as_bytes());
     let ptr = fx.rod(off);
     let len_v = fx.b.ins().iconst(fx.em.ptr, s.len() as i64);
-    let enc = fx.b.ins().iconst(types::I8, super::expr::ENC_UTF8);
-    fx.call("zeo_rt_str_new", &[ptr, len_v, enc, dst]);
+    let enc = fx.b.ins().iconst(types::I8, ENC_US_ASCII);
+    fx.call("zeo_rt_str_lit", &[ptr, len_v, enc, dst]);
+}
+
+/// `EncodingId` of US-ASCII.
+const ENC_US_ASCII: i64 = 2;
+
+/// The landing `defined?` evaluates a receiver or a scope under. A raise is
+/// dropped and answers nil in `dst`, as CRuby's rescue entry over the whole
+/// form does; anything else -- a `throw`, a thread being killed -- is still on
+/// its way somewhere and goes to `outer`.
+fn swallow_raise(
+    fx: &mut Fx,
+    swallow: cranelift_codegen::ir::Block,
+    outer: cranelift_codegen::ir::Block,
+    dst: cranelift_codegen::ir::Value,
+    merge: cranelift_codegen::ir::Block,
+) {
+    fx.b.switch_to_block(swallow);
+    let kind = fx.call_status("zeo_rt_signal_kind", &[]);
+    let is_raise = fx.b.ins().icmp_imm_u(
+        cranelift_codegen::ir::condcodes::IntCC::Equal,
+        kind,
+        i64::from(zeo_abi::abi::SignalKind::Raise as u8),
+    );
+    let take = fx.b.create_block();
+    fx.b.ins().brif(is_raise, take, &[], outer, &[]);
+    fx.b.switch_to_block(take);
+    let sig_ss = fx.temp_slot();
+    let sig_dst = fx.slot_addr(sig_ss, 0);
+    fx.call("zeo_rt_signal_take", &[sig_dst]);
+    fx.owned_created += 1;
+    ownership::pool_owned(fx, sig_dst, TagInfo::Unknown);
+    ownership::write_move_into(fx, &Operand::Nil, dst);
+    fx.b.ins().jump(merge, &[]);
+}
+
+/// Branch to a nil answer in `dst` unless `node` is itself defined. Leaves
+/// the builder in the block where it is.
+fn require_defined(
+    fx: &mut Fx,
+    site: NodeId,
+    node: NodeId,
+    dst: cranelift_codegen::ir::Value,
+    merge: cranelift_codegen::ir::Block,
+) -> CResult<()> {
+    let op = lower_defined(fx, site, node)?;
+    let p = ownership::borrow_ptr(fx, &op);
+    if op.owned() {
+        ownership::pool_owned(fx, p, op.tag());
+    }
+    let fl = cranelift_codegen::ir::MemFlagsData::trusted();
+    let tag = fx.b.ins().load(types::I8, fl, p, TAG_OFFSET as i32);
+    let known = fx.b.ins().icmp_imm_u(
+        cranelift_codegen::ir::condcodes::IntCC::NotEqual,
+        tag,
+        i64::from(ValueTag::Nil as u8),
+    );
+    let next = fx.b.create_block();
+    let undefined = fx.b.create_block();
+    fx.b.ins().brif(known, next, &[], undefined, &[]);
+    fx.b.switch_to_block(undefined);
+    ownership::write_move_into(fx, &Operand::Nil, dst);
+    fx.b.ins().jump(merge, &[]);
+    fx.b.switch_to_block(next);
+    Ok(())
 }
 
 /// `defined?`'s runtime-conditional answer: `s` when `hit` (an i8) is
@@ -322,34 +387,24 @@ fn lower_defined_forms(fx: &mut Fx, site: NodeId, inner: NodeId) -> CResult<Oper
         let merge = fx.b.create_block();
         let check = fx.b.create_block();
         for a in arg_ids {
-            let op = lower_defined(fx, site, a)?;
-            let p = ownership::borrow_ptr(fx, &op);
-            if op.owned() {
-                ownership::pool_owned(fx, p, op.tag());
-            }
-            let fl = cranelift_codegen::ir::MemFlagsData::trusted();
-            let tag = fx.b.ins().load(types::I8, fl, p, TAG_OFFSET as i32);
-            let known = fx.b.ins().icmp_imm_u(
-                cranelift_codegen::ir::condcodes::IntCC::NotEqual,
-                tag,
-                i64::from(ValueTag::Nil as u8),
-            );
-            let next = fx.b.create_block();
-            let undefined = fx.b.create_block();
-            fx.b.ins().brif(known, next, &[], undefined, &[]);
-            fx.b.switch_to_block(undefined);
-            ownership::write_move_into(fx, &Operand::Nil, dst);
-            fx.b.ins().jump(merge, &[]);
-            fx.b.switch_to_block(next);
+            require_defined(fx, site, a, dst, merge)?;
         }
         match receiver {
             None => {
                 let self_ptr = super::ivars::dyn_ivar_recv(fx);
-                let one = fx.b.ins().iconst(types::I8, 1);
-                fx.call("zeo_rt_defined_method", &[self_ptr, sym, one, hit_ptr]);
+                let caller = super::call::caller_class(fx, true);
+                fx.call("zeo_rt_defined_method", &[self_ptr, sym, caller, hit_ptr]);
                 fx.b.ins().jump(check, &[]);
             }
             Some(rid) => {
+                // An unset variable reads as nil rather than raising, so the
+                // read below cannot tell that the receiver is undefined.
+                if matches!(
+                    fx.an.compiler.hir[rid],
+                    HirNode::IvarRead(_) | HirNode::GlobalRead(_) | HirNode::LastMatchRef(_)
+                ) {
+                    require_defined(fx, site, rid, dst, merge)?;
+                }
                 let swallow = fx.b.create_block();
                 let saved = fx.land;
                 fx.land = swallow;
@@ -359,20 +414,11 @@ fn lower_defined_forms(fx: &mut Fx, site: NodeId, inner: NodeId) -> CResult<Oper
                 if op.owned() {
                     ownership::pool_owned(fx, p, op.tag());
                 }
-                let zero = fx.b.ins().iconst(types::I8, 0);
-                fx.call("zeo_rt_defined_method", &[p, sym, zero, hit_ptr]);
+                let bypass = super::expr::bypasses_visibility(fx, Some(rid));
+                let caller = super::call::caller_class(fx, bypass);
+                fx.call("zeo_rt_defined_method", &[p, sym, caller, hit_ptr]);
                 fx.b.ins().jump(check, &[]);
-                // The swallow landing: drop the pending signal and answer
-                // nil.
-                fx.b.switch_to_block(swallow);
-                let sig_ss = fx.temp_slot();
-                let sig_dst = fx.slot_addr(sig_ss, 0);
-                ownership::write_move_into(fx, &Operand::Nil, sig_dst);
-                fx.call("zeo_rt_signal_take", &[sig_dst]);
-                fx.owned_created += 1;
-                ownership::pool_owned(fx, sig_dst, TagInfo::Unknown);
-                ownership::write_move_into(fx, &Operand::Nil, dst);
-                fx.b.ins().jump(merge, &[]);
+                swallow_raise(fx, swallow, saved, dst, merge);
             }
         }
         fx.b.switch_to_block(check);
@@ -524,16 +570,7 @@ fn defined_const_under_runtime_scope(
         fx.b.switch_to_block(no);
         ownership::write_move_into(fx, &Operand::Nil, dst);
         fx.b.ins().jump(merge, &[]);
-        // The swallow landing: drop the pending signal and answer nil.
-        fx.b.switch_to_block(swallow);
-        let sig_ss = fx.temp_slot();
-        let sig_dst = fx.slot_addr(sig_ss, 0);
-        ownership::write_move_into(fx, &Operand::Nil, sig_dst);
-        fx.call("zeo_rt_signal_take", &[sig_dst]);
-        fx.owned_created += 1;
-        ownership::pool_owned(fx, sig_dst, TagInfo::Unknown);
-        ownership::write_move_into(fx, &Operand::Nil, dst);
-        fx.b.ins().jump(merge, &[]);
+        swallow_raise(fx, swallow, saved, dst, merge);
         fx.b.switch_to_block(merge);
         fx.owned_created += 1;
         Ok(Operand::Slot {

@@ -266,6 +266,22 @@ fn rescue_binding_target(
             name: String::from_utf8_lossy(t.name().as_slice()).into_owned(),
             value,
         })
+    } else if let Some(t) = node.as_constant_path_target_node() {
+        // `rescue => Foo::ERR` / `expr::ERR` -- the scope is read when the
+        // clause fires.
+        let leaf = t.name().expect("a constant path target always has a name");
+        let name = String::from_utf8_lossy(leaf.as_slice()).into_owned();
+        let path = match t.parent() {
+            Some(p) => super::consts::constant_path_name(&p).ok(),
+            None => Some("Object".to_string()),
+        };
+        match (path, t.parent()) {
+            (None, Some(p)) => {
+                let scope = lower_node(result, hir, &p)?;
+                hir.push(HirNode::DynConstWrite { scope, name, value })
+            }
+            (scope, _) => hir.push(HirNode::ConstWrite { scope, name, value }),
+        }
     } else if let Some(t) = node.as_call_target_node() {
         // `rescue => obj.attr` -- an ordinary setter send, receiver evaluated
         // when the clause fires (CRuby's timing; the copy-out runs first in
@@ -280,7 +296,7 @@ fn rescue_binding_target(
             kwargs: Vec::new(),
             block: None,
             block_arg: None,
-            safe: false,
+            safe: t.is_safe_navigation(),
         })
     } else if let Some(t) = node.as_index_target_node() {
         // `rescue => h[k]` -- `[]=` with the exception as the trailing
@@ -324,6 +340,153 @@ fn rescue_binding_target(
     Ok((tmp, Some(write)))
 }
 
+/// The answers [`defined_kind`] gives.
+enum DefinedKind {
+    Nil,
+    Expression,
+    Assignment,
+}
+
+/// What `defined?` answers for syntax whose KIND decides it --
+/// `pm_compile_defined_expr0`'s own table. `None` leaves the operand to the
+/// lookup its kind calls for: a name, a method, or a literal whose elements
+/// each have to be defined.
+fn defined_kind(node: &Node<'_>) -> Option<DefinedKind> {
+    if let Some(p) = node.as_parentheses_node() {
+        return defined_kind_of_body(p.body());
+    }
+    if let Some(b) = node.as_begin_node() {
+        if b.rescue_clause().is_some() || b.else_clause().is_some() || b.ensure_clause().is_some() {
+            return Some(DefinedKind::Expression);
+        }
+        return defined_kind_of_body(b.statements().map(|s| s.as_node()));
+    }
+    if let Some(call) = node.as_call_node() {
+        return call
+            .block()
+            .is_some_and(|b| b.as_block_node().is_some())
+            .then_some(DefinedKind::Expression);
+    }
+    match node {
+        Node::CallAndWriteNode { .. }
+        | Node::CallOperatorWriteNode { .. }
+        | Node::CallOrWriteNode { .. }
+        | Node::ClassVariableAndWriteNode { .. }
+        | Node::ClassVariableOperatorWriteNode { .. }
+        | Node::ClassVariableOrWriteNode { .. }
+        | Node::ClassVariableWriteNode { .. }
+        | Node::ConstantAndWriteNode { .. }
+        | Node::ConstantOperatorWriteNode { .. }
+        | Node::ConstantOrWriteNode { .. }
+        | Node::ConstantPathAndWriteNode { .. }
+        | Node::ConstantPathOperatorWriteNode { .. }
+        | Node::ConstantPathOrWriteNode { .. }
+        | Node::ConstantPathWriteNode { .. }
+        | Node::ConstantWriteNode { .. }
+        | Node::GlobalVariableAndWriteNode { .. }
+        | Node::GlobalVariableOperatorWriteNode { .. }
+        | Node::GlobalVariableOrWriteNode { .. }
+        | Node::GlobalVariableWriteNode { .. }
+        | Node::IndexAndWriteNode { .. }
+        | Node::IndexOperatorWriteNode { .. }
+        | Node::IndexOrWriteNode { .. }
+        | Node::InstanceVariableAndWriteNode { .. }
+        | Node::InstanceVariableOperatorWriteNode { .. }
+        | Node::InstanceVariableOrWriteNode { .. }
+        | Node::InstanceVariableWriteNode { .. }
+        | Node::LocalVariableAndWriteNode { .. }
+        | Node::LocalVariableOperatorWriteNode { .. }
+        | Node::LocalVariableOrWriteNode { .. }
+        | Node::LocalVariableWriteNode { .. }
+        | Node::MultiWriteNode { .. } => Some(DefinedKind::Assignment),
+        Node::AliasGlobalVariableNode { .. }
+        | Node::AliasMethodNode { .. }
+        | Node::AndNode { .. }
+        | Node::BreakNode { .. }
+        | Node::CaseMatchNode { .. }
+        | Node::CaseNode { .. }
+        | Node::ClassNode { .. }
+        | Node::DefNode { .. }
+        | Node::DefinedNode { .. }
+        | Node::FlipFlopNode { .. }
+        | Node::FloatNode { .. }
+        | Node::ForNode { .. }
+        | Node::IfNode { .. }
+        | Node::ImaginaryNode { .. }
+        | Node::IntegerNode { .. }
+        | Node::InterpolatedMatchLastLineNode { .. }
+        | Node::InterpolatedRegularExpressionNode { .. }
+        | Node::InterpolatedStringNode { .. }
+        | Node::InterpolatedSymbolNode { .. }
+        | Node::InterpolatedXStringNode { .. }
+        | Node::LambdaNode { .. }
+        | Node::MatchLastLineNode { .. }
+        | Node::MatchPredicateNode { .. }
+        | Node::MatchRequiredNode { .. }
+        | Node::MatchWriteNode { .. }
+        | Node::ModuleNode { .. }
+        | Node::NextNode { .. }
+        | Node::OrNode { .. }
+        | Node::PostExecutionNode { .. }
+        | Node::RangeNode { .. }
+        | Node::RationalNode { .. }
+        | Node::RedoNode { .. }
+        | Node::RegularExpressionNode { .. }
+        | Node::RescueModifierNode { .. }
+        | Node::RetryNode { .. }
+        | Node::ReturnNode { .. }
+        | Node::SingletonClassNode { .. }
+        | Node::SourceEncodingNode { .. }
+        | Node::SourceFileNode { .. }
+        | Node::SourceLineNode { .. }
+        | Node::StringNode { .. }
+        | Node::SymbolNode { .. }
+        | Node::UndefNode { .. }
+        | Node::UnlessNode { .. }
+        | Node::UntilNode { .. }
+        | Node::WhileNode { .. }
+        | Node::XStringNode { .. } => Some(DefinedKind::Expression),
+        _ => None,
+    }
+}
+
+/// The one statement a `(...)` or bare `begin ... end` holds, however deeply
+/// nested -- what a [`defined_kind`] of `None` was answered about.
+fn sole_statement(mut node: Node<'_>) -> Node<'_> {
+    loop {
+        let body = match (node.as_parentheses_node(), node.as_begin_node()) {
+            (Some(p), _) => p.body(),
+            (_, Some(b)) => b.statements().map(|s| s.as_node()),
+            _ => return node,
+        };
+        let Some(body) = body else { return node };
+        node = match body.as_statements_node() {
+            Some(stmts) => match stmts.body().iter().next() {
+                Some(only) => only,
+                None => return node,
+            },
+            None => body,
+        };
+    }
+}
+
+/// `(...)` and a bare `begin ... end`: nothing inside is `nil`, one statement
+/// is that statement, and several are an expression whatever they are.
+fn defined_kind_of_body(body: Option<Node<'_>>) -> Option<DefinedKind> {
+    let Some(body) = body else {
+        return Some(DefinedKind::Nil);
+    };
+    let Some(stmts) = body.as_statements_node() else {
+        return defined_kind(&body);
+    };
+    let mut nodes = stmts.body().iter();
+    match (nodes.next(), nodes.next()) {
+        (None, _) => Some(DefinedKind::Nil),
+        (Some(only), None) => defined_kind(&only),
+        _ => Some(DefinedKind::Expression),
+    }
+}
+
 /// The control-flow family of [`super::lower_node_inner`]'s recognizer
 /// chain: `&&`/`||`, `defined?`, branches (`if`/`unless`/`case`/`case-in`
 /// and the pattern one-liners `in`/`=>`), loops (`while`/`until`/`for`),
@@ -360,20 +523,49 @@ pub(crate) fn try_lower(
         if defined.value().as_class_variable_read_node().is_some() && hir.cvar_is_toplevel() {
             return Ok(Some(hir.push(HirNode::NilLit)));
         }
-        // `defined?` never EVALUATES its operand, so only the operand's
-        // KIND matters -- and two kinds lose theirs in the lowering: an
-        // interpolated symbol becomes `str.to_sym` (a call, which reads
-        // as "method") and `__ENCODING__` becomes an `Encoding::` read
-        // (which reads as "constant"). Ruby answers "expression" for
-        // both, and only the prism node still knows.
-        if defined.value().as_interpolated_symbol_node().is_some()
-            || defined.value().as_source_encoding_node().is_some()
-        {
-            return Ok(Some(hir.push(HirNode::StringLit(vec![
-                crate::hir::StrPart::Lit("expression".to_string()),
-            ]))));
+        // `defined?` never EVALUATES its operand, and for most syntax the
+        // node's KIND is the whole answer. It is read here because lowering
+        // loses it: `a ||= 1` becomes an `Or`, `:"a#{b}"` a `to_sym` call.
+        if let Some(kind) = defined_kind(&defined.value()) {
+            // Any node of the kind stands in for it.
+            let stand_in = match kind {
+                DefinedKind::Nil => hir.push(HirNode::NilLit),
+                DefinedKind::Expression => hir.push(HirNode::IntegerLit(0)),
+                DefinedKind::Assignment => {
+                    let nil = hir.push(HirNode::NilLit);
+                    let tmp = hir.gensym("__mval");
+                    hir.push(HirNode::LocalWrite(tmp, nil))
+                }
+            };
+            let answer = hir.push(HirNode::Defined(stand_in));
+            let names = super::defs::local_writes(&defined.value());
+            if names.is_empty() {
+                return Ok(Some(answer));
+            }
+            // An assignment that never runs still declares its variable:
+            // `defined?(x = 1); x` reads nil.
+            let writes = names
+                .into_iter()
+                .map(|name| {
+                    let nil = hir.push(HirNode::NilLit);
+                    hir.push(HirNode::LocalWrite(name, nil))
+                })
+                .collect();
+            let never = hir.push(HirNode::BoolLit(false));
+            return Ok(Some(hir.push(HirNode::If {
+                cond: never,
+                then_body: writes,
+                else_body: vec![answer],
+            })));
         }
-        let value = lower_node(result, hir, &defined.value())?;
+        let operand = sole_statement(defined.value());
+        let mut value = lower_node(result, hir, &operand)?;
+        if operand
+            .as_call_node()
+            .is_some_and(|c| c.is_attribute_write())
+        {
+            value = super::assign::undo_assignment_call(hir, value);
+        }
         return Ok(Some(hir.push(HirNode::Defined(value))));
     }
 
@@ -520,7 +712,7 @@ pub(crate) fn try_lower(
     // `for var in iterable ... end` / `for a, b in pairs ... end` -- see
     // `lower_multi_target`'s docs for the full generalized target shape.
     if let Some(for_node) = node.as_for_node() {
-        let target = lower_multi_target(result, hir, &for_node.index())?;
+        let target = lower_multi_target(result, hir, &for_node.index(), None)?;
         let iterable = lower_node(result, hir, &for_node.collection())?;
         let body = lower_body(result, hir, for_node.statements().map(|s| s.as_node()))?;
         return Ok(Some(hir.push(HirNode::For {

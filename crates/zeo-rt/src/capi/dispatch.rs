@@ -921,22 +921,18 @@ pub unsafe extern "C" fn zeo_rt_value_super_args(
     status_out(r, out)
 }
 
-/// `defined?(recv.m)` / `defined?(m)`: does the receiver answer `m`
-/// (respond_to_missing? consulted; its raise SWALLOWED -- rustc's
-/// `unwrap_or(false)`)? Infallible by design.
+/// `defined?(recv.m)` / `defined?(m)`: would that call, from a method of
+/// `caller`, reach one (`respond_to_missing?` consulted; its raise SWALLOWED)?
+/// Infallible by design.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_defined_method(
     recv: *const RubyValue,
     sym: u32,
-    include_all: u8,
+    caller: u32,
     hit: *mut i8,
 ) {
-    let ok = crate::dispatch::responds_to_or_missing(
-        unsafe { &*recv },
-        Symbol::from_u32(sym),
-        include_all != 0,
-    )
-    .unwrap_or(false);
+    let ok = crate::dispatch::defined_call(unsafe { &*recv }, Symbol::from_u32(sym), caller)
+        .unwrap_or(false);
     unsafe { hit.write(i8::from(ok)) };
 }
 

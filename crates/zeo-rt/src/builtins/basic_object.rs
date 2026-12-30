@@ -10,8 +10,8 @@
 //! function call. The STRING form (`instance_eval("@x + 1")`) compiles the
 //! snippet through `crate::eval` with the receiver as its self.
 
-use crate::builtins::{arg_error, type_error};
-use crate::{RubyValue, Signal, Symbol};
+use crate::builtins::arg_error;
+use crate::{RubyValue, Signal};
 use std::sync::Arc;
 use zeo_macros::ruby_class;
 
@@ -262,16 +262,7 @@ pub(crate) fn dynamic_send(
     let Some((name_arg, rest)) = args.split_first() else {
         return Err(arg_error!("no method name given"));
     };
-    let sym = match name_arg {
-        RubyValue::Symbol(s) => *s,
-        RubyValue::Str(s) => Symbol::intern(&s.lock().to_utf8_lossy()),
-        other => {
-            return Err(type_error!(
-                "{} is not a symbol nor a string",
-                other.inspect_string()
-            ));
-        }
-    };
+    let sym = crate::builtins::convert::to_id(name_arg)?;
     crate::dispatch::send_value(recv, sym, rest, block)
 }
 
@@ -288,16 +279,7 @@ pub(crate) fn public_dynamic_send(
     let Some((name_arg, rest)) = args.split_first() else {
         return Err(arg_error!("no method name given"));
     };
-    let sym = match name_arg {
-        RubyValue::Symbol(s) => *s,
-        RubyValue::Str(s) => Symbol::intern(&s.lock().to_utf8_lossy()),
-        other => {
-            return Err(type_error!(
-                "{} is not a symbol nor a string",
-                other.inspect_string()
-            ));
-        }
-    };
+    let sym = crate::builtins::convert::to_id(name_arg)?;
     // `public_send` re-wraps the block as CRuby's PROC handler where `send`
     // forwards the iseq handler unchanged. That wart is the only thing that
     // makes the two disagree about the same block: `Kernel.send(:lambda) { }`

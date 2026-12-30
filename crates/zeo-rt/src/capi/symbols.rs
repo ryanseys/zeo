@@ -73,6 +73,7 @@ capi_symbols!(
     objects::zeo_rt_const_get_at,
     objects::zeo_rt_const_get_cref,
     objects::zeo_rt_const_get_cref_cached,
+    objects::zeo_rt_const_get_cref_in,
     objects::zeo_rt_const_get_on_value,
     objects::zeo_rt_const_get_or_nil,
     objects::zeo_rt_const_get_scoped,

@@ -383,6 +383,14 @@ pub(super) fn lower_call_node(
 ) -> PResult<NodeId> {
     let name = String::from_utf8_lossy(call.name().as_slice()).into_owned();
 
+    if name == "const_set"
+        && let Some(first) = call.arguments().and_then(|a| a.arguments().iter().next())
+        && let Some(sym) = first.as_symbol_node()
+    {
+        let sym = String::from_utf8_lossy(sym.unescaped()).into_owned();
+        hir.const_set_names.insert(sym);
+    }
+
     // `using M` -- the top-level spelling, where it activates for the
     // rest of the file. The class-body spelling is recognized by
     // `defs::lower_class_body_statement`, which reaches the same helper.

@@ -835,6 +835,41 @@ fn literal_truth(compiler: &Compiler, node: NodeId) -> Option<bool> {
     }
 }
 
+/// The truth of a constant whose one assignment is a literal (`JRUBY = false`),
+/// for a guard that decides which DEFINITIONS its document position registers.
+/// Kept out of [`static_cond`]: a method body asks later, when a program may
+/// have assigned the constant again.
+pub(crate) fn literal_const_truth(
+    compiler: &Compiler,
+    cref: &[ClassId],
+    box_id: u32,
+    node: NodeId,
+) -> Option<bool> {
+    let (scope, name) = match &compiler.hir[node] {
+        HirNode::ClassRef(name) => match name.rsplit_once("::") {
+            Some((scope, leaf)) => (Some(scope), leaf),
+            None => (None, name.as_str()),
+        },
+        HirNode::QualifiedConstRead(scope, name) => (Some(scope.as_str()), name.as_str()),
+        _ => return None,
+    };
+    let (owner, value) = const_init(compiler, cref, box_id, scope, name)?;
+    let writes = compiler
+        .class(owner)
+        .class_body_stmts
+        .iter()
+        .filter(|&&s| matches!(&compiler.hir[s], HirNode::ConstWrite { name: n, .. } if n == name))
+        .count();
+    if writes > 1 {
+        return None;
+    }
+    match &compiler.hir[value] {
+        HirNode::BoolLit(b) => Some(*b),
+        HirNode::NilLit => Some(false),
+        _ => None,
+    }
+}
+
 /// A BUILTIN constant whose TRUTH is a property of the build --
 /// `File::ALT_SEPARATOR` is `"\\"` on windows and `nil` everywhere else,
 /// the oldest "am I on windows" test there is. The loader's cond fold

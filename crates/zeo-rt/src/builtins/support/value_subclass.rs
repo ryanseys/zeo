@@ -360,8 +360,14 @@ pub fn call_root_class_method(
 /// builtin SUBCLASS of one -- `DateTime` -- does reach here, for the class
 /// methods it does not redeclare (`DateTime.today` is `Date`s row, called with
 /// `DateTime` as the receiver so it allocates a `DateTime`).
+///
+/// `Process::Waiter` is not one: ruby undefines its `new`, and a waiter is
+/// made only by `Process.detach`.
 pub fn recv_honouring_root(class_id: ClassId) -> Option<ClassId> {
-    [zeo_abi::DATE_CLASS, zeo_abi::PROC_CLASS]
+    if class_id == zeo_abi::PROCESS_WAITER_CLASS {
+        return None;
+    }
+    [zeo_abi::DATE_CLASS, zeo_abi::PROC_CLASS, zeo_abi::THREAD_CLASS]
         .into_iter()
         .find(|&root| class_id != root && ancestors_of_value(class_id).contains(&root))
 }
@@ -392,7 +398,8 @@ pub fn register_recv_honouring_subclass(
 /// No `initialize` runs afterwards, and that is CRuby's shape rather than an
 /// omission: `Date.new` IS `Date.civil`, a class-method constructor that
 /// allocates directly and never routes through `initialize`, so a subclass
-/// defining one does not get it called here either.
+/// defining one does not get it called here either. `Thread.new` does run
+/// `initialize`, and its own row is what does it.
 fn recv_honouring_construct(
     class_id: ClassId,
     args: &[RubyValue],
@@ -438,10 +445,6 @@ fn empty_payload(root: ClassId) -> RubyValue {
         // `Time.new` with no arguments IS the empty form -- it answers `now`,
         // exactly as CRuby's does.
         zeo_abi::TIME_CLASS => construct_root_payload(root, &[], None).unwrap_or(RubyValue::Nil),
-        // A blockless Thread cannot be built -- the block IS the work -- so this
-        // is the `File` shape again. The gems subclass Thread precisely to wrap
-        // `initialize`, which seats the real thread through `super`.
-        zeo_abi::THREAD_CLASS => RubyValue::Nil,
         // `Queue.new` takes no arguments, so an empty queue IS the empty form.
         // A subclass that writes its own `initialize` still calls `super()`
         // and gets this same queue back.

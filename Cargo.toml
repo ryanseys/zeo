@@ -148,7 +148,7 @@ num-integer = "0.1"
 num-traits = "0.2"
 
 # Time zones and Unicode surfaces.
-jiff = "0.2"
+jiff = "1.1"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
 

@@ -1315,29 +1315,10 @@ ruby_class! {
         }
         Ok(RubyValue::Array(crate::array_new(items)))
     }
-    // `pack`: serialize the elements per a template into a byte string (see
-    // `builtins::pack`). ASCII-8BIT unless the template is all `U` (UTF-8).
-    def "pack" arity -2 params "fmt, buffer: nil"(recv, arg) {
-        let t = crate::builtins::arg_str!(arg);
-        let template = t.lock().to_utf8_lossy().into_owned();
-        let elems = rary.lock().clone();
-        let (bytes, associated) = crate::builtins::pack::pack(&elems, &template)?;
-        let out = RubyValue::Str(crate::string_from_bytes(
-            bytes,
-            crate::builtins::pack::result_encoding(&template),
-        ));
-        // `p`/`P` wrote pointers, so the result carries the strings they name.
-        // The slot is hidden from `instance_variables`, as CRuby's internal id
-        // is, and `dup` copies it with every other ivar -- which is why a dup
-        // still unpacks.
-        if let Some(list) = associated {
-            crate::value::value_ivars::set(
-                &out,
-                crate::builtins::pack::ASSOCIATED,
-                RubyValue::Array(crate::array_new(list)),
-            );
-        }
-        Ok(out)
+    ruby def "pack"(recv, fmt, buffer:?) {
+        let fmt = crate::builtins::arg_str!(fmt);
+        let elems = rary.lock().to_vec();
+        crate::builtins::pack::pack(&elems, &fmt, buffer.as_ref())
     }
     // With a block, each element is MAPPED to its pair first -- an Array
     // yields one value per element, so the block sees the element itself
