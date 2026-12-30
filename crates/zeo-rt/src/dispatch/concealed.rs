@@ -80,8 +80,15 @@ pub(crate) fn reveal_unit(unit: u32) {
         && let Some(rows) = ROWS.get()
     {
         for (&(class, name, class_side), &of) in rows {
-            if of == unit && !class_side {
-                crate::runtime_meta::refresh_extended_copies(crate::ClassId(class), name);
+            if of != unit {
+                continue;
+            }
+            let class = crate::ClassId(class);
+            if class_side {
+                // The class's own method outranks what it was extended with.
+                crate::runtime_meta::drop_extended_class_copy(class, name);
+            } else {
+                crate::runtime_meta::refresh_extended_copies(class, name);
             }
         }
     }

@@ -42,9 +42,9 @@ pub use api::{
     singleton_class_owner, singleton_owner_value, splice_mixin,
 };
 pub(crate) use api::{
-    DefEvent, class_method_undefined, overlay_class_method_private, overlay_class_undefs,
-    overlay_method_visibility, probe_def_hook, refresh_extended_copies, resolves_through_overlay,
-    retire_names, snapshot_below_overlay, snapshot_instance_method,
+    DefEvent, class_method_undefined, drop_extended_class_copy, overlay_class_method_private,
+    overlay_class_undefs, overlay_method_visibility, probe_def_hook, refresh_extended_copies,
+    resolves_through_overlay, retire_names, snapshot_below_overlay, snapshot_instance_method,
 };
 use api::{Placement, global_def_hook};
 pub(crate) use dyn_object::{blank_instance, compiled_subclass_construct, dyn_object_construct};

@@ -324,6 +324,18 @@ pub(crate) fn refresh_extended_copies(id: ClassId, name: Symbol) {
     bump_patch_gen();
 }
 
+/// Forget the copy of a module's `name` that `class` was given, now that
+/// `class` has a `def self.<name>` of its own.
+pub(crate) fn drop_extended_class_copy(class: ClassId, name: Symbol) {
+    let mut classes = maps().classes.write().unwrap();
+    if let Some(entry) = classes.get_mut(&class.0)
+        && entry.extended_class_methods.remove(&name)
+    {
+        entry.class_methods.remove(&name);
+        entry.class_methods_vis.remove(&name);
+    }
+}
+
 /// [`refresh_extended_copies`] for one object. `source` is the module it was
 /// extended with and the one of that module's ancestors that has the method.
 fn refresh_extended_object_copy(key: usize, name: Symbol, source: Option<(ClassId, ClassId)>) {
