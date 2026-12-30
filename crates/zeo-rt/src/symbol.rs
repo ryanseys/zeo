@@ -138,7 +138,8 @@ impl Symbol {
     /// path); anything else keys `(encoding, bytes)` so `to_s` restores the
     /// original string exactly.
     pub fn intern_bytes(bytes: &[u8], enc: EncodingId) -> Symbol {
-        if ((bytes.is_ascii() && enc.ascii_compatible()) || enc == crate::encoding::UTF_8)
+        let plain = bytes.is_empty() || (bytes.is_ascii() && enc.ascii_compatible());
+        if (plain || enc == crate::encoding::UTF_8)
             && let Ok(text) = std::str::from_utf8(bytes)
         {
             return Symbol::intern(text);
@@ -184,6 +185,10 @@ impl Symbol {
     }
 
     /// The encoding the symbol was minted under.
+    pub(crate) fn to_buf(self) -> crate::StrBuf {
+        crate::StrBuf::from_static(self.bytes(), self.encoding())
+    }
+
     pub fn encoding(self) -> EncodingId {
         entry_of(self.0).enc
     }

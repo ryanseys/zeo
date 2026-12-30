@@ -503,7 +503,7 @@ impl RubyValue {
                     Ok(match k {
                         RubyValue::Symbol(s) => format!(
                             "{}: {}",
-                            crate::builtins::symbol::hash_key(&s.name()),
+                            crate::builtins::symbol::inspect_key(*s),
                             v.inspect_with(seen)?
                         ),
                         _ => format!("{} => {}", k.inspect_with(seen)?, v.inspect_with(seen)?),
@@ -730,7 +730,7 @@ impl RubyValue {
                 format!("({})", crate::builtins::rational::rat_to_s(r))
             }
             RubyValue::Complex(c) => crate::builtins::complex::cpx_format(c, true)?,
-            RubyValue::Symbol(s) => crate::builtins::symbol::inspect_name(&s.name()),
+            RubyValue::Symbol(s) => crate::builtins::symbol::inspect(*s),
             RubyValue::Str(s) => crate::encoding::inspect(&s.lock()),
             RubyValue::Array(a) => self.render_array_inspect(a, seen)?,
             RubyValue::Hash(h) => self.render_hash_inspect(h, seen)?,

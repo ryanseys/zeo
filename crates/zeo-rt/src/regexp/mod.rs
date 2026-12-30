@@ -725,7 +725,7 @@ fn offset_pair(a: RubyValue, b: RubyValue) -> RubyValue {
     RubyValue::Array(crate::array_new(vec![a, b]))
 }
 
-fn name_group_index(md: &RMatchData, name: &str) -> Result<i64, crate::Signal> {
+pub(crate) fn name_group_index(md: &RMatchData, name: &str) -> Result<i64, crate::Signal> {
     group_of_name(&md.names, &md.groups, name)
         .map(|i| i as i64)
         .ok_or_else(|| index_error!("undefined group name reference: {name}"))
@@ -787,44 +787,12 @@ pub fn regexp_is_match(
     re.engine.is_match(haystack, bytes)
 }
 
-/// `StringScanner`'s anchored probe: the byte length of `re`'s leftmost match
-/// when it begins exactly at the start of `haystack`, else `None`.
-/// `StringScanner#scan`/`#skip` match anchored at the scanner's current
-/// position, so the caller passes the not-yet-scanned tail and treats a
-/// `Some(len)` as "consume `len` bytes". Reuses the same `Caps` normalization
-/// every other engine consumer goes through. (Documented divergence: `^`/`\A`
-/// and look-behind see `haystack`'s start as the string start, not the
-/// original position -- acceptable for the scanner's tail-slice model.)
-pub fn regexp_anchored_len(
-    re: &RRegexp,
-    haystack: &str,
-    enc: crate::encoding::EncodingId,
-) -> Result<Option<usize>, Signal> {
-    let bytes = enter(re, haystack, enc)?;
-    anchored_len(re, haystack, bytes)
-}
-
 fn anchored_len(re: &RRegexp, haystack: &str, bytes: bool) -> Result<Option<usize>, Signal> {
     Ok(re
         .engine
         .captures_first(haystack, bytes)?
         .and_then(|caps| caps.get(0))
         .and_then(|(start, end)| (start == 0).then_some(end)))
-}
-
-/// The byte span `(start, end)` of `re`'s leftmost match in `haystack`, or
-/// `None`. `StringScanner#scan_until`/`#exist?` need where the *next* match
-/// lands (not anchored), which is exactly this.
-pub fn regexp_find(
-    re: &RRegexp,
-    haystack: &str,
-    enc: crate::encoding::EncodingId,
-) -> Result<Option<(usize, usize)>, Signal> {
-    let bytes = enter(re, haystack, enc)?;
-    Ok(re
-        .engine
-        .captures_first(haystack, bytes)?
-        .and_then(|c| c.get(0)))
 }
 
 /// One `StringScanner` hit -- everything the scanner's match surface needs, and
@@ -852,8 +820,7 @@ pub struct ScannerMatch {
 /// The default mode hands the engine the tail slice instead, which is CRuby's
 /// documented behaviour there: the position acts as the string start.
 ///
-/// (Documented divergence in the default mode only, inherited from
-/// [`regexp_anchored_len`]: `\G` also sees the scan position as the string
+/// (Documented divergence in the default mode only: `\G` also sees the scan position as the string
 /// start, which happens to agree with CRuby, where `\G` anchors at the
 /// position.)
 pub fn scanner_match(
@@ -979,23 +946,6 @@ fn char_index(haystack: &str, byte_idx: usize) -> i64 {
     haystack[..byte_idx].chars().count() as i64
 }
 
-/// `Regexp#=~`/`String#=~` -- the CHAR index (not byte index, matching
-/// every other char-indexed string operation in this runtime -- see
-/// `collections::string_get`'s docs) of the match start, or `nil`.
-///
-/// Runs `captures`, not the cheaper `find`, because `=~` must ALSO record
-/// `$~`/`$1`/... -- the whole point of `if s =~ /(\d+)/ then $1 end`, and
-/// the groups don't exist without capturing them.
-pub fn regexp_match_index(
-    re: &RRegexp,
-    haystack: &str,
-    enc: crate::encoding::EncodingId,
-) -> Result<RubyValue, Signal> {
-    match_index(re, haystack, enc, |c| {
-        c.get(0).expect("group 0 always exists on a match").0
-    })
-}
-
 /// `Regexp#=~`/`String#=~`, which report the SEARCH start rather than the
 /// match start. The two differ only under `\K`: ruby's `rb_reg_match` hands
 /// back `rb_reg_search`'s own answer, so `/a\Kb/ =~ "ab"` is `0` while
@@ -1029,40 +979,50 @@ fn match_index(
     })
 }
 
-/// `String#rindex(regexp[, pos])` -- the CHAR index of the RIGHTMOST match
-/// whose start is at or before `before` (a char index; `None` searches the
-/// whole string), or `nil`. Records `$~` like the leftward probes.
-pub fn regexp_rindex(
+/// Where each group of a match is, `None` for one that took no part.
+pub(crate) type Spans = Vec<Option<(usize, usize)>>;
+
+/// The group spans of the first match at or after byte `at` of the text.
+pub(crate) fn regexp_spans_at(
     re: &RRegexp,
     haystack: &str,
-    before: Option<usize>,
+    at: usize,
+    enc: crate::encoding::EncodingId,
+) -> Result<Option<Spans>, Signal> {
+    let bytes = enter(re, haystack, enc)?;
+    Ok(re.engine.captures_at(haystack, at, bytes)?.map(|caps| caps.spans))
+}
+
+/// Whether the pattern matches at the very start of the text, which is what
+/// `start_with?` asks. Sets `$~`.
+pub(crate) fn regexp_match_here(
+    re: &RRegexp,
+    haystack: &str,
+    enc: crate::encoding::EncodingId,
+) -> Result<bool, Signal> {
+    let bytes = enter(re, haystack, enc)?;
+    let caps = anchored_caps_at(re, haystack, 0, bytes)?;
+    let m = caps.map(|caps| build_match_data(re, haystack, &caps, enc));
+    let matched = m.is_some();
+    crate::lastmatch::set_last_match(m);
+    Ok(matched)
+}
+
+/// The last match that starts at or before byte `at` of the text. Sets `$~`.
+pub(crate) fn regexp_rmatch_at(
+    re: &RRegexp,
+    haystack: &str,
+    at: usize,
     enc: crate::encoding::EncodingId,
 ) -> Result<RubyValue, Signal> {
-    // CRuby's `rindex(regexp)` is the LARGEST start position (char index, at or
-    // before `before`) where the pattern matches ANCHORED -- it tries every
-    // start from the end, so /\d+/ on "hello123world" answers 7 ("3"), not the
-    // greedy left-most non-overlapping match at 5. `regexp_byterindex` already
-    // implements that scan; this just maps the char limit in and the byte offset
-    // (plus `$~`) back out.
     let bytes = enter(re, haystack, enc)?;
-    let clen = haystack.chars().count();
-    let char_limit = before.unwrap_or(clen).min(clen);
-    let byte_limit = haystack
-        .char_indices()
-        .nth(char_limit)
-        .map_or(haystack.len(), |(b, _)| b);
-    Ok(match byterindex(re, haystack, byte_limit, bytes)? {
-        Some(byte_start) => {
-            if let Some(caps) = anchored_caps_at(re, haystack, byte_start, bytes)? {
-                crate::lastmatch::set_last_match(Some(build_match_data(re, haystack, &caps, enc)));
-            }
-            RubyValue::Int(char_index(haystack, byte_start))
-        }
-        None => {
-            crate::lastmatch::set_last_match(None);
-            RubyValue::Nil
-        }
-    })
+    let caps = match byterindex(re, haystack, at, bytes)? {
+        Some(start) => anchored_caps_at(re, haystack, start, bytes)?,
+        None => None,
+    };
+    let m = caps.map(|caps| build_match_data(re, haystack, &caps, enc));
+    crate::lastmatch::set_last_match(m.clone());
+    Ok(m.map_or(RubyValue::Nil, RubyValue::MatchData))
 }
 
 /// The capture spans of the match ANCHORED at `byte_start`, expressed as
@@ -1088,20 +1048,6 @@ fn anchored_caps_at(
             .collect(),
         start: caps.start + byte_start,
     }))
-}
-
-/// `String#byterindex(regexp[, pos])` -- the BYTE offset of the LAST (highest)
-/// start position at or before `before` where `re` matches anchored, or
-/// `None`. CRuby's `rindex` tries every start from the end, so `/l+/` against
-/// `"hello"` finds the single `"l"` at 3, not the greedy `"ll"` leftmost at 2.
-pub fn regexp_byterindex(
-    re: &RRegexp,
-    haystack: &str,
-    before: usize,
-    enc: crate::encoding::EncodingId,
-) -> Result<Option<usize>, Signal> {
-    let bytes = enter(re, haystack, enc)?;
-    byterindex(re, haystack, before, bytes)
 }
 
 fn byterindex(
@@ -1309,56 +1255,6 @@ pub fn regexp_scan_block(
         blk.call(&[crate::builtins::string::reencode_strs(&yielded, enc)])?;
     }
     Ok(())
-}
-
-/// `String#split(regexp[, limit])` -- a capture group inside the pattern
-/// gets its captured text spliced into the output alongside the split
-/// segments (verified against real `ruby`); an embedded or LEADING empty
-/// string is kept (`",a".split(",") == ["", "a"]`). `limit == 0` (the
-/// default) drops trailing empties; `limit > 0` caps the field count with
-/// the tail kept whole; `limit < 0` keeps every field including trailing
-/// empties.
-pub fn regexp_split(
-    re: &RRegexp,
-    haystack: &str,
-    limit: i64,
-    enc: crate::encoding::EncodingId,
-) -> Result<RubyValue, Signal> {
-    let bytes = enter(re, haystack, enc)?;
-    let mut segments: Vec<String> = Vec::new();
-    let mut last_end = 0usize;
-    let mut fields = 0i64;
-    for caps in re.engine.captures_all(haystack, bytes)? {
-        let (m_start, m_end) = caps.get(0).expect("group 0 is always the whole match");
-        // A zero-width match at the current segment boundary produces no field
-        // (CRuby's rb_str_split_m advances instead) -- this is what stops
-        // `"abc".split(//)` from leading with an empty "".
-        if m_start == m_end && m_start == last_end {
-            continue;
-        }
-        if limit > 0 && fields + 1 >= limit {
-            break;
-        }
-        segments.push(haystack[last_end..m_start].to_string());
-        fields += 1;
-        for i in 1..caps.len() {
-            if let Some(g) = caps.str(i, haystack) {
-                segments.push(g.to_string());
-            }
-        }
-        last_end = m_end;
-    }
-    segments.push(haystack[last_end..].to_string());
-    if limit == 0 {
-        while segments.last().is_some_and(|s| s.is_empty()) {
-            segments.pop();
-        }
-    }
-    let items = segments
-        .into_iter()
-        .map(|s| RubyValue::Str(string_new(s)))
-        .collect();
-    Ok(RubyValue::Array(array_new(items)))
 }
 
 /// Expands a `gsub`/`sub` replacement STRING's backreferences against one
@@ -1738,10 +1634,6 @@ mod tests {
         super::regexp_sub(re, haystack, with, crate::encoding::UTF_8)
     }
 
-    fn regexp_split(re: &RRegexp, haystack: &str, limit: i64) -> Result<RubyValue, Signal> {
-        super::regexp_split(re, haystack, limit, crate::encoding::UTF_8)
-    }
-
     fn strs(v: &RubyValue) -> Vec<String> {
         let RubyValue::Array(a) = v else {
             panic!("expected an Array")
@@ -1760,35 +1652,6 @@ mod tests {
             panic!("expected a Str")
         };
         assert_eq!(s.lock().to_utf8_lossy(), "$N and $N");
-    }
-
-    /// Oracle-verified against real `ruby` (see the corpus's recorded
-    /// `split_*` tests for the e2e-visible half of this behavior) -- tested
-    /// directly here too, because `puts` prints an empty Array and an Array
-    /// of one empty string identically, so a golden cannot pin the
-    /// empty-haystack case; this is the one place it is verified.
-    #[test]
-    fn split_matches_real_ruby_leniency() {
-        let comma = regexp_new(",", false, false, false).unwrap();
-        assert_eq!(
-            strs(&regexp_split(&comma, "a,b,,c", 0).unwrap()),
-            ["a", "b", "", "c"]
-        );
-        assert_eq!(
-            strs(&regexp_split(&comma, ",a,b", 0).unwrap()),
-            ["", "a", "b"]
-        );
-        assert_eq!(strs(&regexp_split(&comma, "a,b,", 0).unwrap()), ["a", "b"]);
-        assert!(strs(&regexp_split(&comma, "", 0).unwrap()).is_empty());
-
-        let digit = regexp_new(r"\d", false, false, false).unwrap();
-        assert_eq!(
-            strs(&regexp_split(&digit, "a1b2c3", 0).unwrap()),
-            ["a", "b", "c"]
-        );
-
-        let no_match = regexp_new("x", false, false, false).unwrap();
-        assert_eq!(strs(&regexp_split(&no_match, "abc", 0).unwrap()), ["abc"]);
     }
 
     #[test]

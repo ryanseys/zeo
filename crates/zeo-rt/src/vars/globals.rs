@@ -37,6 +37,14 @@ fn arm_if_stdio(target: &str) {
     }
 }
 
+/// Set once a program assigns `$/`. Until then `chomp` and `each_line` know
+/// what it holds and need not look it up on every call.
+static RECORD_SEPARATOR_ASSIGNED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn record_separator_assigned() -> bool {
+    RECORD_SEPARATOR_ASSIGNED.load(Ordering::Acquire)
+}
+
 /// `alias $new $old` -- alias name -> the name whose STORAGE it shares.
 ///
 /// A real alias, not a copy: the two names are one slot, and writing
@@ -322,6 +330,9 @@ pub fn global_assign(box_id: u32, name: &str, value: RubyValue) -> Result<(), cr
     match special_of(&target) {
         None => {
             arm_if_stdio(&target);
+            if target == "$/" {
+                RECORD_SEPARATOR_ASSIGNED.store(true, Ordering::Release);
+            }
             // `$VERBOSE` keeps only three states: ruby's setter passes `nil`
             // through and folds everything else to `true`/`false` by
             // truthiness, so `$VERBOSE = 1` reads back as `true`.

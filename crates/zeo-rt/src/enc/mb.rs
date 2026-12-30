@@ -74,6 +74,44 @@ pub(crate) enum InvalidStyle {
     Incomplete,
 }
 
+impl MbFamily {
+    /// The first byte of a character longer than one.
+    fn leads(self, byte: u8) -> bool {
+        match self {
+            MbFamily::Sjis => matches!(byte, 0x81..=0x9F | 0xE0..=0xFC),
+            MbFamily::EucJp => matches!(byte, 0x8E | 0x8F | 0xA1..=0xFE),
+            MbFamily::EucKr | MbFamily::Big5 => matches!(byte, 0xA1..=0xFE),
+            MbFamily::Gbk | MbFamily::Cp949 | MbFamily::Gb18030 => matches!(byte, 0x81..=0xFE),
+        }
+    }
+
+    /// The last byte of a character longer than one.
+    fn trails(self, byte: u8) -> bool {
+        match self {
+            MbFamily::Sjis => matches!(byte, 0x40..=0x7E | 0x80..=0xFC),
+            MbFamily::EucJp | MbFamily::EucKr => matches!(byte, 0xA1..=0xFE),
+            MbFamily::Big5 => matches!(byte, 0x40..=0x7E | 0xA1..=0xFE),
+            MbFamily::Gbk => matches!(byte, 0x40..=0x7E | 0x80..=0xFE),
+            MbFamily::Cp949 => matches!(byte, 0x41..=0x5A | 0x61..=0x7A | 0x81..=0xFE),
+            MbFamily::Gb18030 => matches!(byte, 0x30..=0x39 | 0x40..=0x7E | 0x80..=0xFE),
+        }
+    }
+
+    /// Where the bytes up to `at` that can only be read from their front
+    /// begin.
+    pub(crate) fn run_start(self, bytes: &[u8], at: usize) -> usize {
+        // The two EUCs keep trail bytes apart from single ones, so any byte
+        // outside that range begins a character.
+        if matches!(self, MbFamily::EucJp | MbFamily::EucKr) {
+            return bytes[..=at].iter().rposition(|b| !self.trails(*b)).unwrap_or(0);
+        }
+        if !self.trails(bytes[at]) {
+            return at;
+        }
+        bytes[..at].iter().rposition(|b| !self.leads(*b)).map_or(0, |i| i + 1)
+    }
+}
+
 fn ok(len: usize) -> MbUnit {
     MbUnit {
         len,
@@ -95,66 +133,30 @@ pub(crate) fn mb_unit(family: MbFamily, bytes: &[u8]) -> MbUnit {
     if b < 0x80 {
         return ok(1);
     }
-    // A lead expecting `need` trail bytes, each validated by `trail`.
-    let follow = |need: usize, trail: &dyn Fn(u8) -> bool| -> MbUnit {
-        if bytes.len() <= need {
-            return bad(InvalidStyle::Incomplete);
+    // `need` more bytes, each one a trail.
+    let follow = |need: usize| -> MbUnit {
+        let there = &bytes[1..bytes.len().min(need + 1)];
+        match there.iter().find(|t| !family.trails(**t)) {
+            Some(t) => bad(InvalidStyle::FollowedBy(*t)),
+            None if there.len() < need => bad(InvalidStyle::Incomplete),
+            None => ok(need + 1),
         }
-        for &t in &bytes[1..=need] {
-            if !trail(t) {
-                return bad(InvalidStyle::FollowedBy(t));
-            }
-        }
-        ok(need + 1)
     };
-    match family {
-        MbFamily::Sjis => match b {
-            0xA1..=0xDF => ok(1), // halfwidth kana
-            0x81..=0x9F | 0xE0..=0xFC => follow(1, &|t| matches!(t, 0x40..=0x7E | 0x80..=0xFC)),
-            _ => bad(InvalidStyle::Plain),
-        },
-        MbFamily::EucJp => {
-            let t = |t: u8| (0xA1..=0xFE).contains(&t);
-            match b {
-                0x8E => follow(1, &t),
-                0x8F => follow(2, &t),
-                0xA1..=0xFE => follow(1, &t),
-                _ => bad(InvalidStyle::Plain),
+    match (family, b) {
+        // Halfwidth kana, and a byte the two code pages have to themselves.
+        (MbFamily::Sjis, 0xA1..=0xDF) | (MbFamily::Cp949 | MbFamily::Gbk, 0x80) => ok(1),
+        (MbFamily::EucJp, 0x8F) => follow(2),
+        // The 4-byte form shows in the SECOND byte: a digit never trails the
+        // 2-byte form.
+        (MbFamily::Gb18030, 0x81..=0xFE) if matches!(bytes.get(1), Some(0x30..=0x39)) => {
+            match (bytes.get(2), bytes.get(3)) {
+                (Some(0x81..=0xFE), Some(0x30..=0x39)) => ok(4),
+                (Some(0x81..=0xFE) | None, None) => bad(InvalidStyle::Incomplete),
+                (third, _) => bad(InvalidStyle::FollowedBy(third.copied().unwrap_or_default())),
             }
         }
-        MbFamily::Gbk => match b {
-            0x81..=0xFE => follow(1, &|t| matches!(t, 0x40..=0x7E | 0x80..=0xFE)),
-            _ => bad(InvalidStyle::Plain),
-        },
-        MbFamily::Big5 => match b {
-            0xA1..=0xFE => follow(1, &|t| matches!(t, 0x40..=0x7E | 0xA1..=0xFE)),
-            _ => bad(InvalidStyle::Plain),
-        },
-        MbFamily::EucKr => match b {
-            0xA1..=0xFE => follow(1, &|t| (0xA1..=0xFE).contains(&t)),
-            _ => bad(InvalidStyle::Plain),
-        },
-        MbFamily::Cp949 => match b {
-            0x81..=0xFE => follow(1, &|t| matches!(t, 0x41..=0x5A | 0x61..=0x7A | 0x81..=0xFE)),
-            _ => bad(InvalidStyle::Plain),
-        },
-        MbFamily::Gb18030 => match b {
-            0x81..=0xFE => {
-                // The 4-byte form is unambiguous from the SECOND byte: a
-                // digit never trails the 2-byte form.
-                if bytes.get(1).is_some_and(|t| (0x30..=0x39).contains(t)) {
-                    if bytes.len() < 4 {
-                        return bad(InvalidStyle::Incomplete);
-                    }
-                    if (0x81..=0xFE).contains(&bytes[2]) && (0x30..=0x39).contains(&bytes[3]) {
-                        return ok(4);
-                    }
-                    return bad(InvalidStyle::FollowedBy(bytes[2]));
-                }
-                follow(1, &|t| matches!(t, 0x40..=0x7E | 0x80..=0xFE))
-            }
-            _ => bad(InvalidStyle::Plain),
-        },
+        _ if family.leads(b) => follow(1),
+        _ => bad(InvalidStyle::Plain),
     }
 }
 
@@ -209,7 +211,8 @@ pub(crate) fn mb_encode_char(family: MbFamily, c: char) -> Option<Vec<u8>> {
     let mut buf = [0u8; 4];
     let s: &str = c.encode_utf8(&mut buf);
     let (bytes, _, had_errors) = family.backend().encode(s);
-    if had_errors {
+    // The backend for EUC-KR is CP949's, which has more characters.
+    if had_errors || !mb_unit(family, &bytes).valid {
         None
     } else {
         Some(bytes.into_owned())
@@ -240,9 +243,8 @@ pub enum MbCodepointError {
 /// `Integer#chr(enc)` / `String#<<(Integer)` for a multibyte encoding: the
 /// codepoint IS the character's byte sequence read as a big-endian number
 /// (CRuby's model -- `0x82A0.chr(Shift_JIS)` is the two bytes 82 A0).
-/// Structurally invalid splits are `InvalidCodepoint`; a value too long for
-/// the family (or whose lead says "1 byte" while the value needs more) is
-/// `OutOfRange` -- both oracle-verified.
+/// A value too long for the family is `OutOfRange`; any other that is no
+/// character is `InvalidCodepoint`.
 pub fn mb_codepoint_bytes(family: MbFamily, cp: u32) -> Result<Vec<u8>, MbCodepointError> {
     if cp <= 0x7F {
         return Ok(vec![cp as u8]);
@@ -255,20 +257,17 @@ pub fn mb_codepoint_bytes(family: MbFamily, cp: u32) -> Result<Vec<u8>, MbCodepo
     if bytes.is_empty() {
         bytes.push(0);
     }
-    let max_len = match family {
+    let longest = match family {
+        MbFamily::Gb18030 => 4,
         MbFamily::EucJp => 3,
         _ => 2,
     };
-    if bytes.len() > max_len {
+    if bytes.len() > longest {
         return Err(MbCodepointError::OutOfRange);
     }
     let unit = mb_unit(family, &bytes);
     if unit.valid && unit.len == bytes.len() {
         Ok(bytes)
-    } else if bytes.len() > 1 && bytes[0] < 0x80 {
-        // The would-be lead is a 1-byte character, so the value can never
-        // spell a multi-byte sequence: out of range, not merely invalid.
-        Err(MbCodepointError::OutOfRange)
     } else {
         Err(MbCodepointError::InvalidCodepoint)
     }
