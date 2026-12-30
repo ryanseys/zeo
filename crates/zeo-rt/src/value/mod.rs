@@ -402,6 +402,40 @@ fn ivars_to_inspect_filter(
     }
 }
 
+/// What `v` interpolates as, where that is `v`'s own `to_s` to say: the String
+/// it answered, or the default rendering when it answered something else.
+/// `None` for a value whose class alone settles how it renders.
+pub(crate) fn own_to_s(v: &RubyValue) -> Result<Option<RubyValue>, crate::Signal> {
+    match v {
+        // A String subclass IS a String, whatever its `to_s` says.
+        RubyValue::Object(o) if matches!(o.builtin_payload(), Some(RubyValue::Str(_))) => {
+            return Ok(o.builtin_payload());
+        }
+        RubyValue::Object(_) | RubyValue::Class(_) => {}
+        RubyValue::Str(_) => return Ok(None),
+        _ if crate::runtime_meta::class_maybe_patched(v.class_id())
+            || crate::dispatch::has_display_reopen(v.class_id()) => {}
+        _ => return Ok(None),
+    }
+    let answer = crate::dispatch::send_value(v, crate::symbol::wk::to_s(), &[], None)?;
+    Ok(Some(match answer {
+        RubyValue::Str(_) => answer,
+        _ => RubyValue::Str(crate::string_new(any_to_s(v))),
+    }))
+}
+
+/// `rb_any_to_s`: the default `#<C:0x...>`.
+fn any_to_s(v: &RubyValue) -> String {
+    let RubyValue::Object(o) = v else {
+        return value_object_repr(v);
+    };
+    let name = crate::dispatch::class_name(o.class_id()).unwrap_or_else(|| "Object".to_string());
+    format!(
+        "#<{name}:0x{:016x}>",
+        std::sync::Arc::as_ptr(o) as *const () as usize
+    )
+}
+
 impl RubyValue {
     /// Whether this value is another object, and so a link a release can chain
     /// through -- see [`crate::IvarCell`]'s `Drop`.
@@ -798,8 +832,9 @@ impl RubyValue {
             // (the `display_with` arm) -- ruby keeps the two apart here.
             RubyValue::Enumerator(e) => crate::builtins::enumerator::enum_inspect(e),
             // `Bool`/`Int`/`Float`/`Proc`: `#inspect` and `#to_s` agree
-            // (or share the same placeholder approximation).
-            other => other.display_with(seen)?,
+            // (or share the same placeholder approximation) -- but are two
+            // methods, so a reopened `#to_s` is not what `#inspect` answers.
+            other => other.display_body(seen)?,
         })
     }
 
