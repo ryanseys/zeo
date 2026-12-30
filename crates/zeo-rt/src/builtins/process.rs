@@ -165,7 +165,7 @@ ruby_module! {
         Err(crate::builtins::kernel::kernel_exit(__args))
     }
     def self."exit!"(_recv, _status?) {
-        crate::builtins::kernel::kernel_exit_bang(__args)
+        Err(crate::builtins::kernel::kernel_exit_bang(__args))
     }
     def self.abort(_recv, _msg?) {
         Err(crate::builtins::kernel::kernel_abort(__args))

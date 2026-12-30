@@ -1068,7 +1068,7 @@ ruby_module! {
     module_function def "printf" cfunc (_recv, *_args) { kernel_printf(__args) }
     module_function def "exit" cfunc (_recv, *_args) { Err(kernel_exit(__args)) }
     module_function def "abort" cfunc (_recv, *_args) { Err(kernel_abort(__args)) }
-    module_function def "exit!" cfunc (_recv, *_args) { kernel_exit_bang(__args) }
+    module_function def "exit!" cfunc (_recv, *_args) { Err(kernel_exit_bang(__args)) }
     module_function def "at_exit"(_recv, &block) {
         let handler = crate::builtins::need_block!(block);
         let handler = RubyValue::Proc(handler);

@@ -10,11 +10,9 @@ use super::*;
 /// the process actually exit (see the generated `main`'s handler, which runs
 /// `at_exit` first).
 pub fn kernel_exit(args: &[RubyValue]) -> crate::Signal {
-    let status = match args.first() {
-        None | Some(RubyValue::Bool(true)) => 0,
-        Some(RubyValue::Bool(false)) => 1,
-        Some(RubyValue::Int(n)) => *n,
-        Some(_) => 0,
+    let status = match exit_status_arg(args.first(), 0) {
+        Ok(status) => status,
+        Err(sig) => return sig,
     };
     crate::dispatch::raise_error_details(
         "SystemExit",
@@ -23,15 +21,42 @@ pub fn kernel_exit(args: &[RubyValue]) -> crate::Signal {
     )
 }
 
+/// `exit_status_code`: true and false are 0 and 1, and anything else is an
+/// Integer through `to_int`, whose errors are the caller's to raise.
+fn exit_status_arg(arg: Option<&RubyValue>, default: i64) -> Result<i64, crate::Signal> {
+    match arg {
+        None => Ok(default),
+        Some(RubyValue::Bool(true)) => Ok(0),
+        Some(RubyValue::Bool(false)) => Ok(1),
+        Some(v) => crate::builtins::convert::to_index(v),
+    }
+}
+
 /// `Kernel#abort(message = nil)` -- writes `message` to stderr IMMEDIATELY
 /// (CRuby's own order, so it appears even when the SystemExit is rescued), then
 /// raises `SystemExit` with status 1 and that message.
 pub fn kernel_abort(args: &[RubyValue]) -> crate::Signal {
     let msg = match args.first() {
         Some(v) => {
-            let s = v.to_display_string();
-            eprintln!("{s}");
-            s
+            let msg = match crate::builtins::convert::to_rstr(v) {
+                Ok(s) => RubyValue::Str(s),
+                Err(sig) => return sig,
+            };
+            // `$stderr`, not descriptor 2: a program that swapped the global
+            // expects the message there.
+            let mut line = Vec::new();
+            if let Err(sig) =
+                crate::builtins::io::render_puts(std::slice::from_ref(&msg), &mut line)
+                    .and_then(|()| {
+                        crate::builtins::io::write_bytes(
+                            &crate::builtins::io::current_stderr(),
+                            &line,
+                        )
+                    })
+            {
+                return sig;
+            }
+            msg.to_display_string()
         }
         None => "exit".to_string(),
     };
@@ -40,12 +65,10 @@ pub fn kernel_abort(args: &[RubyValue]) -> crate::Signal {
 
 /// `Kernel#exit!(status = false)` -- CRuby's uncatchable immediate exit: no
 /// `SystemExit`, no `ensure`, no `at_exit`.
-pub fn kernel_exit_bang(args: &[RubyValue]) -> ! {
-    let code = match args.first() {
-        None | Some(RubyValue::Bool(false)) => 1,
-        Some(RubyValue::Bool(true)) => 0,
-        Some(RubyValue::Int(n)) => *n as i32,
-        Some(_) => 1,
+pub fn kernel_exit_bang(args: &[RubyValue]) -> crate::Signal {
+    let code = match exit_status_arg(args.first(), 1) {
+        Ok(status) => status as i32,
+        Err(sig) => return sig,
     };
     // CRuby's `exit!` is `_exit(2)`: it runs no `at_exit` handler and
     // DISCARDS whatever stdio still holds (`print "x"; exit!` writes

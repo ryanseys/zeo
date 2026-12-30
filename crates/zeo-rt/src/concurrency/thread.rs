@@ -762,7 +762,15 @@ pub fn thread_inspect(t: &RThread, status: &str) -> String {
 /// report -- unless `report_on_exception` is off for it. This happens whether
 /// or not anyone later joins: a `#join` re-raise and this report are separate
 /// mechanisms, and a program can see both.
+///
+/// A `SystemExit` is not a failure of the thread at all: `exit` ends the
+/// PROGRAM from wherever it is called, so it goes to the main thread to unwind
+/// from there, and nothing is reported.
 fn report_terminated(t: &RThread, exc: &RubyValue) {
+    if !t.is_main && crate::builtins::kernel::system_exit_status(exc).is_some() {
+        thread_raise(&main_thread(), exc.clone());
+        return;
+    }
     if t.report_on_exception.load(Ordering::Relaxed) {
         let preamble = format!(
             "{} terminated with exception (report_on_exception is true):",
