@@ -1159,10 +1159,10 @@ fn daemonize(nochdir: bool, noclose: bool) -> std::io::Result<()> {
     match unsafe { libc::fork() } {
         -1 => return Err(std::io::Error::last_os_error()),
         0 => after_fork_in_child(),
-        // SAFETY: `_exit` takes an integer and does not return.
+        // SAFETY: `_exit` runs no handlers and touches no memory of ours.
         _ => unsafe { libc::_exit(0) },
     }
-    // SAFETY: `setsid` takes nothing and touches no memory.
+    // SAFETY: `setsid` takes nothing and reports failure by its result.
     if unsafe { libc::setsid() } < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -1370,7 +1370,7 @@ fn emulated_clock(name: &str, resolution: bool) -> Option<Reading> {
             Reading::nanos(now.tv_sec.into(), i128::from(now.tv_usec) * 1_000)
         }
         ("TIME_BASED_CLOCK_REALTIME", false) => {
-            // SAFETY: `time` accepts a null out-param.
+            // SAFETY: a null argument asks `time` for the result alone.
             Reading::nanos(unsafe { libc::time(std::ptr::null_mut()) }.into(), 0)
         }
         ("GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID", false) => {
@@ -1405,7 +1405,7 @@ fn emulated_clock(name: &str, resolution: bool) -> Option<Reading> {
                 // `clock(3)` counts the process's CPU time, whatever unit the
                 // platform keeps it in.
                 false => {
-                    // SAFETY: a `timespec` is integers, for which zero is a value.
+                    // SAFETY: `timespec` is plain integers, for which zero is a value.
                     let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
                     // SAFETY: `ts` is a live out-param.
                     unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
