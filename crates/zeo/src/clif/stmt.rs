@@ -418,6 +418,9 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
         }
         HirNode::MultiWrite { targets, value } => {
             let (targets, value) = (targets.clone(), *value);
+            if super::multi::lower_pairwise(fx, stmt, &targets, value)? {
+                return Ok(());
+            }
             let op = lower_expr(fx, value)?;
             let ptr = ownership::borrow_ptr(fx, &op);
             if op.owned() {

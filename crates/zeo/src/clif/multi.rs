@@ -65,6 +65,63 @@ pub(crate) fn lower_multi_group(
     Ok(())
 }
 
+/// `a, b = b, a` as a statement, where nobody reads the Array ruby would
+/// answer: every value is evaluated, then every target written, and no Array
+/// is built. `false` when the shape needs the real split -- a splat on either
+/// side.
+pub(crate) fn lower_pairwise(
+    fx: &mut Fx,
+    site: NodeId,
+    group: &crate::hir::MultiTargetGroup,
+    value: NodeId,
+) -> CResult<bool> {
+    use super::operand::Operand;
+    use crate::hir::{ArrayElem, HirNode};
+    let HirNode::ArrayLit(elems) = &fx.an.compiler.hir[value] else {
+        return Ok(false);
+    };
+    if group.splat.is_some() || !group.after.is_empty() {
+        return Ok(false);
+    }
+    let mut values = Vec::with_capacity(elems.len());
+    for elem in elems {
+        let ArrayElem::Single(v) = elem else {
+            return Ok(false);
+        };
+        values.push(*v);
+    }
+    // Each value is parked in a slot of its own, held by the release pool so
+    // that a raise in a later one frees it. A borrow is copied: the write of
+    // one target may be what ends it.
+    let mut parked = Vec::with_capacity(values.len());
+    for v in values {
+        let op = super::expr::lower_expr(fx, v)?;
+        let tag = op.tag();
+        let ss = fx.temp_slot();
+        let addr = fx.slot_addr(ss, 0);
+        ownership::write_move_into(fx, &op, addr);
+        fx.owned_created += 1;
+        ownership::pool_owned(fx, addr, tag);
+        parked.push((addr, tag));
+    }
+    for (i, target) in group.before.iter().enumerate() {
+        let op = match parked.get(i) {
+            Some(&(addr, tag)) => Operand::Ptr {
+                addr,
+                owned: false,
+                tag,
+            },
+            None => Operand::Nil,
+        };
+        let ss = fx.temp_slot();
+        let slot = fx.slot_addr(ss, 0);
+        ownership::write_move_into(fx, &op, slot);
+        fx.owned_created += 1;
+        write_multi_target(fx, site, target, slot)?;
+    }
+    Ok(true)
+}
+
 /// One multi-assignment target's write; `addr` holds the OWNED slot value
 /// the target consumes.
 pub(super) fn write_multi_target(
