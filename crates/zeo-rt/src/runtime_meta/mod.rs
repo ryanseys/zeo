@@ -869,6 +869,11 @@ pub(crate) fn patch_gen() -> u32 {
     PATCH_GEN.load(Ordering::Relaxed)
 }
 
+/// A held-back row became visible (`dispatch::concealed`).
+pub(crate) fn bump_patch_gen() {
+    PATCH_GEN.fetch_add(1, Ordering::Release);
+}
+
 /// Mark `id` ALONE -- no descendant closure.
 ///
 /// For a change one class's instances can see and its subclasses' cannot,

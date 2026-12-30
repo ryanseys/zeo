@@ -1397,6 +1397,13 @@ pub fn runtime_set_visibility(
             ));
         }
     }
+    // `private :m` on an INHERITED method is a definition -- CRuby synthesizes
+    // a `ZSUPER` entry through `rb_add_method`, which makes this class its
+    // owner and fires the hook (`vm_method.c:2318-2336`). On the class's OWN
+    // method the visibility is set in place and nothing fires. Oracle-verified
+    // both ways. Asked before the marks go in, since a mark names the owner.
+    let mut inherited = syms.clone();
+    inherited.retain(|&sym| crate::dispatch::method_owner(id, sym) != Some(id));
     {
         let mut w = maps().classes.write().unwrap();
         let e = w.entry(id.0).or_insert_with(OverlayEntry::delta);
@@ -1406,14 +1413,8 @@ pub fn runtime_set_visibility(
     }
     patch_class(id);
     mark_live();
-    // `private :m` on an INHERITED method is a definition -- CRuby synthesizes
-    // a `ZSUPER` entry through `rb_add_method`, which fires the hook
-    // (`vm_method.c:2318-2336`). On the class's OWN method the visibility is
-    // set in place and nothing fires. Oracle-verified both ways.
-    for &sym in &syms {
-        if crate::dispatch::method_owner(id, sym) != Some(id) {
-            fire_def_hook(DefTarget::Class(id), DefEvent::Added, sym)?;
-        }
+    for sym in inherited {
+        fire_def_hook(DefTarget::Class(id), DefEvent::Added, sym)?;
     }
     Ok(result)
 }

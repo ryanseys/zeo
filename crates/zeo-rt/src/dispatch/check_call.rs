@@ -80,9 +80,10 @@ const ABSENT_SLOTS: usize = 256;
 /// The pair as one word, or `None` where the class alone does not answer: a
 /// class object has methods of its own, and a class something was defined on
 /// at run time -- a singleton on any instance included -- is answered live,
-/// by the rule every inline cache follows.
+/// by the rule every inline cache follows. So is a name some class defines at
+/// a line not reached yet.
 fn settled_key(recv: &RubyValue, name: Symbol) -> Option<u64> {
-    if matches!(recv, RubyValue::Class(_)) {
+    if matches!(recv, RubyValue::Class(_)) || super::concealed::name_is_pending(name) {
         return None;
     }
     let class = recv.class_id();

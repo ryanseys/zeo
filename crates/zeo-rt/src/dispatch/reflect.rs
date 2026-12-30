@@ -801,7 +801,9 @@ fn scan_owner(recv_class: ClassId, skip: usize, name: Symbol) -> Option<ClassId>
             if crate::runtime_meta::overlay_is_removed(anc, name) {
                 continue;
             }
-            if crate::runtime_meta::overlay_has_instance_method(anc, name) {
+            if crate::runtime_meta::overlay_has_instance_method(anc, name)
+                || crate::runtime_meta::overlay_method_visibility(anc, name).is_some()
+            {
                 return Some(anc);
             }
         }

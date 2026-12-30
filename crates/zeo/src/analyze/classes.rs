@@ -892,18 +892,33 @@ fn walk_class_body(
                 // the reopen's body must install at run time, where the
                 // install also patches the class and deoptimizes the
                 // package's own guarded sites.
-                // A def after this body's own `undef` of the name installs at
+                // A def after this class's own `undef` of the name installs at
                 // its position too: the retirement runs there, and the new
-                // row has to come after it.
-                let after_undef = !*is_class_method
-                    && compiler.class_body_sites[site_idx].defs.iter().any(|d| {
-                        d.event == crate::compiler::DefEvent::Undefined && d.name == *name
-                    });
+                // row has to come after it. So does a `def self.x` in a REOPEN
+                // of a class that inherited `x` until then: a class method's
+                // row is a flat copy, with no inherited one behind it to
+                // answer above this line.
+                let positional = match *is_class_method {
+                    false => compiler.class_body_sites.iter().any(|site| {
+                        site.class == class_id
+                            && site.defs.iter().any(|d| {
+                                d.event == crate::compiler::DefEvent::Undefined && d.name == *name
+                            })
+                    }),
+                    true => {
+                        is_reopen_site(compiler, class_id, site_idx)
+                            && inherits_class_method(compiler, class_id, name)
+                    }
+                };
                 if conditional == Conditional::Yes
                     || compiler.class(class_id).imported_pkg.is_some()
-                    || after_undef
+                    || positional
                 {
-                    let conditional = if after_undef { Conditional::Yes } else { conditional };
+                    let conditional = if positional {
+                        Conditional::Yes
+                    } else {
+                        conditional
+                    };
                     register_body_def_method(compiler, class_id, stmt, conditional)?;
                     compiler.class_body_sites[site_idx].stmts.push(stmt);
                     continue;
@@ -1098,7 +1113,11 @@ fn walk_class_body(
                         ..
                     } if names.contains(name))
                 });
-                let in_unit = compiler.unit_walk || redefined_later;
+                // ...and so does one in a REOPEN: a call written between the
+                // two bodies still answers.
+                let in_unit = compiler.unit_walk
+                    || redefined_later
+                    || is_reopen_site(compiler, class_id, site_idx);
                 if in_unit {
                     for n in &names {
                         compiler.runtime_patches.insert(n.clone());
@@ -1231,8 +1250,10 @@ fn walk_class_body(
                     .any(|&s| compiler.scope(s).name == name);
                 // A FEATURE UNIT's body may never run (or run late), so its
                 // re-marks cannot join the start-of-program override rows --
-                // they stay positional, applied if and when the unit loads.
-                if own || compiler.unit_walk {
+                // they stay positional, applied if and when the unit loads. A
+                // REOPEN's have a position for the plainer reason: a call
+                // written above it still meets the inherited visibility.
+                if own || compiler.unit_walk || is_reopen_site(compiler, class_id, site_idx) {
                     compiler.runtime_patches.insert(name);
                     compiler.class_body_sites[site_idx].stmts.push(stmt);
                 } else {
@@ -1253,7 +1274,7 @@ fn walk_class_body(
                     .own_class_methods
                     .iter()
                     .any(|&s| compiler.scope(s).name == *name);
-                if (own || compiler.unit_walk)
+                if (own || compiler.unit_walk || is_reopen_site(compiler, class_id, site_idx))
                     && !matches!(visibility, crate::hir::Visibility::Protected)
                 {
                     compiler.runtime_patches.insert(name.clone());
@@ -1856,6 +1877,23 @@ fn is_reopen_site(compiler: &Compiler, class_id: ClassId, site_idx: usize) -> bo
     compiler.class_body_sites[..site_idx]
         .iter()
         .any(|s| s.class == class_id)
+}
+
+/// Whether `class_id` answers `name` with an ancestor's `def self.x`, and has
+/// none of its own yet.
+fn inherits_class_method(compiler: &Compiler, class_id: ClassId, name: &str) -> bool {
+    let own = |c: ClassId| compiler.class(c).own_class_method_at.contains_key(name);
+    let mut parent = compiler.class(class_id).parent;
+    if own(class_id) {
+        return false;
+    }
+    while let Some(c) = parent {
+        if own(c) {
+            return true;
+        }
+        parent = compiler.class(c).parent;
+    }
+    false
 }
 
 /// Whether this mixin has to be spliced at RUN time rather than recorded in

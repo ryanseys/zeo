@@ -124,6 +124,14 @@ pub fn send_value_vcall_cached(
     })
 }
 
+/// Fill a site, unless a `def` of `name` still waits for its own line: a site
+/// is filled once and for good, and that `def` may be the answer from there on.
+fn remember<T>(hit: &std::sync::OnceLock<T>, name: Symbol, found: T) {
+    if !super::concealed::name_is_pending(name) {
+        let _ = hit.set(found);
+    }
+}
+
 /// The receiver class a value cache may answer for, or `None` for a receiver
 /// this site must send the slow way.
 ///
@@ -239,7 +247,7 @@ fn cached_send_core_inner(
                     match REGISTRY.get().and_then(|r| r.lookup_mro(id, name)) {
                         Some(MethodImpl::Static(f)) => {
                             note_dispatch_gated(gates, name);
-                            let _ = site.hit.set((id.0, Cached::Obj(*f)));
+                            remember(&site.hit, name, (id.0, Cached::Obj(*f)));
                             return f(o, args, block);
                         }
                         // A CValue hit that only fell through would make
@@ -256,7 +264,7 @@ fn cached_send_core_inner(
                                     Some((slot, false)) => Cached::IvarRead(slot),
                                     None => Cached::CObj(*f),
                                 };
-                            let _ = site.hit.set((id.0, cached));
+                            remember(&site.hit, name, (id.0, cached));
                             return crate::capi::dispatch::call_value_fn(*f, recv, args, block);
                         }
                         Some(MethodImpl::Dynamic(_)) | None => {}
@@ -269,7 +277,11 @@ fn cached_send_core_inner(
                             REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
                     {
                         note_dispatch_gated(gates, name);
-                        let _ = site.hit.set((id.0, Cached::Value(hit.f, hit.frame_label)));
+                        remember(
+                            &site.hit,
+                            name,
+                            (id.0, Cached::Value(hit.f, hit.frame_label)),
+                        );
                         return with_c_frame(hit.frame_label, || hit.f.call(recv, args, block));
                     }
                 }
@@ -769,7 +781,7 @@ pub fn class_new_cached(
             // so a recursive constructor hits its own site on the way down.
             None => match resolve_new_hit(class) {
                 Some(h) => {
-                    let _ = site.hit.set(h);
+                    remember(&site.hit, Symbol::intern("initialize"), h);
                     site.hit.get()
                 }
                 None => None,
@@ -909,12 +921,12 @@ pub fn send_value_dyn_cached(
                     match REGISTRY.get().and_then(|r| r.lookup_mro(id, name)) {
                         Some(MethodImpl::Static(f)) => {
                             note_dispatch_gated(gates, name);
-                            let _ = site.hit.set((id.0, vet, Cached::Obj(*f)));
+                            remember(&site.hit, name, (id.0, vet, Cached::Obj(*f)));
                             return f(o, args, block);
                         }
                         Some(MethodImpl::CValue(f)) => {
                             note_dispatch_gated(gates, name);
-                            let _ = site.hit.set((id.0, vet, Cached::CObj(*f)));
+                            remember(&site.hit, name, (id.0, vet, Cached::CObj(*f)));
                             return crate::capi::dispatch::call_value_fn(*f, recv, args, block);
                         }
                         Some(MethodImpl::Dynamic(_)) | None => {}
@@ -927,9 +939,11 @@ pub fn send_value_dyn_cached(
                             REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
                     {
                         note_dispatch_gated(gates, name);
-                        let _ = site
-                            .hit
-                            .set((id.0, vet, Cached::Value(hit.f, hit.frame_label)));
+                        remember(
+                            &site.hit,
+                            name,
+                            (id.0, vet, Cached::Value(hit.f, hit.frame_label)),
+                        );
                         return with_c_frame(hit.frame_label, || hit.f.call(recv, args, block));
                     }
                 }
