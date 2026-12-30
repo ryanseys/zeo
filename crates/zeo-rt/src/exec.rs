@@ -61,25 +61,118 @@ pub fn at_exit_register(handler: RubyValue) {
     AT_EXIT.lock().push(handler);
 }
 
-/// Drain the handlers; the status the last-run overriding handler chose,
-/// or `None` when no handler exited or raised.
-pub fn run_at_exit() -> Option<i32> {
-    let mut status = None;
+/// Drain the handlers (`rb_ec_exec_end_proc`), answering the exception the
+/// program ends with once they have run.
+///
+/// Each handler finds that exception in `$!` -- minitest and test-unit read it
+/// there to decide whether to run. It is `ending` until a handler raises, and
+/// then what the handler raised.
+pub fn run_at_exit(mut ending: Option<RubyValue>) -> Option<RubyValue> {
+    let mut shown = crate::builtins::exception::ShownCauses::default();
     loop {
         let Some(h) = AT_EXIT.lock().pop() else { break };
-        if let RubyValue::Proc(p) = h
-            && let Err(Signal::Raise(exc)) = p.call(&[])
-        {
-            status = Some(match crate::system_exit_status(&exc) {
-                Some(code) => code,
-                None => {
-                    crate::report_uncaught(&exc);
-                    1
-                }
-            });
+        let RubyValue::Proc(p) = h else { continue };
+        let pushed = ending.is_some();
+        if let Some(exc) = &ending {
+            crate::handling::push_handling(exc.clone());
+        }
+        let outcome = p.call(&[]);
+        if pushed {
+            crate::handling::pop_handling();
+        }
+        if let Err(Signal::Raise(exc)) = outcome {
+            if let Some(earlier) = &ending {
+                shown.add(earlier);
+            }
+            if crate::builtins::exception::ending(&exc).reported {
+                crate::builtins::exception::report_among(&exc, &mut shown);
+            }
+            ending = Some(exc);
         }
     }
-    status
+    ending
+}
+
+/// How a program's end went, between [`end_program`] and [`ProgramEnd::exit_status`].
+pub(crate) struct ProgramEnd {
+    result: Result<RubyValue, Signal>,
+    /// What the `EXIT` trap or an `at_exit` handler raised, if any did.
+    replaced: Option<RubyValue>,
+}
+
+/// The first half of a program's end, for the toplevel and for a forked
+/// child alike (`rb_ec_teardown`): the `EXIT` trap, then the `at_exit`
+/// handlers. What the trap raises is not theirs to see.
+pub(crate) fn end_program(result: Result<RubyValue, Signal>) -> ProgramEnd {
+    let body = match &result {
+        Err(Signal::Raise(exc)) => Some(exc.clone()),
+        _ => None,
+    };
+    let trap = {
+        // `$!` is the body's exception there, and so the cause of a new one.
+        let _bang = crate::handling::PropagatingGuard::enter(&result);
+        crate::builtins::signal::run_exit_trap()
+    };
+    let replaced = match trap {
+        Err(Signal::Raise(exc)) => {
+            run_at_exit(None);
+            if crate::builtins::exception::ending(&exc).reported {
+                crate::report_uncaught(&exc);
+            }
+            Some(exc)
+        }
+        _ => {
+            let last = run_at_exit(body.clone());
+            let same = match (&last, &body) {
+                (Some(RubyValue::Object(a)), Some(RubyValue::Object(b))) => {
+                    std::sync::Arc::ptr_eq(a, b)
+                }
+                _ => false,
+            };
+            if same { None } else { last }
+        }
+    };
+    ProgramEnd { result, replaced }
+}
+
+impl ProgramEnd {
+    /// The second half (`rb_ec_cleanup`): report what nothing rescued and
+    /// answer the exit status. A status from the end handlers outranks the
+    /// body's; a signal outranks both, and does not return.
+    pub(crate) fn exit_status(self) -> i32 {
+        use crate::builtins::exception::ending;
+        let end = self.replaced.as_ref().map(ending);
+        let mut status = end.and_then(|e| e.status);
+        let mut signal = end.and_then(|e| e.signal);
+        match self.result {
+            // A top-level `return` ends the program silently, successfully.
+            Ok(_) | Err(Signal::Return(_)) => {}
+            Err(Signal::Raise(exc)) => {
+                let body = ending(&exc);
+                status = status.or(body.status);
+                signal = body.signal.or(signal);
+                if body.reported {
+                    crate::report_uncaught(&exc);
+                }
+            }
+            Err(
+                escaped @ (Signal::Break(_)
+                | Signal::Next(_)
+                | Signal::Redo
+                | Signal::Retry
+                | Signal::Throw(_)
+                | Signal::Terminate),
+            ) => {
+                eprintln!("uncaught signal escaped the top level: {escaped:?}");
+                return 1;
+            }
+        }
+        if let Some(signo) = signal {
+            flush_stdio();
+            crate::builtins::signal::terminate_by(signo);
+        }
+        status.unwrap_or(0)
+    }
 }
 
 /// The native stack the top level runs on. The main thread's default is a
@@ -108,7 +201,8 @@ where
     let program = move || {
         crate::gvl::mark_sole_thread();
         crate::thread::claim_main_os_thread();
-        let _ctx = crate::gvl::install_ctx();
+        crate::thread::register_current_ctx(&crate::gvl::install_ctx());
+        crate::builtins::signal::install();
         let _held = crate::gvl::process_gvl().hold();
         let result = body();
         // Tear down this thread's suspended fibers HERE, while every
@@ -155,13 +249,34 @@ where
     let main = std::thread::Builder::new()
         .name("ruby-main".into())
         .stack_size(MAIN_STACK_SIZE)
-        .spawn(program)
+        .spawn(move || {
+            let parent = std::process::id();
+            let result = program();
+            // A `fork` without a block comes back HERE in the child, which
+            // has only this thread: nobody is left in the join below to end
+            // the program, so it ends where it is.
+            if std::process::id() != parent {
+                let end = end_program(result);
+                crate::run_finalizers();
+                crate::capi_hooks::run_vm_at_exit();
+                let status = end.exit_status();
+                flush_stdio();
+                std::process::exit(status);
+            }
+            result
+        })
         .expect("spawn the ruby main thread");
     let joined = main.join();
     // From here the REAL main runs `at_exit`/finalizers over objects the
     // ruby-main thread stamped -- give up this thread's sole-thread claim so
     // those accesses take the locks (see `gvl::clear_sole_thread`).
     crate::gvl::clear_sole_thread();
+    // It is also the main Ruby thread now: `at_exit` handlers still take
+    // signals, and `ruby-main`'s ctx must not outlive it -- the collector
+    // would wait for a thread that can no longer answer.
+    crate::thread::claim_main_os_thread();
+    crate::thread::register_current_ctx(&crate::gvl::install_ctx());
+    crate::builtins::signal::main_moved_here();
     match joined {
         Ok(result) => result,
         Err(panic) => std::panic::resume_unwind(panic),

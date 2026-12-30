@@ -591,6 +591,7 @@ pub fn process_gvl() -> &'static Arc<Gvl> {
 /// [`Gvl::without`]: `without` returns `f()` immediately when this thread
 /// does not hold the Gvl, which is always true in the default parallel mode.
 pub fn without_gvl<R>(f: impl FnOnce() -> R) -> R {
+    crate::builtins::signal::before_blocking();
     let _blocked = crate::thread::block_guard();
     process_gvl().without(f)
 }
@@ -603,6 +604,7 @@ pub fn without_gvl<R>(f: impl FnOnce() -> R) -> R {
 /// thread that had just pushed answer `stop?` with true on its way to
 /// `Thread.stop`, so a `#run` aimed at the park landed before it and was lost.
 pub(crate) fn without_gvl_awake<R>(f: impl FnOnce() -> R) -> R {
+    crate::builtins::signal::before_blocking();
     process_gvl().without(f)
 }
 

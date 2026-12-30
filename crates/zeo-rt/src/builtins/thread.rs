@@ -208,6 +208,8 @@ ruby_class! {
     }
     // `Thread#value` -- join, then answer the BLOCK's result (vs `join`'s thread).
     def "value"(_recv) {
+        // The wait is a join's, which signals and `#raise` can interrupt.
+        crate::thread::thread_join(t, None)?;
         thread_outcome(t)
     }
     // `Thread#alive?` -- true until the thread has finished (a non-joining peek).

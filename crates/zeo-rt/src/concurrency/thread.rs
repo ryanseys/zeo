@@ -556,6 +556,10 @@ pub fn emitted_checkpoint() -> Result<(), Signal> {
 }
 
 fn deliver_pending(t: &RThread) -> Result<(), Signal> {
+    // OS signals are the main thread's alone, whoever they landed on.
+    if t.is_main && crate::builtins::signal::queued() {
+        crate::builtins::signal::deliver()?;
+    }
     let taken = t.interrupt.lock().take();
     if taken.is_some() {
         crate::gvl::note_consumed();
@@ -574,7 +578,23 @@ pub(crate) fn interrupt_pending() -> bool {
     let t = CURRENT
         .with(|c| c.lock().clone())
         .unwrap_or_else(main_thread);
-    t.interrupt.lock().is_some()
+    t.interrupt.lock().is_some() || (t.is_main && crate::builtins::signal::queued())
+}
+
+/// Wake the main thread if it is parked, for the signal waker. Answers whether
+/// it is inside a blocking primitive, where a system call may need
+/// interrupting too. `try_lock` because the lock's holder is awake.
+pub(crate) fn wake_main_if_blocked() -> bool {
+    let Some(t) = MAIN_THREAD.get() else {
+        return false;
+    };
+    if !thread_is_asleep(t) {
+        return false;
+    }
+    if let Some(ctx) = t.ctx.try_lock().and_then(|c| c.clone()) {
+        ctx.wake();
+    }
+    true
 }
 
 /// `Thread#pending_interrupt?` -- whether an asynchronous `#raise`/`#kill` is
@@ -789,7 +809,7 @@ fn report_terminated(t: &RThread, exc: &RubyValue) {
         if !t.report_on_exception.load(Ordering::Relaxed) {
             crate::builtins::exception::report_exception(exc, None);
         }
-        crate::run_at_exit();
+        crate::run_at_exit(Some(exc.clone()));
         std::process::exit(1);
     }
 }
@@ -936,6 +956,18 @@ pub fn thread_join(t: &RThread, limit: Option<std::time::Duration>) -> Result<bo
         ));
     }
     let Some(limit) = limit else {
+        // `pthread_join` cannot be interrupted, so the wait for a thread that
+        // is still running polls, and only the reaping below joins. Without
+        // it a main thread in `workers.each(&:join)` never saw a signal.
+        let mut slice = std::time::Duration::from_micros(20);
+        while !thread_finished(t) && t.state.lock().is_some() {
+            check_interrupt()?;
+            crate::gvl::without_gvl(|| std::thread::sleep(slice));
+            slice = (slice * 2).min(std::time::Duration::from_micros(500));
+        }
+        // The thread may have ended by sending this one an exception -- `exit`
+        // does -- which is then the same one the outcome holds.
+        check_interrupt()?;
         thread_outcome(t)?;
         return Ok(true);
     };
@@ -948,6 +980,7 @@ pub fn thread_join(t: &RThread, limit: Option<std::time::Duration>) -> Result<bo
         // until somebody CONSUMES the handle, so a finished thread still
         // reads alive and every limited join answered nil.
         if thread_finished(t) {
+            check_interrupt()?;
             thread_outcome(t)?;
             return Ok(true);
         }

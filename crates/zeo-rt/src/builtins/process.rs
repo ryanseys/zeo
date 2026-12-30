@@ -81,10 +81,13 @@ ruby_module! {
         if pid < 0 {
             return Err(crate::builtins::system_call_error!("{}", std::io::Error::last_os_error().to_string()));
         }
+        if pid == 0 {
+            crate::builtins::signal::after_fork_in_child();
+        }
         Ok(RubyValue::Int(pid as i64))
     }
     // `Process.fork [{ block }]` -- the high-level fork, defined in terms of the
-    // `_fork` primitive: it DISPATCHES `_fork` through the receiver, so a
+    // `_fork` primitive: it DISPATCHES `Process._fork`, so a
     // prepended override (connection_pool's `ForkTracker`, whose `super` reaches
     // the native `_fork` above) is honored -- which is the whole reason gems
     // hook `_fork` rather than `fork`. Parent: the child pid. Child WITH a
@@ -92,67 +95,35 @@ ruby_module! {
     // top level uses (a `SystemExit` status is respected; any other uncaught
     // exception is reported and exits 1). Child with NO block: `nil`, so the
     // caller drives the child itself.
-    def self.fork(recv, &block) {
-        let pid = crate::dispatch::send_value(recv, crate::Symbol::intern("_fork"), &[], None)?;
-        if matches!(pid, RubyValue::Int(0)) {
-            if let Some(RubyValue::Proc(p)) = block {
-                let outcome = p.call(&[]);
-                crate::exec::run_at_exit();
-                crate::builtins::weak::run_finalizers();
-                match outcome {
-                    Ok(_) => std::process::exit(0),
-                    Err(Signal::Raise(exc)) => {
-                        if let Some(code) = crate::builtins::kernel::system_exit_status(&exc) {
-                            std::process::exit(code);
-                        }
-                        crate::builtins::exception::report_uncaught(&exc);
-                        std::process::exit(1);
-                    }
-                    Err(_) => std::process::exit(1),
-                }
-            }
-            return Ok(RubyValue::Nil);
-        }
-        Ok(pid)
+    def self.fork(_recv, &block) {
+        fork(block)
     }
-    // `Process.kill(sig, *pids)` -- resolve the signal, deliver to each pid,
-    // answer how many were signaled. Self-delivery of a signal whose `trap`
-    // registered a Proc runs that handler synchronously INSTEAD of a real
-    // OS signal: zeo's `trap` installs no OS handler (see
-    // `builtins::signal`), so `libc::kill` to ourselves would take the
-    // signal's default disposition and terminate the very program that
-    // trapped it. Signal 0 (existence probe) and other-process delivery go
-    // through the real syscall.
-    module_function def kill cfunc (_recv, sig, first_pid, *rest_pids, &_block) {
-        let pids: Vec<&RubyValue> = std::iter::once(first_pid).chain(rest_pids).collect();
-        let no = crate::builtins::signal::resolve_signal_arg(sig)?;
+    // `Process.kill(sig, *pids)` -- answer how many were signaled. A negative
+    // signal, by number or as `"-TERM"`, goes to each process GROUP.
+    //
+    // A signal the main thread sends its own process is expected to have
+    // HAPPENED by the time this returns, so it skips the trip through the OS:
+    // `kill_self` queues it and the checkpoint below acts on it.
+    module_function def kill cfunc (_recv, sig, *pids, &_block) {
+        let no = match sig {
+            RubyValue::Int(n) => *n as i32,
+            name => crate::builtins::signal::signo_from_value(name, true, true)?,
+        };
+        let group = no < 0;
+        let no = no.abs();
         let me = std::process::id() as i64;
-        for pv in &pids {
-            let pid = int_arg(pv)?;
-            if pid == me && no != 0 {
-                match crate::builtins::signal::trap_action(no) {
-                    Some(RubyValue::Proc(p)) => {
-                        p.call(&[RubyValue::Int(no as i64)])?;
-                        continue;
-                    }
-                    // An "IGNORE" action swallows the signal entirely.
-                    Some(RubyValue::Str(s)) if &*s.lock().to_utf8_lossy() == "IGNORE" => continue,
-                    // DEFAULT (or never trapped): fall through to the real
-                    // delivery -- the default disposition IS the behavior.
-                    _ => {}
-                }
+        for pv in pids {
+            let pid = crate::builtins::convert::to_index(pv)?;
+            if !group && no != 0 && pid == me && crate::builtins::signal::kill_self(no) {
+                continue;
             }
-            if unsafe { libc::kill(pid as libc::pid_t, no as libc::c_int) } != 0 {
-                let err = std::io::Error::last_os_error();
-                return Err(match err.raw_os_error() {
-                    Some(libc::ESRCH) => raise_error("Errno::ESRCH", "No such process".to_string()),
-                    Some(libc::EPERM) => {
-                        raise_error("Errno::EPERM", "Operation not permitted".to_string())
-                    }
-                    _ => crate::builtins::system_call_error!("{}", err.to_string()),
-                });
+            let target = if group { -pid } else { pid };
+            // SAFETY: a plain call on two integers.
+            if unsafe { libc::kill(target as libc::pid_t, no) } != 0 {
+                return Err(sys_fail());
             }
         }
+        crate::thread::check_interrupt()?;
         Ok(RubyValue::Int(pids.len() as i64))
     }
     // `Process.exit`, `Process.exit!`, `Process.abort` are the module-function
@@ -1079,6 +1050,21 @@ fn eperm() -> Signal {
 /// the reader clamps it to the runtime `NGROUPS_MAX`.
 static PROCESS_MAXGROUPS: AtomicI64 = AtomicI64::new(65536);
 
+/// `Process.fork` and `Kernel#fork`.
+pub(crate) fn fork(block: Option<RubyValue>) -> Result<RubyValue, Signal> {
+    let process = RubyValue::Class(zeo_abi::PROCESS_CLASS);
+    let pid = crate::dispatch::send_value(&process, crate::Symbol::intern("_fork"), &[], None)?;
+    if !matches!(pid, RubyValue::Int(0)) {
+        return Ok(pid);
+    }
+    if let Some(RubyValue::Proc(p)) = block {
+        let end = crate::exec::end_program(p.call(&[]));
+        crate::builtins::weak::run_finalizers();
+        std::process::exit(end.exit_status());
+    }
+    Ok(RubyValue::Nil)
+}
+
 /// Raise the current `errno` as the matching `Errno::*` (via File's mapper, the
 /// single place errno -> exception-class lives).
 fn errno_fail(syscall: &str) -> crate::Signal {
@@ -1089,7 +1075,7 @@ fn errno_fail(syscall: &str) -> crate::Signal {
 /// `Ok(None)` when `WNOHANG` finds no child ready yet (`ret == 0`), and an
 /// `Err` otherwise. No children left is `Errno::ECHILD` ("No child processes"),
 /// which `raise_errno` does not name, so it is raised explicitly; `EINTR` is
-/// retried, as CRuby's own wait loop does. The syscall runs GVL-released so a
+/// where a trap runs, and then the wait goes on. The syscall runs GVL-released so a
 /// blocking wait cannot stall sibling threads.
 pub(crate) fn raw_waitpid(pid: i64, flags: i64) -> Result<Option<(i64, i32)>, Signal> {
     loop {
@@ -1106,7 +1092,7 @@ pub(crate) fn raw_waitpid(pid: i64, flags: i64) -> Result<Option<(i64, i32)>, Si
             return Ok(None);
         }
         match std::io::Error::last_os_error().raw_os_error() {
-            Some(libc::EINTR) => continue,
+            Some(libc::EINTR) => crate::thread::check_interrupt()?,
             Some(libc::ECHILD) => {
                 return Err(raise_error(
                     "Errno::ECHILD",
