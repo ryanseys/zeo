@@ -610,7 +610,8 @@ pub(super) fn to_s(v: &RubyValue) -> Result<RStr, Signal> {
     }
     match crate::dispatch::send_value(v, crate::Symbol::intern("to_s"), &[], None)? {
         RubyValue::Str(s) => Ok(s),
-        _ => Ok(crate::string_new(v.try_display_string()?)),
+        // An answer that is no String is passed over, not asked for again.
+        _ => Ok(crate::string_new(crate::value::default_to_s(v)?)),
     }
 }
 

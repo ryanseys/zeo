@@ -55,7 +55,6 @@ buffer/valid_spec.rb
 nonblock_spec.rb
   IO#nonblock? returns true for socket by default
 popen_spec.rb
-  IO.popen starts returns a forked process if the command is -
   IO.popen with a leading Array argument accepts a trailing Hash of Process.exec options
   IO.popen with a leading Array argument accepts an IO mode argument following the Array
 read_spec.rb

@@ -729,6 +729,10 @@ pub(super) fn popen(
                         libc::dup2(fd, 1);
                     }
                 }
+                // Even `exit!` leaves nothing of what the child wrote behind.
+                if let Some(out) = as_rio(&current_stdout()) {
+                    out.sync.store(true, Relaxed);
+                }
                 return Ok(RubyValue::Nil);
             }
         }
