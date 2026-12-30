@@ -22,6 +22,7 @@ mod invoke;
 pub(crate) mod ivars;
 mod kwargs;
 pub(crate) mod lookup;
+mod method_table;
 pub(crate) mod names;
 mod object;
 mod reflect;

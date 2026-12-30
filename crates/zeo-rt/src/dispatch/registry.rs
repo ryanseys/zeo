@@ -250,7 +250,7 @@ fn effective_box(id: ClassId, box_id: u32) -> u32 {
 ///
 /// A name is held back whichever ancestor answers it today, because an arming
 /// gate on a more-derived ancestor shadows a row further up.
-fn gated_names(ancestors: &[ClassId], side: Side) -> impl Iterator<Item = Symbol> {
+pub(super) fn gated_names(ancestors: &[ClassId], side: Side) -> impl Iterator<Item = Symbol> {
     ancestors
         .iter()
         .flat_map(move |&a| crate::builtins::gate::gated_rows(a, side))
