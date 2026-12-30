@@ -219,7 +219,7 @@ fn record(rb: &Path, suite: &Suite, oracle: Option<&Oracle>) -> Result<bool, Err
                 cmd.env(k, v);
             }
             if suite.whole_graph {
-                for dir in oracle_store_rspec_libs()? {
+                for dir in rspec_libs()? {
                     cmd.arg("-I").arg(dir);
                 }
             }
@@ -272,23 +272,18 @@ pub fn zeo_bin() -> PathBuf {
     }
 }
 
-/// The oracle store's rspec trees, for the one suite whose ZEO side needs
-/// those gems too.
-fn oracle_store_rspec_libs() -> Result<Vec<PathBuf>, Error> {
+/// The rspec trees, for the one suite whose ZEO side needs those gems too:
+/// the same ones the corpus harness puts on its load path.
+fn rspec_libs() -> Result<Vec<PathBuf>, Error> {
     let mut out = Vec::new();
-    let ruby = root_join("vendor/bundle/ruby");
-    for abi in sorted_dirs(&ruby)? {
-        for gem in sorted_dirs(&abi.join("gems"))? {
-            let name = gem
-                .file_name()
-                .expect("a directory name")
-                .to_string_lossy()
-                .into_owned();
-            if (name.starts_with("rspec") || name.starts_with("diff-lcs"))
-                && gem.join("lib").is_dir()
-            {
-                out.push(gem.join("lib"));
-            }
+    for gem in sorted_dirs(&root_join("vendor/gems/gems"))? {
+        let name = gem
+            .file_name()
+            .expect("a directory name")
+            .to_string_lossy()
+            .into_owned();
+        if (name.starts_with("rspec") || name.starts_with("diff-lcs")) && gem.join("lib").is_dir() {
+            out.push(gem.join("lib"));
         }
     }
     Ok(out)

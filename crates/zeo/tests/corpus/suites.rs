@@ -45,8 +45,8 @@ pub struct Suite {
     pub recorder: Recorder,
     pub verdict: Verdict,
     /// Every case splices a whole require graph: minutes and gigabytes, so
-    /// the bounds are raised and the zeo side gets the oracle store's rspec
-    /// on its load path.
+    /// the bounds are raised and the zeo side gets rspec on its load
+    /// path.
     pub whole_graph: bool,
 }
 

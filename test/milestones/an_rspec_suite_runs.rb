@@ -5,9 +5,9 @@
 # No FAILING or PENDING example here: rspec renders those by extracting the
 # source snippet through `ripper`. That half is `rspec_reports_a_failure.rb`.
 #
-# Both engines read the SAME rspec, from `vendor/bundle` -- the Gemfile.lock
-# set that `make deps` resolves. The oracle reaches it through
-# bundler, zeo through `-I` on each gem's `lib/`. That makes this a true
+# Both engines read the SAME rspec, the release Gemfile.lock pins. The oracle
+# reaches it through bundler, zeo through `-I` on each gem's `lib/` in the
+# store `cargo xtask deps` unpacks. That makes this a true
 # differential rather than a recording: neither engine has rspec of its own,
 # and comparing zeo against nothing would prove nothing.
 #
