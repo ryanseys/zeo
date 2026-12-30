@@ -160,7 +160,7 @@ pub fn parse_and_lower(source: &str) -> Result<(Hir, NodeId), CompileError> {
 /// The `# encoding:`/`# coding:` magic comment's value, honored only on the
 /// first line (or the second, after a `#!` shebang) exactly as CRuby does --
 /// `coding\s*[:=]\s*NAME` inside that comment. `None` when absent.
-fn magic_encoding_comment(source: &str) -> Option<String> {
+pub(crate) fn magic_encoding_comment(source: &str) -> Option<String> {
     let mut lines = source.lines();
     let first = lines.next()?;
     let line = if first.starts_with("#!") {
@@ -225,7 +225,7 @@ pub fn parse_and_lower_with(
     let exceptions_len = statements.len();
     if let Some(name) = magic_encoding_comment(source) {
         hir.script_encoding = match encoding_const_name(&name) {
-            Ok(n) => n.map(str::to_string),
+            Ok(n) => n,
             Err(e) => return Err(CompileError::lower(e, &hir.files)),
         };
     }

@@ -16,27 +16,20 @@ pub(super) fn u32_array(
     (ptr, n)
 }
 
-/// The `EncodingId` a `# encoding:` magic comment puts on every literal in
-/// the program, if one is set. Lowering already normalized the comment to
-/// one of the four names zeo supports (UTF-8 is `None` -- the default).
-pub(super) fn script_encoding_id(fx: &Fx) -> Option<i64> {
-    let name = fx.an.compiler.hir.script_encoding.as_deref()?;
+/// The `EncodingId` of the string literal at `id`: its file's `# encoding:`
+/// comment, unless its own escapes say otherwise. Lowering already normalized
+/// the comment to one of the four names zeo supports.
+pub(super) fn literal_encoding_id(fx: &Fx, id: crate::hir::NodeId) -> i64 {
+    let Some(name) = fx.an.compiler.hir.literal_encoding_at(id) else {
+        return super::ENC_UTF8;
+    };
     let id = match name {
         "US_ASCII" => zeo_rt::encoding::US_ASCII,
         "ASCII_8BIT" => zeo_rt::encoding::ASCII_8BIT,
         "ISO_8859_1" => zeo_rt::encoding::ISO_8859_1,
         other => unreachable!("lower::literals normalizes the magic comment; got `{other}`"),
     };
-    Some(i64::from(id.0))
-}
-
-/// The pure (single non-interpolated UTF-8 part) text of a string literal.
-pub(crate) fn pure_literal(parts: &[StrPart]) -> Option<String> {
-    match parts {
-        [] => Some(String::new()),
-        [StrPart::Lit(s)] => Some(s.clone()),
-        [StrPart::Bytes(_) | StrPart::Interp(_)] | [_, _, ..] => None,
-    }
+    i64::from(id.0)
 }
 
 /// `name`'s bytes interned in `.rodata`, as a `(ptr, len)` argument pair.
