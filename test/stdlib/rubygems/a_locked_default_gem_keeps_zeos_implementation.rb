@@ -1,7 +1,7 @@
 # A lockfile that lists a default gem, against a store that holds it, must not
 # swap a working library for a C extension zeo cannot run. `strscan` alone
 # stopped every project whose lockfile reached it.
-#@ zeo: --gem-path vendor/gems --bundle-gemfile Gemfile
+#@ zeo: --gem-path ../vendor/gems --bundle-gemfile ../Gemfile
 require "strscan"
 require "stringio"
 require "date"

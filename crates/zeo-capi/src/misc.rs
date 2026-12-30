@@ -26,10 +26,24 @@ unsafe fn as_class(v: Value) -> Result<zeo_rt::dispatch::ClassId, Signal> {
     }
 }
 
+/// The class of a new data object. MRI takes 0 for an object Ruby code never
+/// sees: bigdecimal allocates its internal constants before its class exists.
+///
+/// # Safety
+///
+/// `v` is an extension's own `VALUE`, or 0.
+unsafe fn data_class(v: Value) -> Result<zeo_rt::dispatch::ClassId, Signal> {
+    match v {
+        0 => Ok(zeo_abi::OBJECT_CLASS),
+        // SAFETY: the caller's contract.
+        v => unsafe { as_class(v) },
+    }
+}
+
 crate::cext_fn! {
     /// `TypedData_Wrap_Struct`'s runtime half.
     fn rb_data_typed_object_wrap(klass: Value, data: *mut c_void, dtype: *const DataType) -> Value {
-        let cid = unsafe { as_class(klass)? };
+        let cid = unsafe { data_class(klass)? };
         to_value(&RubyValue::Object(CData::typed(cid, data, dtype)))
     }
 
@@ -37,7 +51,7 @@ crate::cext_fn! {
     /// and wrap them. The allocation is `ruby_xcalloc`'s, so `dfree` may be
     /// `RUBY_TYPED_DEFAULT_FREE`.
     fn rb_data_typed_object_zalloc(klass: Value, size: usize, dtype: *const DataType) -> Value {
-        let cid = unsafe { as_class(klass)? };
+        let cid = unsafe { data_class(klass)? };
         let data = unsafe { super::alloc::xcalloc(1, size) };
         to_value(&RubyValue::Object(CData::typed(cid, data, dtype)))
     }
@@ -48,7 +62,7 @@ crate::cext_fn! {
         mark: DataFunc,
         free: DataFunc,
     ) -> Value {
-        let cid = unsafe { as_class(klass)? };
+        let cid = unsafe { data_class(klass)? };
         to_value(&RubyValue::Object(CData::untyped(cid, data, mark, free)))
     }
 
@@ -58,7 +72,7 @@ crate::cext_fn! {
         mark: DataFunc,
         free: DataFunc,
     ) -> Value {
-        let cid = unsafe { as_class(klass)? };
+        let cid = unsafe { data_class(klass)? };
         let data = unsafe { super::alloc::xcalloc(1, size) };
         to_value(&RubyValue::Object(CData::untyped(cid, data, mark, free)))
     }

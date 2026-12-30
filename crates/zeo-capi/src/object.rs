@@ -147,15 +147,19 @@ fn real_class(cid: ClassId) -> ClassId {
 /// # Safety
 /// `klass` is a live `VALUE` and `argv` holds `argc` of them.
 unsafe fn new_instance(klass: Value, argc: c_int, argv: *const Value) -> Result<Value, Signal> {
+    // SAFETY: the caller's contract, here and below.
     let cid = unsafe { as_class(klass)? };
     let new = Symbol::intern("new");
     let overridden = zeo_rt::dispatch::ancestors_of_value(cid)
         .iter()
         .any(|&c| zeo_rt::dispatch::class_defines_own_class_method(c, new));
     if !overridden {
+        // SAFETY: as above.
         return unsafe { send_argv(klass, "new", argc, argv) };
     }
+    // SAFETY: as above.
     let obj = send(&unsafe { value_of(klass) }, "allocate", &[])?;
+    // SAFETY: as above.
     let args = unsafe { args_of(argc, argv) };
     zeo_rt::dispatch::send_value(&obj, Symbol::intern("initialize"), &args, None)?;
     to_value(&obj)
@@ -323,12 +327,22 @@ crate::cext_fn! {
     }
 
     fn rb_class_new_instance_kw(argc: c_int, argv: *const Value, klass: Value, kw: c_int) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| new_instance(klass, argc, argv)) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                new_instance(klass, argc, argv)
+            })
+        }
     }
 
     fn rb_class_new_instance_pass_kw(argc: c_int, argv: *const Value, klass: Value) -> Value {
         let kw = c_int::from(super::call::keywords_given());
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| new_instance(klass, argc, argv)) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                new_instance(klass, argc, argv)
+            })
+        }
     }
 
     /// `rb_class_get_superclass`. A Module has none, and MRI answers `Qfalse`

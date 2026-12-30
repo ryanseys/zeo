@@ -21,27 +21,35 @@ pub mod makefile;
 use crate::home::ZeoHome;
 use std::path::{Path, PathBuf};
 
-/// Libraries zeo implements whose official C extension does not work through
-/// the C API yet: it fails to load, or loads and answers wrongly.
+/// Libraries zeo implements that a lockfile does not replace with the gem's
+/// own release and its C extension.
 ///
-/// A lockfile that names a gem zeo also implements normally gets the gem's
-/// own release, C extension included. For these names that trade turns a
-/// working library into a crash -- a Gemfile.lock that merely LISTS `strscan`,
-/// which rdoc, rexml and racc all pull in, stopped the program at its first
-/// scan -- so zeo's implementation keeps the name and the gem report says so.
+/// A lockfile that names a gem zeo also implements normally gets the gem. For
+/// these names that trade turns a working library into a broken one -- a
+/// Gemfile.lock that merely LISTS `strscan`, which rdoc, rexml and racc all
+/// pull in, stopped the program at its first scan -- so zeo's implementation
+/// keeps the name and the gem report says so. Two reasons put a name here:
+///
+/// - The extension does not work through the C API yet. The sweep's
+///   `XFAIL.json` says why, and
+///   `the_builtin_answers_for_every_extension_the_sweep_cannot_run` holds
+///   every such name to this list.
+/// - `date`, `psych` and `zlib` pass the sweep, which RETIRES zeo's copy
+///   first. A lockfile does not, so the extension's methods would land on the
+///   class zeo's own rows already fill (`Date::VERSION` is set twice).
 ///
 /// `ZEO_DISABLE_BUILTIN=<name>` still retires zeo's copy and builds the
-/// extension, which is how the C-gem sweep runs each one. The sweep's
-/// `XFAIL.json` is the record of WHY each is here, and
-/// `the_builtin_answers_for_every_extension_the_sweep_cannot_run` holds the
-/// two together: an extension that starts passing leaves both.
+/// extension.
 pub const BUILTIN_ANSWERS: &[&str] = &[
     "bigdecimal",
+    "date",
     "digest",
     "openssl",
     "prism",
+    "psych",
     "stringio",
     "strscan",
+    "zlib",
 ];
 
 /// MRI's headers, as `(include, config)`, fetched on the first call that

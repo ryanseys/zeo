@@ -142,8 +142,10 @@ p Util.shout("hi")
   p((RubyH.send(scan, 1, k: 2) rescue $!))
 end
 
-sees = Object.new
-def sees.call(*args, **opts) = [args, opts]
+class Sees
+  def call(*args, **opts) = [args, opts]
+end
+sees = Sees.new
 [:pass_keywords, :pass_called, :pass_plain].each do |pass|
   p RubyH.send(pass, sees, 1, k: 2), RubyH.send(pass, sees, 1, { k: 2 }), RubyH.send(pass, sees, {})
 end

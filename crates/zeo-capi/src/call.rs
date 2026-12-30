@@ -174,6 +174,7 @@ crate::cext_fn! {
     /// How many `VALUE *` slots an `rb_scan_args` format names, so that
     /// `csrc/cext_va.c` knows how many to read from its `va_list`.
     fn zeo_cext_scan_slots(fmt: *const c_char) -> c_int {
+        // SAFETY: the extension's own format string.
         let fmt = unsafe { cstr(fmt) };
         let plan = scan_args_plan(&fmt).ok_or_else(|| bad_scan_format(&fmt))?;
         Ok(plan.slots() as c_int)
@@ -188,6 +189,7 @@ crate::cext_fn! {
         fmt: *const c_char,
         slots: *const *mut Value,
     ) -> c_int {
+        // SAFETY: the extension's own format string.
         let fmt = unsafe { cstr(fmt) };
         let plan = scan_args_plan(&fmt).ok_or_else(|| bad_scan_format(&fmt))?;
         let mut args: &[Value] = if argc > 0 && !argv.is_null() {
@@ -198,6 +200,7 @@ crate::cext_fn! {
         };
         let mut keywords = value::Q_NIL;
         if plan.keywords && let Some((&last, rest)) = args.split_last() {
+            // SAFETY: one of the extension's own arguments.
             let last = unsafe { value_of(last) };
             // The three `RB_SCAN_ARGS_*` flags: as called, always, and
             // whenever the last argument is a Hash.
@@ -230,6 +233,7 @@ crate::cext_fn! {
             .collect();
         if plan.splat {
             let rest = front.get(plan.lead + plan.optional..).unwrap_or(&[]);
+            // SAFETY: the same.
             let rest = rest.iter().map(|&v| unsafe { value_of(v) }).collect();
             values.push(to_value(&RubyValue::Array(
                 zeo_rt::value::collections::array_new(rest),
@@ -563,6 +567,7 @@ pub(super) unsafe fn with_keywords(
     }
     // SAFETY: the caller's contract.
     let mut args = unsafe { std::slice::from_raw_parts(argv, argc as usize) }.to_vec();
+    // SAFETY: `argc` is positive, and each is a live `VALUE`.
     let Some(marked) = marked_keywords(unsafe { value_of(args[args.len() - 1]) }) else {
         return call(argc, argv);
     };
@@ -578,6 +583,7 @@ pub(super) unsafe fn with_keywords(
 /// # Safety
 /// `args` is a live `VALUE`.
 pub(super) unsafe fn array_with_keywords(args: Value, kw: c_int) -> Result<Value, Signal> {
+    // SAFETY: the caller's contract.
     let RubyValue::Array(list) = (unsafe { value_of(args) }) else {
         return Ok(args);
     };

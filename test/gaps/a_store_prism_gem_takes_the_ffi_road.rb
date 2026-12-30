@@ -3,7 +3,7 @@
 # undefined, `Init_prism` never runs, and `Prism.parse` is a NoMethodError.
 # `crates/zeo/tests/fixtures/capi_sweep/XFAIL.json` carries the same row.
 #@ zeo-env: ZEO_DISABLE_BUILTIN=prism
-#@ zeo: --gem-path vendor/gems --bundle-gemfile Gemfile
+#@ zeo: --gem-path ../vendor/gems --bundle-gemfile ../Gemfile
 require "prism"
 
 r = Prism.parse("1 + 2\n")

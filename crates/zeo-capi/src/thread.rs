@@ -358,7 +358,12 @@ crate::cext_fn! {
     }
 
     fn rb_fiber_resume_kw(fiber: Value, argc: c_int, argv: *const Value, kw: c_int) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| fiber_send(fiber, "resume", argc, argv)) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                fiber_send(fiber, "resume", argc, argv)
+            })
+        }
     }
 
     fn rb_fiber_transfer(fiber: Value, argc: c_int, argv: *const Value) -> Value {
@@ -366,7 +371,12 @@ crate::cext_fn! {
     }
 
     fn rb_fiber_transfer_kw(fiber: Value, argc: c_int, argv: *const Value, kw: c_int) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| fiber_send(fiber, "transfer", argc, argv)) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                fiber_send(fiber, "transfer", argc, argv)
+            })
+        }
     }
 
     fn rb_fiber_raise(fiber: Value, argc: c_int, argv: *mut Value) -> Value {
@@ -381,7 +391,12 @@ crate::cext_fn! {
     }
 
     fn rb_fiber_yield_kw(argc: c_int, argv: *const Value, kw: c_int) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_fiber_yield(argc, argv))) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(rb_fiber_yield(argc, argv))
+            })
+        }
     }
 }
 

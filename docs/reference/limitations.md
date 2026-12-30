@@ -109,9 +109,9 @@ Real gaps with a named road; each closes when its road is walked.
   | stringio | fails at `StringIO.new` | `rb_io_extract_modeenc` is a stub |
   | strscan | does not load | zeo links Oniguruma, not Onigmo |
 
-  A lockfile that names one of the failing gems still gets a working
-  library where zeo has its own: `zeo::cext::BUILTIN_ANSWERS` lists them,
-  and zeo's implementation answers instead of the gem's.
+  A lockfile that names bigdecimal, date, digest, openssl, prism, psych,
+  stringio, strscan or zlib keeps zeo's own implementation instead of the
+  gem's extension (`zeo::cext::BUILTIN_ANSWERS` says why).
 
   racc is excluded (zeo declines its C accelerator by design) and resolv
   (its only extension is Windows-only).

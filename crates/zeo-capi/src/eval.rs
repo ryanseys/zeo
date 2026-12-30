@@ -78,7 +78,12 @@ crate::cext_fn! {
         arg: Value,
         kw: c_int,
     ) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_block_call(recv, mid, argc, argv, f, arg))) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(rb_block_call(recv, mid, argc, argv, f, arg))
+            })
+        }
     }
 
     /// `rb_iterate(body, barg, block, barg2)`: run `body`, and any `rb_yield`
@@ -133,13 +138,23 @@ crate::cext_fn! {
         argv: *const Value,
         kw: c_int,
     ) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_funcall_passing_block(recv, mid, argc, argv))) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(rb_funcall_passing_block(recv, mid, argc, argv))
+            })
+        }
     }
 
     /// The `_kw` spellings: the flag says whether the last argument is the
     /// call's keywords (see [`with_keywords`]).
     fn rb_funcallv_kw(recv: Value, mid: Id, argc: c_int, argv: *const Value, kw: c_int) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(super::call::rb_funcallv(recv, mid, argc, argv))) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(super::call::rb_funcallv(recv, mid, argc, argv))
+            })
+        }
     }
 
     fn rb_funcallv_public_kw(
@@ -149,7 +164,12 @@ crate::cext_fn! {
         argv: *const Value,
         kw: c_int,
     ) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(super::call::rb_funcallv_public(recv, mid, argc, argv))) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(super::call::rb_funcallv_public(recv, mid, argc, argv))
+            })
+        }
     }
 
     fn rb_funcall_with_block_kw(
@@ -160,7 +180,12 @@ crate::cext_fn! {
         block: Value,
         kw: c_int,
     ) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(super::call::rb_funcall_with_block(recv, mid, argc, argv, block))) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(super::call::rb_funcall_with_block(recv, mid, argc, argv, block))
+            })
+        }
     }
 
     /// `rb_check_funcall(recv, mid, argc, argv)`: call, or answer `Qundef`
@@ -183,7 +208,12 @@ crate::cext_fn! {
         argv: *const Value,
         kw: c_int,
     ) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_check_funcall(recv, mid, argc, argv))) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(rb_check_funcall(recv, mid, argc, argv))
+            })
+        }
     }
 
     /// `rb_call_super(argc, argv)`: MRI walks the frame stack for the method
@@ -201,7 +231,12 @@ crate::cext_fn! {
     }
 
     fn rb_call_super_kw(argc: c_int, argv: *const Value, kw: c_int) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_call_super(argc, argv))) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(rb_call_super(argc, argv))
+            })
+        }
     }
 
     // ---- yielding --------------------------------------------------------
@@ -310,7 +345,12 @@ crate::cext_fn! {
         block: Value,
         kw: c_int,
     ) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(super::misc::rb_proc_call_with_block(p, argc, argv, block))) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(super::misc::rb_proc_call_with_block(p, argc, argv, block))
+            })
+        }
     }
 
     // ---- Method objects --------------------------------------------------
@@ -322,7 +362,12 @@ crate::cext_fn! {
     }
 
     fn rb_method_call_kw(argc: c_int, argv: *const Value, m: Value, kw: c_int) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_method_call(argc, argv, m))) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(rb_method_call(argc, argv, m))
+            })
+        }
     }
 
     fn rb_method_call_with_block(argc: c_int, argv: *const Value, m: Value, block: Value) -> Value {
@@ -342,7 +387,12 @@ crate::cext_fn! {
         block: Value,
         kw: c_int,
     ) -> Value {
-        unsafe { with_keywords(argc, argv, kw, |argc, argv| Ok(rb_method_call_with_block(argc, argv, m, block))) }
+        // SAFETY: the extension's own arguments, passed on.
+        unsafe {
+            with_keywords(argc, argv, kw, |argc, argv| {
+                Ok(rb_method_call_with_block(argc, argv, m, block))
+            })
+        }
     }
 
     /// `rb_method_boundp(klass, id, ex)`: is the method defined? `ex` nonzero
