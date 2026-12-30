@@ -71,6 +71,44 @@ pub fn check_send(
     }
 }
 
+/// `recv.respond_to?(name)`, by the program's own `respond_to?` if it wrote
+/// one.
+fn asks_respond_to(recv: &RubyValue, name: Symbol) -> Result<bool, Signal> {
+    if defines_hook(recv, wk::respond_to()) {
+        let args = [RubyValue::Symbol(name)];
+        return Ok(send_value(recv, wk::respond_to(), &args, None)?.truthy());
+    }
+    responds_to_or_missing(recv, name, false)
+}
+
+/// What a pattern takes apart: `recv` itself where `name` is the built-in
+/// method of an Array or a Hash (`plain`), otherwise what `recv.name(*args)`
+/// answers, or `None` when `recv` says it has no such method.
+pub(crate) fn deconstruct(
+    recv: &RubyValue,
+    plain: bool,
+    name: Symbol,
+    args: impl FnOnce() -> Vec<RubyValue>,
+) -> Result<Option<RubyValue>, Signal> {
+    let gates = crate::runtime_meta::gates();
+    if plain
+        && (!crate::runtime_meta::gates_cache_off(gates, recv.class_id())
+            || !(user_hook(recv, name) || defines_hook(recv, wk::respond_to())))
+    {
+        return Ok(Some(recv.clone()));
+    }
+    if !asks_respond_to(recv, name)? {
+        return Ok(None);
+    }
+    let answer = send_value(recv, name, &args(), None)?;
+    // An instance of a subclass of Array or Hash wraps the plain one.
+    let wrapped = match &answer {
+        RubyValue::Object(o) => o.builtin_payload(),
+        _ => None,
+    };
+    Ok(Some(wrapped.unwrap_or(answer)))
+}
+
 /// The `(class, name)` pairs known to have neither the method nor a hook, so
 /// that `each { |a, b| }` over Strings does not walk the ancestry three times
 /// for each element. One slot per hash, last writer wins.

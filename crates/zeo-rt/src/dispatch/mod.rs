@@ -44,6 +44,7 @@ pub use caches::{
     send_value_vcall_cached,
 };
 pub use check_call::check_send;
+pub(crate) use check_call::deconstruct;
 pub(crate) use classmeta::{box_of_surrogate_class, box_surrogate_class, highest_compile_time_box};
 pub use classmeta::{
     class_frozen, class_id_by_name, class_is_module, class_is_refinement, class_set_frozen,
