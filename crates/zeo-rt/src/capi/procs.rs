@@ -193,9 +193,16 @@ pub unsafe extern "C" fn zeo_rt_cell_release(cell: *mut Cell) {
 /// The cell's current value, cloned out.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_cell_load(cell: *mut Cell, out: *mut RubyValue) {
-    let v = unsafe { &*cell }.lock().clone();
-    super::leakcheck::created(&v);
-    unsafe { out.write(v) };
+    // SAFETY: `cell` is live and `out` is writable. While one Ruby thread
+    // exists nobody can hold this lock but this thread, which holds it only
+    // across a copy, so the value is read without taking it.
+    unsafe {
+        match crate::gvl::sole_thread() {
+            true => (*(*cell).data_ptr()).clone_to(out),
+            false => (*cell).lock().clone_to(out),
+        }
+        super::leakcheck::created(&*out);
+    }
 }
 
 /// Store the value moved from `v` into the cell.
@@ -203,7 +210,13 @@ pub unsafe extern "C" fn zeo_rt_cell_load(cell: *mut Cell, out: *mut RubyValue) 
 pub unsafe extern "C" fn zeo_rt_cell_store(cell: *mut Cell, v: *mut RubyValue) {
     super::leakcheck::consumed(unsafe { &*v });
     let value = unsafe { std::ptr::read(v) };
-    let old = std::mem::replace(&mut *unsafe { &*cell }.lock(), value);
+    // SAFETY: as in `zeo_rt_cell_load`.
+    let old = unsafe {
+        match crate::gvl::sole_thread() {
+            true => std::ptr::replace((*cell).data_ptr(), value),
+            false => std::mem::replace(&mut *(*cell).lock(), value),
+        }
+    };
     // Dropped OUTSIDE the lock: releasing an object graph can reach other
     // cells, never this one -- but keeping the guard narrow costs nothing.
     drop(old);

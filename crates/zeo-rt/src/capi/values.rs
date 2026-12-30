@@ -20,7 +20,7 @@ pub unsafe extern "C" fn zeo_rt_release(v: *mut RubyValue) {
     super::leakcheck::check_not_poisoned(v, "zeo_rt_release");
     debug_tag_check(v);
     super::leakcheck::consumed(unsafe { &*v });
-    unsafe { std::ptr::drop_in_place(v) };
+    unsafe { RubyValue::release(v) };
     super::leakcheck::poison(v);
 }
 

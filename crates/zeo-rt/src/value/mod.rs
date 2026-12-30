@@ -84,7 +84,6 @@ pub fn weak_owner(v: &RubyValue) -> Option<WeakOwner> {
 // numbers: immediates (no `Arc` payload -- a plain 24-byte copy) below
 // `FIRST_HEAP_TAG` (16), heap variants from 16, source order within each
 // band.
-#[derive(Clone)]
 #[repr(C, u8)]
 pub enum RubyValue {
     Nil = 0,
@@ -154,6 +153,148 @@ pub enum RubyValue {
     /// `zeo_abi::RUNTIME_CLASS_ID_BASE`), which those same accessors
     /// consult. A runtime class's instances are `runtime_meta::DynObject`s.
     Class(ClassId) = 5,
+}
+
+impl RubyValue {
+    /// The reference count of a value whose count may be moved without a
+    /// locked instruction, which is a value of the kinds only Ruby threads
+    /// hold while there is one Ruby thread.
+    ///
+    /// Those threads are what [`crate::gvl::sole_thread`] answers for, and it
+    /// is cleared before a second one starts. The threads the runtime starts
+    /// for itself (the timer, the signal waker) hold no value of these kinds;
+    /// a `Thread`, `Queue` or `Fiber` handle is left out because they may.
+    #[inline(always)]
+    fn plain_count(&self) -> Option<&std::sync::atomic::AtomicUsize> {
+        use zeo_abi::abi::ValueTag;
+        const FIRST: u8 = ValueTag::BigInt as u8;
+        const LAST: u8 = ValueTag::MatchData as u8;
+        if self.tag_byte().wrapping_sub(FIRST) > LAST - FIRST || !crate::gvl::sole_thread() {
+            return None;
+        }
+        // SAFETY: the payload of each kind in that range is one `Arc`, thin
+        // or fat, whose first word points at the counts, the strong one first
+        // (`every_plain_count_is_the_strong_count` holds both to that).
+        unsafe {
+            Some(
+                &**std::ptr::from_ref(self)
+                    .cast::<*const std::sync::atomic::AtomicUsize>()
+                    .add(1),
+            )
+        }
+    }
+
+    /// Drop the value at `v` in place, without a locked instruction where the
+    /// count allows it and somebody else still holds the value.
+    ///
+    /// # Safety
+    /// `v` holds a live value, which is gone afterwards.
+    #[inline(always)]
+    pub(crate) unsafe fn release(v: *mut RubyValue) {
+        use std::sync::atomic::Ordering::Relaxed;
+        // SAFETY: the contract above.
+        unsafe {
+            if let Some(count) = (*v).plain_count() {
+                let n = count.load(Relaxed);
+                if n > 1 {
+                    count.store(n - 1, Relaxed);
+                    return;
+                }
+            }
+            std::ptr::drop_in_place(v);
+        }
+    }
+
+    /// Move the value at `src` to `out`, a word at a time.
+    ///
+    /// Rust writes a value as a one-byte tag and an eight-byte payload, and
+    /// copies one with a sixteen-byte load. A load wider than the stores it
+    /// covers cannot be answered from the store buffer, so a copy right after
+    /// the write waits for both to reach the cache: a third of the time a
+    /// cached built-in call took. The tag goes out as a whole word because
+    /// emitted code reads it as one.
+    ///
+    /// # Safety
+    /// `src` is a live value the caller gives up, or whose count already
+    /// stands for both, and `out` is writable.
+    #[inline(always)]
+    pub(crate) unsafe fn move_to(src: *const RubyValue, out: *mut RubyValue) {
+        type Word = std::mem::MaybeUninit<u64>;
+        let (from, to) = (src.cast::<Word>(), out.cast::<Word>());
+        // SAFETY: a value is three words, the tag the first byte of the first
+        // and nothing in the rest of it; volatile keeps the two loads from
+        // being joined into the wide one.
+        unsafe {
+            to.write(Word::new(u64::from((*src).tag_byte())));
+            to.add(1).write(from.add(1).read_volatile());
+            to.add(2).write(from.add(2).read_volatile());
+        }
+    }
+
+    /// Write a second reference to this value at `out`: a clone, without the
+    /// stop on the way that returning one makes.
+    ///
+    /// # Safety
+    /// `out` is writable.
+    #[inline(always)]
+    pub(crate) unsafe fn clone_to(&self, out: *mut RubyValue) {
+        use std::sync::atomic::Ordering::Relaxed;
+        // SAFETY: the count taken here stands for the value at `out`.
+        unsafe {
+            if self.tag_byte() >= zeo_abi::abi::FIRST_HEAP_TAG {
+                match self.plain_count() {
+                    Some(count) => count.store(count.load(Relaxed) + 1, Relaxed),
+                    None => std::mem::forget(self.clone_locked()),
+                }
+            }
+            RubyValue::move_to(self, out);
+        }
+    }
+
+    #[inline(never)]
+    fn clone_locked(&self) -> RubyValue {
+        match self {
+            RubyValue::Nil => RubyValue::Nil,
+            RubyValue::Bool(b) => RubyValue::Bool(*b),
+            RubyValue::Int(i) => RubyValue::Int(*i),
+            RubyValue::Float(f) => RubyValue::Float(*f),
+            RubyValue::Symbol(s) => RubyValue::Symbol(*s),
+            RubyValue::Class(c) => RubyValue::Class(*c),
+            RubyValue::BigInt(p) => RubyValue::BigInt(p.clone()),
+            RubyValue::Rational(p) => RubyValue::Rational(p.clone()),
+            RubyValue::Complex(p) => RubyValue::Complex(p.clone()),
+            RubyValue::Str(p) => RubyValue::Str(p.clone()),
+            RubyValue::Array(p) => RubyValue::Array(p.clone()),
+            RubyValue::Hash(p) => RubyValue::Hash(p.clone()),
+            RubyValue::Range(p) => RubyValue::Range(p.clone()),
+            RubyValue::Object(p) => RubyValue::Object(p.clone()),
+            RubyValue::Proc(p) => RubyValue::Proc(p.clone()),
+            RubyValue::Regexp(p) => RubyValue::Regexp(p.clone()),
+            RubyValue::MatchData(p) => RubyValue::MatchData(p.clone()),
+            RubyValue::Fiber(p) => RubyValue::Fiber(p.clone()),
+            RubyValue::Enumerator(p) => RubyValue::Enumerator(p.clone()),
+            RubyValue::Yielder(p) => RubyValue::Yielder(p.clone()),
+            RubyValue::Thread(p) => RubyValue::Thread(p.clone()),
+            RubyValue::Mutex(p) => RubyValue::Mutex(p.clone()),
+            RubyValue::Queue(p) => RubyValue::Queue(p.clone()),
+            RubyValue::Ractor(p) => RubyValue::Ractor(p.clone()),
+        }
+    }
+}
+
+/// What `derive` would write, except that a copy which owns nothing is a
+/// copy, and a count is moved the cheap way where [`RubyValue::plain_count`]
+/// allows it.
+impl Clone for RubyValue {
+    #[inline]
+    fn clone(&self) -> RubyValue {
+        let mut copy = std::mem::MaybeUninit::uninit();
+        // SAFETY: `copy` is writable, and written before it is read.
+        unsafe {
+            self.clone_to(copy.as_mut_ptr());
+            copy.assume_init()
+        }
+    }
 }
 
 // Hand-written rather than `#[derive(Debug)]`: `Object`'s payload is
@@ -808,6 +949,13 @@ impl RubyValue {
             // (or share the same placeholder approximation).
             other => other.display_with(seen)?,
         })
+    }
+
+    /// The variant's number, `zeo_abi::abi::ValueTag`'s.
+    #[inline(always)]
+    pub(crate) fn tag_byte(&self) -> u8 {
+        // SAFETY: `repr(C, u8)` puts the discriminant in the first byte.
+        unsafe { *std::ptr::from_ref(self).cast::<u8>() }
     }
 
     /// This value's runtime class -- the UNIVERSAL counterpart to
@@ -2427,6 +2575,65 @@ mod abi_layout {
         for v in [&RubyValue::Nil, &b, &i, &f, &s, &c] {
             assert!(tag(v) < abi::FIRST_HEAP_TAG);
         }
+    }
+
+    /// `plain_count` reads an `Arc`'s count through the value's first payload
+    /// word. One value of every kind it answers for, counted both ways.
+    #[test]
+    fn every_plain_count_is_the_strong_count() {
+        use crate::compiled_object::{ClassLayout, CompiledObject};
+        crate::gvl::reset_thread_flags_for_test();
+        crate::gvl::mark_sole_thread();
+        assert!(crate::gvl::sole_thread());
+        let int = |n: i64| num_bigint::BigInt::from(n);
+        let str = |s: &str| RubyValue::Str(string_new(s.to_string()));
+        let re = crate::regexp::regexp_new("a", false, false, false).unwrap();
+        let caught = crate::regexp::regexp_match(&re, "a", crate::encoding::UTF_8).unwrap();
+        crate::lastmatch::set_last_match(None);
+        let layout: &'static ClassLayout = Box::leak(Box::new(ClassLayout {
+            names: &["@a"],
+            hidden: 0,
+        }));
+        let values = [
+            RubyValue::BigInt(std::sync::Arc::new(int(1) << 80)),
+            crate::builtins::rational::rational_new(int(1), int(3)).unwrap(),
+            crate::complex_from_literal(RubyValue::Int(1)),
+            str("x"),
+            RubyValue::Array(array_new(vec![str("y")])),
+            RubyValue::Hash(hash_new(vec![])),
+            RubyValue::Range(std::sync::Arc::new(crate::builtins::range::RangeData {
+                start: None,
+                end: None,
+                exclusive: false,
+            })),
+            RubyValue::Object(CompiledObject::alloc(ClassId(77), layout)),
+            RubyValue::Regexp(re),
+            caught,
+        ];
+        let strong = |v: &RubyValue| match v {
+            RubyValue::BigInt(p) => std::sync::Arc::strong_count(p),
+            RubyValue::Rational(p) => std::sync::Arc::strong_count(p),
+            RubyValue::Complex(p) => std::sync::Arc::strong_count(p),
+            RubyValue::Str(p) => std::sync::Arc::strong_count(p),
+            RubyValue::Array(p) => std::sync::Arc::strong_count(p),
+            RubyValue::Hash(p) => std::sync::Arc::strong_count(p),
+            RubyValue::Range(p) => std::sync::Arc::strong_count(p),
+            RubyValue::Object(p) => std::sync::Arc::strong_count(p),
+            RubyValue::Regexp(p) => std::sync::Arc::strong_count(p),
+            RubyValue::MatchData(p) => std::sync::Arc::strong_count(p),
+            _ => unreachable!(),
+        };
+        for v in &values {
+            let before = strong(v);
+            assert!(v.plain_count().is_some());
+            let mut copy = std::mem::ManuallyDrop::new(v.clone());
+            assert_eq!(strong(v), before + 1);
+            // SAFETY: `copy` is live and not used again.
+            unsafe { RubyValue::release(&mut *copy) };
+            assert_eq!(strong(v), before);
+        }
+        crate::gvl::clear_sole_thread();
+        assert!(values.iter().all(|v| v.plain_count().is_none()));
     }
 
     #[test]

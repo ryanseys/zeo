@@ -1236,6 +1236,18 @@ pub fn array_get(arr: &RArray, index: i64) -> RubyValue {
         .unwrap_or(RubyValue::Nil)
 }
 
+/// [`array_get`], answered straight into `out`.
+///
+/// # Safety
+/// `out` is writable.
+#[inline(always)]
+pub(crate) unsafe fn array_get_to(arr: &RArray, index: i64, out: *mut RubyValue) {
+    let arr = arr.lock();
+    let at = resolve_index(index, arr.len()).and_then(|i| arr.get(i));
+    // SAFETY: the contract above.
+    unsafe { at.unwrap_or(&RubyValue::Nil).clone_to(out) }
+}
+
 /// Ruby's `Array#[]=`: an index past the current end pads with `nil` up to
 /// it (`a = []; a[3] = :x` gives `[nil, nil, nil, :x]`); a negative index
 /// that's still out of range raises a real `IndexError` -- `false` here,

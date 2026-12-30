@@ -117,12 +117,14 @@ pub unsafe extern "C" fn zeo_rt_array_len(a: *const RubyValue) -> usize {
 /// emitter's Array-tag + Int-tag + gate guard.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_array_aref_int(a: *const RubyValue, i: i64, out: *mut RubyValue) {
-    let v = match unsafe { &*a } {
-        RubyValue::Array(arr) => crate::array_get(arr, i),
-        other => panic!("zeo_rt_array_aref_int on a non-array: {other:?}"),
-    };
-    super::leakcheck::created(&v);
-    unsafe { out.write(v) };
+    // SAFETY: `a` is a live value and `out` is writable.
+    unsafe {
+        match &*a {
+            RubyValue::Array(arr) => crate::value::collections::array_get_to(arr, i, out),
+            other => panic!("zeo_rt_array_aref_int on a non-array: {other:?}"),
+        }
+        super::leakcheck::created(&*out);
+    }
 }
 
 /// `Array#[]=` with a proven-Int index: the row's scalar branch (frozen
@@ -230,12 +232,14 @@ pub unsafe extern "C" fn zeo_rt_sum_finish(
 /// One element, cloned out (`nil` past the end -- Ruby's `[]`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_array_get(a: *const RubyValue, i: usize, out: *mut RubyValue) {
-    let v = match unsafe { &*a } {
-        RubyValue::Array(arr) => arr.lock().get(i).cloned().unwrap_or(RubyValue::Nil),
-        other => panic!("zeo_rt_array_get on a non-array: {other:?}"),
-    };
-    super::leakcheck::created(&v);
-    unsafe { out.write(v) };
+    // SAFETY: `a` is a live value and `out` is writable.
+    unsafe {
+        match &*a {
+            RubyValue::Array(arr) => arr.lock().get(i).unwrap_or(&RubyValue::Nil).clone_to(out),
+            other => panic!("zeo_rt_array_get on a non-array: {other:?}"),
+        }
+        super::leakcheck::created(&*out);
+    }
 }
 
 /// A fresh empty hash.
