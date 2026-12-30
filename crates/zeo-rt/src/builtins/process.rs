@@ -26,6 +26,18 @@ use crate::{RubyValue, Signal};
 use zeo_abi::{ClassId, PROCESS_STATUS_CLASS, PROCESS_TMS_CLASS};
 use zeo_macros::ruby_module;
 
+/// The C library's own `daemon`. The `libc` crate no longer declares it for
+/// Apple targets, where the header marks it deprecated; it is still the call
+/// ruby's `Process.daemon` makes there.
+#[cfg(target_vendor = "apple")]
+mod apple {
+    unsafe extern "C" {
+        /// The plain symbol is the pre-10.5 variant on x86_64.
+        #[cfg_attr(target_arch = "x86_64", link_name = "daemon$1050")]
+        pub(super) fn daemon(nochdir: libc::c_int, noclose: libc::c_int) -> libc::c_int;
+    }
+}
+
 ruby_module! {
     Process = zeo_abi::PROCESS_CLASS;
 
@@ -436,12 +448,12 @@ ruby_module! {
             |v: Option<&RubyValue>| matches!(v, Some(x) if !x.is_nil() && !matches!(x, RubyValue::Bool(false)));
         let nochdir = if truthy(arg1) { 1 } else { 0 };
         let noclose = if truthy(arg2) { 1 } else { 0 };
-        // libc deprecates `daemon` on Apple targets only.
-        #[cfg_attr(
-            target_vendor = "apple",
-            expect(deprecated, reason = "`daemon` is the call ruby's Process.daemon names")
-        )]
-        let ret = unsafe { libc::daemon(nochdir, noclose) };
+        #[cfg(target_vendor = "apple")]
+        use apple::daemon;
+        #[cfg(not(target_vendor = "apple"))]
+        use libc::daemon;
+        // SAFETY: two integers in, and no pointer changes hands.
+        let ret = unsafe { daemon(nochdir, noclose) };
         if ret != 0 {
             return Err(errno_fail("daemon"));
         }
