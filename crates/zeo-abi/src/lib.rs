@@ -74,7 +74,7 @@ pub const ENV_SINGLETON_CLASS: ClassId = ClassId(u32::MAX);
 /// `bootstrap`) and the compiler's compile-time version-gate folding
 /// (`zeo`'s `version_fold`) agree byte-for-byte -- a `RUBY_VERSION < "x"`
 /// guard must fold against the SAME string the running program reports.
-pub const RUBY_VERSION: &str = "4.0.6";
+pub const RUBY_VERSION: &str = "4.1.0";
 
 /// The constants ruby seeds on `Object` before a program's first line runs.
 ///

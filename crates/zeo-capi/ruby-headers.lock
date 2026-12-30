@@ -13,7 +13,7 @@
 # is the GitHub archive of that commit, which is what the compiler fetches.
 
 repo = https://github.com/ruby/ruby
-tag = v4.0.6
-rev = 03b6d3f8898a28604fe6cb00eae3226b821168f4
+tag = v4.1.0
+rev = 149c31e378308005379fb8ccaf649426ebb7a5e1
 subdir = include
-sha256 = 3a16015e70f3c97c062f674e55fc655ae1e244213632adee09412a1b3f0131e2
+sha256 = 32263f0704a0d90ef327407183e64eb0f9bb3f40c5c0209e3fa4bf7e5567930a

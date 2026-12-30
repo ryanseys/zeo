@@ -49,6 +49,7 @@ pub mod log;
 mod method_meta;
 mod mt;
 pub mod pools;
+pub mod prism_ext;
 mod regexp;
 mod release_pool;
 mod symbol;

@@ -6,6 +6,7 @@ use super::recognize::{
     platform_scalar_of, unwrap_freeze, unwrap_parens, word_list_to_syms,
 };
 use crate::lower::PResult;
+use zeo_rt::prism_ext::LocationExt;
 use crate::lower::literals::assemble_i64;
 use ruby_prism::Node;
 

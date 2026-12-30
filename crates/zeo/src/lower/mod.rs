@@ -22,6 +22,7 @@ mod pattern;
 use crate::diagnostics::lower::LowerError;
 use crate::hir::{ArrayElem, Hir, HirNode, KwArg, LastMatch, NodeId, Span, StrPart};
 use ruby_prism::{CallNode, Node, ParseResult};
+use zeo_rt::prism_ext::{LocationExt, diagnostic_text};
 
 pub use literals::encoding_const_name;
 use literals::line_of;
@@ -39,7 +40,7 @@ pub fn parse_and_lower_into(hir: &mut Hir, source: &str) -> PResult<Vec<NodeId>>
     if let Some(err) = result.errors().next() {
         return Err(LowerError::syntax(format!(
             "parse error: {}",
-            err.message()
+            diagnostic_text(&err)
         )));
     }
     let program = result

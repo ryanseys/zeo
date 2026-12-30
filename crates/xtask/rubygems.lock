@@ -11,6 +11,6 @@
 # together with the `rubygems-update` line in `Gemfile.lock`.
 
 repo = https://github.com/rubygems/rubygems
-tag = v4.0.20
-rev = 7f2502dc32b4e10a099c398ad93d2d2534873205
-version = 4.0.20
+tag = v4.1.4
+rev = 0c474184b46a5ee4aeba085c3364751629bfbd80
+version = 4.1.4

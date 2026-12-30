@@ -1153,7 +1153,7 @@ pub(super) fn tag_singleton_body_defs(hir: &mut Hir, ids: &[NodeId]) {
 /// `VERSION` (the value of the runtime `RUBY_VERSION` constant). Mirrors the
 /// loader's hardcoded `RUBY_ENGINE`: zeo compiles to one fixed target, so a
 /// `RUBY_VERSION`-gated definition is statically decidable.
-pub(super) const TARGET_RUBY_VERSION: &str = "4.0.6";
+pub(super) const TARGET_RUBY_VERSION: &str = zeo_abi::RUBY_VERSION;
 
 /// Toplevel constants zeo's runtime ALWAYS defines, so `defined?(C)` is
 /// statically true. Used to pick the live branch of a feature-probe like

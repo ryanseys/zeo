@@ -263,7 +263,7 @@ fn nul_list(field: &str) -> Vec<String> {
 fn parse_body(text: &str) -> Result<Gemspec> {
     let result = ruby_prism::parse(text.as_bytes());
     if let Some(err) = result.errors().next() {
-        return Err(Error::format(format!("parse error: {}", err.message())));
+        return Err(Error::format(format!("parse error: {}", String::from_utf8_lossy(err.message()))));
     }
     let node = result.node();
     let program = node

@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 /// because `Gem.default_dir` joins `rubylibprefix` with that value and the
 /// store has to land where RubyGems will look. `the_store_matches_the_shim`
 /// keeps the two honest.
-pub const RUBY_API_VERSION: &str = "4.0.0";
+pub const RUBY_API_VERSION: &str = "4.1.0";
 
 /// One library to publish as a default gem.
 pub struct DefaultGem<'a> {

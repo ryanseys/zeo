@@ -147,7 +147,7 @@ pub(crate) fn lower_pattern(
             .iter()
             .map(|n| lower_pattern(result, hir, &n))
             .collect::<PResult<Vec<_>>>()?;
-        let post_rest = array_or_find_rest_name(&find.right())?;
+        let post_rest = array_or_find_rest_name(&find.right().as_node())?;
         return Ok(Pattern::Find {
             constant,
             pre_rest,

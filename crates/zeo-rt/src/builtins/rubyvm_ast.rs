@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::dispatch::{RObj, RubyObject};
+use crate::prism_ext::LocationExt;
 use crate::{RubyValue, Signal};
 use zeo_abi::{ClassId, RUBYVM_AST_LOCATION_CLASS, RUBYVM_AST_NODE_CLASS};
 use zeo_macros::{ruby_class, ruby_module};
@@ -651,7 +652,7 @@ mod translate {
         if !error_tolerant && let Some(err) = result.errors().next() {
             return Err(crate::builtins::syntax_error!(
                 "{}",
-                err.message().to_string()
+                crate::prism_ext::diagnostic_text(&err)
             ));
         }
         let mut line_starts = vec![0usize];
@@ -1761,9 +1762,11 @@ mod translate {
         }
 
         if let Some(b) = p.block() {
-            slots[9] = match b.name() {
-                Some(nm) => sym_val(nm.as_slice()),
-                None => {
+            // `&nil` binds nothing: CRuby's slot answers false for it.
+            slots[9] = match b.as_block_parameter_node().map(|b| b.name()) {
+                None => RubyValue::Bool(false),
+                Some(Some(nm)) => sym_val(nm.as_slice()),
+                Some(None) => {
                     anon_local(locals, locals.len(), "&");
                     RubyValue::Symbol(crate::Symbol::intern("&"))
                 }
@@ -2728,7 +2731,7 @@ mod translate {
                 let mid: Vec<P<'_>> = x.requireds().iter().collect();
                 let left = splat_target_of(x.left().expression(), cx);
                 let mid_list = pattern_list(&mid, cx, in_block);
-                let right = splat_target(Some(&x.right()), cx);
+                let right = splat_target(Some(&x.right().as_node()), cx);
                 let (ps, pe) = pattern_span(x.location(), &[&konst, &left, &mid_list, &right]);
                 node(cx, "FNDPTN", ps, pe, vec![konst, left, mid_list, right])
             }
@@ -3559,7 +3562,8 @@ mod translate {
             | P::ItParametersNode { .. }
             | P::KeywordRestParameterNode { .. }
             | P::MatchWriteNode { .. }
-            | P::MissingNode { .. }
+            | P::ErrorRecoveryNode { .. }
+            | P::NoBlockParameterNode { .. }
             | P::NoKeywordsParameterNode { .. }
             | P::NumberedParametersNode { .. }
             | P::OptionalKeywordParameterNode { .. }

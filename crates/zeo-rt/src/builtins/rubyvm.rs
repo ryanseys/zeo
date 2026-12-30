@@ -240,7 +240,7 @@ fn parse_check(src: &str) -> Result<(), Signal> {
     match result.errors().next() {
         Some(err) => Err(crate::builtins::syntax_error!(
             "{}",
-            err.message().to_string()
+            crate::prism_ext::diagnostic_text(&err)
         )),
         None => Ok(()),
     }

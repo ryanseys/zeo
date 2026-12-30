@@ -8,9 +8,7 @@ module Prism
     class Ripper
       # This class mirrors the ::Ripper::SexpBuilder subclass of ::Ripper that
       # returns the arrays of [type, *children].
-      class SexpBuilder < Ripper
-        # :stopdoc:
-
+      class SexpBuilder < Ripper # :nodoc:
         attr_reader :error
 
         private
@@ -22,27 +20,28 @@ module Prism
           e
         end
 
-        def on_heredoc_dedent(val, width)
-          sub = proc do |cont|
-            cont.map! do |e|
-              if Array === e
-                case e[0]
-                when :@tstring_content
-                  e = dedent_element(e, width)
-                when /_add\z/
-                  e[1] = sub[e[1]]
-                end
-              elsif String === e
-                dedent_string(e, width)
+        def dedent_elements(val, width)
+          val.map! do |e|
+            if Array === e
+              case e[0]
+              when :@tstring_content
+                e = dedent_element(e, width)
+              when /_add\z/
+                e[1] = dedent_elements(e[1], width)
               end
-              e
+            elsif String === e
+              dedent_string(e, width)
             end
+            e
           end
-          sub[val]
+        end
+
+        def on_heredoc_dedent(val, width)
+          dedent_elements(val, width)
           val
         end
 
-        events = private_instance_methods(false).grep(/\Aon_/) {$'.to_sym}
+        events = private_instance_methods(false).grep(/\Aon_/) { $'&.to_sym }
         (PARSER_EVENTS - events).each do |event|
           module_eval(<<-End, __FILE__, __LINE__ + 1)
             def on_#{event}(*args)
@@ -65,21 +64,16 @@ module Prism
         remove_method :on_parse_error
         alias on_parse_error on_error
         alias compile_error on_error
-
-        # :startdoc:
       end
 
       # This class mirrors the ::Ripper::SexpBuilderPP subclass of ::Ripper that
       # returns the same values as ::Ripper::SexpBuilder except with a couple of
       # niceties that flatten linked lists into arrays.
-      class SexpBuilderPP < SexpBuilder
-        # :stopdoc:
-
+      class SexpBuilderPP < SexpBuilder # :nodoc:
         private
 
         def on_heredoc_dedent(val, width)
           val.map! do |e|
-            next e if Symbol === e and /_content\z/ =~ e
             if Array === e and e[0] == :@tstring_content
               e = dedent_element(e, width)
             elsif String === e
@@ -113,13 +107,11 @@ module Prism
 
         PARSER_EVENT_TABLE.each do |event, arity|
           if /_new\z/ =~ event and arity == 0
-            alias_method "on_#{event}", :_dispatch_event_new
+            alias_method :"on_#{event}", :_dispatch_event_new
           elsif /_add\z/ =~ event
-            alias_method "on_#{event}", :_dispatch_event_push
+            alias_method :"on_#{event}", :_dispatch_event_push
           end
         end
-
-        # :startdoc:
       end
     end
   end
