@@ -241,6 +241,27 @@ pub fn thread_list() -> Vec<RubyValue> {
         .collect()
 }
 
+/// A forked child has the calling thread alone: every other `Thread` object it
+/// inherited is of a thread that is not there, and dead.
+pub(crate) fn after_fork_in_child() {
+    // `try_lock` throughout: a lock some other thread held at the fork is
+    // never going to be released.
+    let Some(live) = live().try_lock() else {
+        return;
+    };
+    for t in live.iter().filter_map(Weak::upgrade) {
+        if t.is_main || is_current_thread(&t) {
+            continue;
+        }
+        if let Some(mut state) = t.state.try_lock() {
+            let gone = state.replace(ThreadState::Done(Ok(RubyValue::Nil)));
+            // The handle names a thread of the parent's; there is nothing
+            // here to detach.
+            std::mem::forget(gone);
+        }
+    }
+}
+
 /// How many Ruby threads are alive -- main plus every still-running spawned
 /// one. The deadlock verdict's denominator: [`crate::gvl::Gvl::live_members`]
 /// counts only threads that installed a scheduling CONTEXT, and a thread

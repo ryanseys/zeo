@@ -76,7 +76,7 @@ pub(crate) const SIGNAL_TABLE: &[(&str, i32)] = &[
 
 /// `NSIG`: one past the largest signal number. glibc and musl both say 65 with
 /// the realtime signals included; Darwin has 32.
-const NSIG: usize = if cfg!(target_os = "linux") { 65 } else { 32 };
+pub(crate) const NSIG: usize = if cfg!(target_os = "linux") { 65 } else { 32 };
 
 /// Signals a program may not trap at all, because they answer a fault in the
 /// thread that raised them -- plus `SIGVTALRM`, which wakes the main thread.

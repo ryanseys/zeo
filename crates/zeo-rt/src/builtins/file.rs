@@ -1025,6 +1025,50 @@ pub(crate) fn split_mode(mode: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The `open(2)` flags a mode string means (`rb_io_modestr_oflags`).
+pub(crate) fn mode_oflags(mode: &str) -> Result<libc::c_int, Signal> {
+    let invalid = || arg_error!("invalid access mode {mode}");
+    let mut chars = split_mode(mode).0.chars();
+    let (mut access, mut flags) = match chars.next() {
+        Some('r') => (libc::O_RDONLY, 0),
+        Some('w') => (libc::O_WRONLY, libc::O_CREAT | libc::O_TRUNC),
+        Some('a') => (libc::O_WRONLY, libc::O_CREAT | libc::O_APPEND),
+        _ => return Err(invalid()),
+    };
+    for c in chars {
+        match c {
+            'b' | 't' => {}
+            '+' => access = libc::O_RDWR,
+            'x' if mode.starts_with('w') => flags |= libc::O_EXCL,
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(access | flags)
+}
+
+/// `open(2)`, close-on-exec, tried again when a signal interrupts it.
+pub(crate) fn sys_open(
+    path: &std::ffi::CStr,
+    flags: libc::c_int,
+    perm: libc::mode_t,
+) -> std::io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    loop {
+        // SAFETY: a NUL-terminated path; a descriptor that comes back is new
+        // and owned by the `File`.
+        unsafe {
+            let fd = libc::open(path.as_ptr(), flags | libc::O_CLOEXEC, perm as libc::c_uint);
+            if fd >= 0 {
+                return Ok(std::fs::File::from_raw_fd(fd));
+            }
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
 /// A `File.open` mode string (`"r"`, `"w"`, `"a"`, `"r+"`, ... with an
 /// optional `b`/`t` suffix, and an optional `:extenc[:intenc]` tail).
 pub(crate) fn open_options(mode: &str) -> Result<std::fs::OpenOptions, Signal> {
