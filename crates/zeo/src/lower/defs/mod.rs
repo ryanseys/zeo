@@ -1672,7 +1672,9 @@ pub(crate) fn try_lower_definition(
                 .map(Some);
         }
         let name = constant_path_name(&class.constant_path())?;
-        if is_removable(hir, &name) {
+        // A superclass restated over a class the run time made is checked there.
+        let restates = class.superclass().is_some() && reopens_a_runtime_class(hir, &name);
+        if is_removable(hir, &name) || restates {
             let superclass = class.superclass();
             let superclass = superclass.as_ref();
             return lower_removable_definition(result, hir, &name, superclass, false, class.body())

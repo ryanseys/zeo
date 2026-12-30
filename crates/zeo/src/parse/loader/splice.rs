@@ -369,6 +369,11 @@ impl Loader {
                 let mut files = Vec::new();
                 collect_rb_files(&root, &mut files);
                 files.sort();
+                // A sweep lowers by file name, so a class can be reopened before
+                // its definition is seen, and that before the `remove_const`.
+                let sources: Vec<String> =
+                    files.iter().filter_map(|f| read_source(f).ok()).collect();
+                hir.note_removed_consts_of_sweep(&sources);
                 for path in files {
                     let Ok(canonical) = path.canonicalize() else {
                         continue;

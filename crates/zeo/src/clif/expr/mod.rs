@@ -1145,6 +1145,15 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
             );
             literal_block_call(fx, id, receiver, name, args, blk)
         }
+        HirNode::Call {
+            receiver: Some(owner),
+            name,
+            args,
+            ..
+        } if let Some(&is_module) = fx.an.compiler.hir.class_reopens.get(&id) => {
+            let superclass = args.first().map(ArrayElem::node_id);
+            runtime::reopen_class(fx, *owner, &name.clone(), superclass, is_module)
+        }
         // `def obj.x` and `class << obj`, which ask `obj` for nothing.
         HirNode::Call {
             receiver: Some(recv),

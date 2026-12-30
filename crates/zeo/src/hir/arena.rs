@@ -265,6 +265,10 @@ pub struct Hir {
     /// wrote. Ruby opens the singleton class itself there, so neither an
     /// object without the method nor one that redefines it is asked.
     pub singleton_reads: crate::compiler::FSet<NodeId>,
+    /// The calls that stand for `class C < Super` over a constant that holds
+    /// something: the receiver owns it, the call's name is the constant, its
+    /// argument the superclass written. The value says whether it is a `module`.
+    pub class_reopens: crate::compiler::FMap<NodeId, bool>,
     /// Each nested `def`, `eval` and `binding` written inside a method of a
     /// `class << self` body, where a `def` lands on the singleton class.
     pub singleton_homed: crate::compiler::FSet<NodeId>,
@@ -1005,6 +1009,44 @@ impl Hir {
                 // Whether it is defined is the run time's to say as well.
                 let asked = &mut self.loader.unrun_unit_consts;
                 asked.insert(name[..end].to_string());
+            }
+        }
+    }
+
+    /// [`Self::note_removed_consts`] over files that are lowered together, in no
+    /// order the program chose. A subclass of a removable class is made at run
+    /// time too, so a `class Sub` reopening it in another file has to be.
+    pub(crate) fn note_removed_consts_of_sweep(&mut self, sources: &[String]) {
+        for source in sources {
+            self.note_removed_consts(source);
+        }
+        if self.removed_const_names.is_empty() {
+            return;
+        }
+        let base = |path: &str| path.rsplit("::").next().unwrap_or(path).to_string();
+        let headers: Vec<(String, String)> = sources
+            .iter()
+            .flat_map(|source| source.lines())
+            .filter_map(|line| line.trim_start().strip_prefix("class "))
+            .filter_map(|header| header.split_once('<'))
+            .filter_map(|(name, parent)| {
+                let parent = parent
+                    .split([' ', ';', '#'])
+                    .find(|word| !word.is_empty())?;
+                Some((base(name.trim()), base(parent)))
+            })
+            .collect();
+        loop {
+            let known = self.removed_const_names.len();
+            for (name, parent) in &headers {
+                if self.removed_const_names.contains(parent) {
+                    self.removed_const_names.insert(name.clone());
+                    let asked = &mut self.loader.unrun_unit_consts;
+                    asked.insert(name.clone());
+                }
+            }
+            if self.removed_const_names.len() == known {
+                return;
             }
         }
     }

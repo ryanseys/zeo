@@ -362,6 +362,36 @@ pub(super) fn singleton_class_read(fx: &mut Fx, recv: NodeId) -> CResult<Operand
     })
 }
 
+/// See [`crate::hir::Hir::class_reopens`].
+pub(super) fn reopen_class(
+    fx: &mut Fx,
+    owner: NodeId,
+    name: &str,
+    superclass: Option<NodeId>,
+    is_module: bool,
+) -> CResult<Operand> {
+    let owner = pooled_ptr(fx, owner)?;
+    let superclass = match superclass {
+        Some(superclass) => pooled_ptr(fx, superclass)?,
+        None => fx.b.ins().iconst(fx.em.ptr, 0),
+    };
+    let (nptr, nlen) = rodata_name(fx, name);
+    let is_module = fx.b.ins().iconst(types::I8, i64::from(is_module));
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let status = fx.call_status(
+        "zeo_rt_eval_class_open",
+        &[owner, nptr, nlen, superclass, is_module, out],
+    );
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Known(ValueTag::Class as u8),
+    })
+}
+
 /// The value of `id`, which the frame's pool keeps while it is borrowed.
 fn pooled_ptr(fx: &mut Fx, id: NodeId) -> CResult<cranelift_codegen::ir::Value> {
     let op = super::lower_expr(fx, id)?;

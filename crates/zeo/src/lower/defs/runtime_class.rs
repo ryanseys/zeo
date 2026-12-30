@@ -584,7 +584,9 @@ pub(super) fn is_removable(hir: &Hir, name: &str) -> bool {
 /// A class or module some `remove_const` names. Whether the constant holds one
 /// when this definition runs is the run time's to say, and so is which:
 ///
-/// `(const_defined?(:C, false) ? C : C = Class.new(Super)).class_eval { body }`
+/// `(const_defined?(:C, false) ? reopen : C = Class.new(Super)).class_eval { body }`
+///
+/// where `reopen` answers what `C` holds, once it is a class of that `Super`.
 pub(super) fn lower_removable_definition(
     result: &ParseResult,
     hir: &mut Hir,
@@ -608,9 +610,18 @@ pub(super) fn lower_removable_definition(
     let new_class = send(hir, builder, "new", args, None);
     let owner = match &scope {
         Some(scope) => HirNode::ClassRef(scope.clone()),
-        None if hir.writes_at_top_level(&base) => HirNode::ClassRef("Object".to_string()),
+        None if path.is_top_anchored() || hir.writes_at_top_level(&base) => {
+            HirNode::ClassRef("Object".to_string())
+        }
         None => HirNode::SelfRef,
     };
+    let reopened = hir.push(owner.clone());
+    let restated = match superclass {
+        Some(superclass) => vec![ArrayElem::Single(lower_node(result, hir, superclass)?)],
+        None => Vec::new(),
+    };
+    let reopen = send(hir, reopened, &base, restated, None);
+    hir.class_reopens.insert(reopen, is_module);
     let owner = hir.push(owner);
     let own_only = hir.push(HirNode::BoolLit(false));
     let args = vec![
@@ -618,15 +629,15 @@ pub(super) fn lower_removable_definition(
         ArrayElem::Single(own_only),
     ];
     let is_defined = send(hir, owner, "const_defined?", args, None);
+    let scope = scope.or_else(|| path.is_top_anchored().then(|| "Object".to_string()));
     let write = hir.push(HirNode::ConstWrite {
         scope,
         name: base,
         value: new_class,
     });
-    let read = hir.push(HirNode::ClassRef(name.to_string()));
     let class = hir.push(HirNode::If {
         cond: is_defined,
-        then_body: vec![read],
+        then_body: vec![reopen],
         else_body: vec![write],
     });
     let block = lower_runtime_class_body(result, hir, name, Some(name), body)?;
