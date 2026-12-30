@@ -113,6 +113,8 @@ stat/inspect_spec.rb
   File::Stat#inspect produces a nicely formatted description of a File::Stat object
 stat/sticky_spec.rb
   File::Stat#sticky? returns true if the named file has the sticky bit, otherwise false
+stat_spec.rb
+  File.stat returns an error when given missing non-ASCII path
 sticky_spec.rb
   File.sticky? returns true if the named file has the sticky bit, otherwise false
 to_path_spec.rb

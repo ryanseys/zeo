@@ -393,9 +393,7 @@ tr_s_spec.rb
   String#tr_s returns a string processed according to tr with newly duplicate characters removed
   String#tr_s tries to convert each argument to a string using to_str
 tr_spec.rb
-  String#tr raises an ArgumentError when the replacement contains a descending range
-  String#tr raises an ArgumentError when the source contains a descending range
-  String#tr raises an Encoding::CompatibilityError when the encodings are incompatible
+  String#tr raises an ArgumentError when given 1 argument
 uminus_spec.rb
   String#-@ deduplicates frozen strings
 undump_spec.rb
