@@ -451,6 +451,18 @@ pub fn const_names_of(owner_class_id: u32) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Gives the class `to`, a copy of `from`, the constants `from` owns.
+pub(crate) fn copy_constants(from: crate::ClassId, to: crate::ClassId) {
+    for name in const_names_of(from.0) {
+        if let Some(v) = const_get_own(from.0, &name) {
+            const_set(to.0, &name, v);
+            if const_is_private(from.0, &name) {
+                const_set_private(to.0, &[&name], true);
+            }
+        }
+    }
+}
+
 /// Drops `owner`'s OWN binding for `name`, returning it. An inherited
 /// constant is left alone -- `Module#remove_const` only removes its own.
 pub fn const_remove(owner_class_id: u32, name: &str) -> Option<RubyValue> {

@@ -1647,12 +1647,12 @@ pub fn value_singleton_method(recv: &RubyValue, name: Symbol) -> Option<RProc> {
 /// identity (`dup` deliberately never calls this -- it drops the singleton
 /// class, Ruby's rule). The copy is pinned exactly as the original was, so
 /// its identity key stays sound for its lifetime.
-pub fn copy_value_singletons(from: &RubyValue, to: &RubyValue) {
+pub fn copy_value_singletons(from: &RubyValue, to: &RubyValue) -> Result<(), Signal> {
     if !singletons_may_answer(is_live(), from) {
-        return;
+        return Ok(());
     }
     let (Some(fk), Some(tk)) = (value_identity(from), value_identity(to)) else {
-        return;
+        return Ok(());
     };
     let mut copied = false;
     // Each read guard must be DEAD before the matching write lock: a let-chain
@@ -1705,6 +1705,11 @@ pub fn copy_value_singletons(from: &RubyValue, to: &RubyValue) {
         mark_singletons_for(to);
         mark_live();
     }
+    // A class's copy has them from `runtime_class_dup`.
+    if matches!(from, RubyValue::Class(_)) {
+        return Ok(());
+    }
+    watermark::copy_singleton_constants(from, to)
 }
 
 /// The CLASS half of the carry above: `Class#dup`/`#clone` both clone the

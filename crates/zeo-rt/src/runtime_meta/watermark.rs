@@ -720,6 +720,19 @@ pub fn runtime_singleton_class(recv: &RubyValue) -> Result<RubyValue, Signal> {
     Ok(RubyValue::Class(new_id))
 }
 
+/// The constants of `from`'s singleton class, for `to`, a copy of it.
+pub(super) fn copy_singleton_constants(from: &RubyValue, to: &RubyValue) -> Result<(), Signal> {
+    let source = singleton_class_key(from)
+        .and_then(|k| maps().singleton_classes.read().unwrap().get(&k).copied());
+    if let Some(source) = source
+        && !crate::constants::const_names_of(source.0).is_empty()
+        && let RubyValue::Class(copy) = runtime_singleton_class(to)?
+    {
+        crate::constants::copy_constants(source, copy);
+    }
+    Ok(())
+}
+
 /// `SomeModule.dup`/`.clone` -- a real, independent copy: a fresh runtime
 /// module id carrying its own snapshot of the original's OWN instance
 /// methods. Handing the original's handle back instead is silently
@@ -859,11 +872,7 @@ pub fn runtime_class_dup(cid: ClassId, clone: bool) -> Result<RubyValue, Signal>
     // Constants, class-level ivars and class variables are stored outside the
     // overlay entry, keyed by class id -- copied by value, so the two classes
     // diverge from here.
-    for name in crate::constants::const_names_of(cid.0) {
-        if let Some(v) = crate::constants::const_get_own(cid.0, &name) {
-            crate::constants::const_set(id_num, &name, v);
-        }
-    }
+    crate::constants::copy_constants(cid, new_id);
     for name in crate::civars::class_ivar_names(cid.0) {
         let v = crate::civars::class_ivar_get(cid.0, &name);
         crate::civars::class_ivar_set(id_num, &name, v)?;
@@ -874,6 +883,7 @@ pub fn runtime_class_dup(cid: ClassId, clone: bool) -> Result<RubyValue, Signal>
     }
     super::copy_class_extensions(cid, new_id);
     mark_live();
+    copy_singleton_constants(&RubyValue::Class(cid), &RubyValue::Class(new_id))?;
     if clone && crate::dispatch::class_frozen(cid) {
         crate::dispatch::class_set_frozen(new_id);
     }

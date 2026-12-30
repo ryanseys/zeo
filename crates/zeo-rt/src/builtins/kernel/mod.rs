@@ -662,7 +662,7 @@ ruby_module! {
         };
         // `clone` carries the singleton class -- its methods and extended
         // modules -- where `dup` drops it (Ruby's rule).
-        crate::runtime_meta::copy_value_singletons(recv, &copy);
+        crate::runtime_meta::copy_value_singletons(recv, &copy)?;
         if freeze == Some(true) {
             copy.freeze_value()?;
         }
