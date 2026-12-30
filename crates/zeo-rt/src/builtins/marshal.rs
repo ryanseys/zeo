@@ -1439,7 +1439,9 @@ fn enc_from_ivar(name: &str, val: &RubyValue) -> Option<EncodingId> {
 /// `Class.new`/`Struct.new`, a singleton class) has no way to be, so CRuby
 /// refuses to write one rather than emit a reference nothing can resolve.
 fn nameable(cid: crate::ClassId) -> Result<String, Signal> {
-    if let Some(name) = crate::dispatch::class_real_name(cid) {
+    if let Some(name) = crate::dispatch::class_real_name(cid)
+        && !crate::runtime_meta::class_name_is_temporary(cid)
+    {
         return Ok(name);
     }
     let rendered = class_name(cid).unwrap_or_default();

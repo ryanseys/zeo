@@ -73,6 +73,14 @@ fn const_name_arg(v: &RubyValue) -> Result<String, crate::Signal> {
     crate::builtins::convert::to_id_text(v)
 }
 
+/// Whether a name reads as a path of constants: `A`, `A::B`, `::A`.
+fn is_constant_path(name: &str) -> bool {
+    name.strip_prefix("::")
+        .unwrap_or(name)
+        .split("::")
+        .all(crate::dispatch::names::is_const_segment)
+}
+
 /// `wrong constant name`, carrying the name as it was given and the module
 /// that was asked.
 fn wrong_const_name(name: RubyValue, scope: &RubyValue) -> crate::Signal {
@@ -1504,7 +1512,7 @@ ruby_class! {
                 if text.is_empty() {
                     return Err(crate::builtins::arg_error!("empty class/module name"));
                 }
-                if text.contains("::") || text.starts_with(|c: char| c.is_ascii_uppercase()) {
+                if is_constant_path(&text) {
                     return Err(crate::builtins::arg_error!(
                         "the temporary name must not be a constant path to avoid confusion"
                     ));

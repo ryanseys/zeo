@@ -477,6 +477,12 @@ pub fn name_bound_class(owner_class_id: u32, name: &str, cid: crate::ClassId) {
 /// Carry a new name of `owner` into the names of the classes bound under it
 /// that have no lasting name yet.
 pub fn rename_nested_classes(owner: crate::ClassId) {
+    rename_nested_past(owner, &mut vec![owner]);
+}
+
+/// `named` holds the classes this change has named already: a module can be
+/// bound inside itself.
+fn rename_nested_past(owner: crate::ClassId, named: &mut Vec<crate::ClassId>) {
     let nested: Vec<(Box<str>, crate::ClassId)> = CONSTANTS
         .lock()
         .get(&owner.0)
@@ -490,19 +496,23 @@ pub fn rename_nested_classes(owner: crate::ClassId) {
     let Some(path) = crate::dispatch::class_name(owner) else {
         return;
     };
+    let unnamed = crate::dispatch::class_real_name(owner).is_none();
     let lasting = !crate::runtime_meta::class_name_is_temporary(owner);
     for (name, cid) in nested {
-        if !crate::runtime_meta::class_name_is_temporary(cid) {
+        if named.contains(&cid) || !crate::runtime_meta::class_name_is_temporary(cid) {
             continue;
         }
+        named.push(cid);
         let path = format!("{path}::{name}");
-        let renamed = if lasting {
+        let renamed = if unnamed {
+            crate::runtime_meta::set_temporary_class_name(cid, None)
+        } else if lasting {
             crate::runtime_meta::name_runtime_class_if_anonymous(cid, &path)
         } else {
             crate::runtime_meta::set_temporary_class_name(cid, Some(path))
         };
         if renamed {
-            rename_nested_classes(cid);
+            rename_nested_past(cid, named);
         }
     }
 }
