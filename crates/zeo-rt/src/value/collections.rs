@@ -664,9 +664,20 @@ pub fn take_key_raise() -> Option<crate::Signal> {
 }
 
 /// `Ok(v)` unless a user `hash` raised while projecting a key under it.
+/// In line, because a call would copy `r` twice on every built-in call.
+#[inline(always)]
 pub(crate) fn check_key_raise(
     r: Result<RubyValue, crate::Signal>,
 ) -> Result<RubyValue, crate::Signal> {
+    match key_raise_pending() {
+        false => r,
+        true => parked_key_raise(r),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn parked_key_raise(r: Result<RubyValue, crate::Signal>) -> Result<RubyValue, crate::Signal> {
     match take_key_raise() {
         Some(sig) => Err(sig),
         None => r,

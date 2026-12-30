@@ -346,7 +346,7 @@ fn grow_and_push(fr: Frame) {
 /// [`Frame::NO_MARK`] on an empty stack). Moving the whole popped `Frame`
 /// out unconditionally costs bm_fib ~8%; only the tracing path needs more
 /// than the mark.
-#[inline]
+#[inline(always)]
 fn pop_frame_discard() -> u32 {
     STACK.with(|s| {
         let top = s.top.get();
@@ -489,6 +489,39 @@ pub(crate) fn synthetic_c_frame_ids(
     synthetic_c_frame_of(FrameMethod::Ids(owner, sym, class_sep))
 }
 
+/// [`synthetic_c_frame`] for a cached call, which is most of the calls a
+/// program makes. It settles in line the two questions that nearly always
+/// have the same answer, that there is room and that the innermost frame is
+/// some other method, and leaves every other case to the full spelling.
+#[inline(always)]
+pub(crate) fn synthetic_c_frame_hit(label: &'static str) -> CFrameGuard {
+    let pushed = STACK.with(|s| {
+        let top = s.top.get();
+        if top == s.base.get() || top == s.end.get() {
+            return false;
+        }
+        // SAFETY: `base < top < end`, so the slot under `top` is the live
+        // innermost frame and `top` itself is room for one more.
+        unsafe {
+            let innermost = &*top.sub(1);
+            // Labels of two lengths are two labels. A null pointer marks the
+            // ids state, whose `method_len` is no length.
+            if innermost.method_ptr.is_null() || innermost.method_len == label.len() {
+                return false;
+            }
+            let (file, line) = (innermost.file, innermost.line);
+            top.write(Frame::with_label(file, label, line, 0, Frame::NO_MARK));
+            s.top.set(top.add(1));
+        }
+        true
+    });
+    match pushed {
+        true => CFrameGuard(true),
+        false => synthetic_c_frame(label),
+    }
+}
+
+#[inline(never)]
 fn synthetic_c_frame_of(method: FrameMethod) -> CFrameGuard {
     // ONE thread-local access for the whole sequence -- read the innermost
     // frame (caller location + dedupe), write, bump. The original spelling
@@ -530,14 +563,17 @@ fn synthetic_c_frame_of(method: FrameMethod) -> CFrameGuard {
 }
 
 /// [`synthetic_c_frame`]'s guard: pops only what it pushed (a deduped call
-/// pushed nothing). Delegates the pop to [`FrameGuard`]'s own Drop so the
-/// traced-pop path stays in one place.
+/// pushed nothing). The pop asks nothing about tracing: a synthetic frame's
+/// `end_line` is 0, and such a frame fires no event.
 pub struct CFrameGuard(bool);
 
 impl Drop for CFrameGuard {
+    #[inline(always)]
     fn drop(&mut self) {
         if self.0 {
-            drop(FrameGuard(()));
+            // Which answers for an empty stack too: an abandoned fiber's
+            // guards run after its frames were given up.
+            pop_frame_discard();
         }
     }
 }

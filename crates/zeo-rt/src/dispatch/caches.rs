@@ -186,6 +186,174 @@ pub fn send_value_cached(
     })
 }
 
+/// The class of a receiver this file's caches may answer for, read in line
+/// where the tag alone settles it. `None` for a `Class` receiver, as in
+/// [`cacheable_class`].
+#[inline(always)]
+fn hit_class(recv: &RubyValue) -> Option<ClassId> {
+    use zeo_abi::abi::{LAST_HEAP_TAG, ValueTag};
+    /// The tag does not settle it.
+    const ASK: u32 = u32::MAX;
+    const BY_TAG: [u32; LAST_HEAP_TAG as usize + 1] = {
+        let mut t = [ASK; LAST_HEAP_TAG as usize + 1];
+        t[ValueTag::Nil as usize] = zeo_abi::NIL_CLASS.0;
+        t[ValueTag::Int as usize] = zeo_abi::INTEGER_CLASS.0;
+        t[ValueTag::BigInt as usize] = zeo_abi::INTEGER_CLASS.0;
+        t[ValueTag::Float as usize] = zeo_abi::FLOAT_CLASS.0;
+        t[ValueTag::Symbol as usize] = zeo_abi::SYMBOL_CLASS.0;
+        t[ValueTag::Str as usize] = zeo_abi::STRING_CLASS.0;
+        t[ValueTag::Array as usize] = zeo_abi::ARRAY_CLASS.0;
+        t[ValueTag::Hash as usize] = zeo_abi::HASH_CLASS.0;
+        t[ValueTag::Range as usize] = zeo_abi::RANGE_CLASS.0;
+        t
+    };
+    match recv {
+        RubyValue::Object(o) => Some(o.class_id()),
+        RubyValue::Class(_) => None,
+        _ => match BY_TAG[recv.tag_byte() as usize] {
+            ASK => Some(recv.class_id()),
+            id => Some(ClassId(id)),
+        },
+    }
+}
+
+/// A cached send whose site already answered for this class, run straight
+/// into `out`: the call most sends are. `None` leaves everything untouched
+/// for [`send_value_cached`], which is the whole of the rules; this is only
+/// its hit, without the trip through a `Result` that each layer above would
+/// copy out and test again.
+///
+/// # Safety
+/// `argv` is `argc` live values, `blk` is null or an owned block, and `out`
+/// is writable.
+#[inline(always)]
+pub(crate) unsafe fn cached_hit(
+    site: &CallSite,
+    box_id: u32,
+    recv: &RubyValue,
+    argv: *const RubyValue,
+    argc: usize,
+    blk: *mut RubyValue,
+    out: *mut RubyValue,
+) -> Option<i32> {
+    use zeo_abi::abi::STATUS_SIGNAL;
+    let (class, target) = site.hit.get()?;
+    let gates = crate::runtime_meta::gates();
+    if box_id != 0
+        || crate::runtime_meta::gates_moved(gates)
+        || crate::runtime_meta::gates_arity_debug(gates)
+        || hit_class(recv)?.0 != *class
+        || crate::runtime_meta::gates_cache_off(gates, ClassId(*class))
+    {
+        return None;
+    }
+    let raised = |sig| {
+        crate::signal::set_pending(sig);
+        STATUS_SIGNAL
+    };
+    match (target, recv) {
+        (Cached::CObj(f), RubyValue::Object(_)) => {
+            if let Err(sig) = crate::stack_guard::stack_check() {
+                // SAFETY: the caller's block is ours to drop.
+                drop(unsafe { crate::capi::dispatch::call_views(argv, argc, blk) });
+                return Some(raised(sig));
+            }
+            // SAFETY: the contract above is the body's own.
+            Some(unsafe { f(recv, argv, argc, blk, out) })
+        }
+        (Cached::Value(f, label), _) => {
+            if let Err(sig) = crate::stack_guard::stack_check() {
+                // SAFETY: the caller's block is ours to drop.
+                drop(unsafe { crate::capi::dispatch::call_views(argv, argc, blk) });
+                return Some(raised(sig));
+            }
+            let frame = label.map(crate::frames::synthetic_c_frame_hit);
+            match f {
+                ValueImpl::C(f) => {
+                    // SAFETY: the contract above is the body's own.
+                    let status = unsafe { f(recv, argv, argc, blk, out) };
+                    drop(frame);
+                    Some(status_after_keys(status, out))
+                }
+                ValueImpl::Rust(f) => {
+                    // SAFETY: the contract above.
+                    let (args, block) =
+                        unsafe { crate::capi::dispatch::call_views(argv, argc, blk) };
+                    // Written once, by the body, and read in place, which
+                    // handing it to `status_out` would not be: see
+                    // `RubyValue::move_to` for what a copy costs here.
+                    let r = f(recv, args, block);
+                    drop(frame);
+                    let status = match &r {
+                        Ok(v) => {
+                            crate::capi::leakcheck::created(v);
+                            // SAFETY: `r` is forgotten, so this moves the
+                            // answer out of it.
+                            unsafe { RubyValue::move_to(v, out) };
+                            std::mem::forget(r);
+                            zeo_abi::abi::STATUS_OK
+                        }
+                        Err(_) => crate::capi::dispatch::raised_out(r),
+                    };
+                    Some(status_after_keys(status, out))
+                }
+            }
+        }
+        (Cached::IvarRead(slot), RubyValue::Object(o)) if argc == 0 && blk.is_null() => {
+            let v = o.ivar_slot_get(*slot as usize)?;
+            crate::capi::leakcheck::created(&v);
+            // SAFETY: the contract above, and `v` is forgotten.
+            unsafe { RubyValue::move_to(&v, out) };
+            std::mem::forget(v);
+            Some(zeo_abi::abi::STATUS_OK)
+        }
+        // A frozen receiver raises, which the long way does.
+        (Cached::IvarWrite(slot), RubyValue::Object(o))
+            if argc == 1 && blk.is_null() && !o.is_frozen() =>
+        {
+            // SAFETY: the contract above.
+            let v = unsafe { &*argv };
+            if o.ivar_slot_set(*slot as usize, v.clone()).is_err() {
+                return None;
+            }
+            crate::capi::leakcheck::created(v);
+            // SAFETY: `out` is writable.
+            unsafe { v.clone_to(out) };
+            Some(zeo_abi::abi::STATUS_OK)
+        }
+        _ => None,
+    }
+}
+
+/// `status`, unless a user `hash` raised while the body projected a key --
+/// what [`with_c_frame`] asks after every built-in row.
+#[inline(always)]
+fn status_after_keys(status: i32, out: *mut RubyValue) -> i32 {
+    match crate::value::collections::key_raise_pending() {
+        false => status,
+        true => key_raise_status(status, out),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn key_raise_status(status: i32, out: *mut RubyValue) -> i32 {
+    let Some(sig) = crate::value::collections::take_key_raise() else {
+        return status;
+    };
+    if status == zeo_abi::abi::STATUS_OK {
+        // SAFETY: an OK status wrote an answer the caller will not take now.
+        let answer = unsafe { std::ptr::read(out) };
+        crate::capi::leakcheck::consumed(&answer);
+    } else {
+        // The parked exception came first, and one of them is all there is
+        // room for.
+        drop(crate::signal::take_pending());
+    }
+    crate::signal::set_pending(sig);
+    zeo_abi::abi::STATUS_SIGNAL
+}
+
 /// [`send_value_cached`] for a VCALL (`foo` bare, argument-less): the same
 /// cache, with the vcall MISS tail -- ruby's "undefined local variable or
 /// method" NameError instead of NoMethodError.
