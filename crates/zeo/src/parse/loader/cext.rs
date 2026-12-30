@@ -166,7 +166,46 @@ impl Loader {
                 library: library.clone(),
             },
         });
+        let ext = &self.native_exts[gem];
+        if let Some(source) = ext
+            .extconfs
+            .get(idx)
+            .and_then(|extconf| ext.gem_dir.join(extconf).parent().map(Path::to_path_buf))
+        {
+            self.demand_c_requires(hir, &source);
+        }
         Ok(Some(loaded_cext(hir, &library, init)))
+    }
+
+    /// Compiles in what the extension's C requires by name.
+    ///
+    /// oj calls `rb_require("date")` and then reads `Date`. No Ruby in the
+    /// program says so, and a library nothing requires is left out of the
+    /// binary, so the run-time require found nothing to load. The C is on
+    /// disk here, and the name is a literal in it.
+    fn demand_c_requires(&mut self, hir: &mut Hir, source: &Path) {
+        for feature in crate::cext::c_requires(source) {
+            // One this compile cannot resolve is the run-time require's
+            // `LoadError` to raise.
+            let Ok(resolved) = self.resolve_require(&feature) else {
+                continue;
+            };
+            if self.builtin_wins(&feature) {
+                hir.activate_feature(canonical_ext_feature(&feature));
+            }
+            let Some((path, package)) = resolved else {
+                continue;
+            };
+            let Ok(canonical) = path.canonicalize() else {
+                continue;
+            };
+            if !self.required.contains(&(0, canonical.clone())) {
+                self.unit_only_targets.insert(canonical.clone());
+                hir.loader
+                    .single_unit_demand
+                    .insert((package, canonical, feature));
+            }
+        }
     }
 
     /// Whether a `require` of `feature` would reach a C extension THIS compile

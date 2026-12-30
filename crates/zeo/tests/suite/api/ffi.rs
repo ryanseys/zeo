@@ -60,6 +60,52 @@ fn a_store_gem_shipping_c_source_is_compiled_and_loaded() {
     assert_eq!(out.stdout, "true\nhello from C\n", "stderr: {}", out.stderr);
 }
 
+/// oj's shape: the C requires a library and reads its class, and no Ruby in
+/// the program names either. A library with a Ruby half (`date`) and one
+/// without (`base64`) take different routes into the binary.
+#[test]
+fn a_library_only_the_c_requires_is_compiled_in() {
+    if !crate::support::have("cc") {
+        eprintln!("skipping: this machine has no C compiler");
+        return;
+    }
+    let store = crate::support::gem_store("ffi");
+    std::fs::write(
+        store.join("gems/nativelib-1.0.0/ext/nativelib/nativelib.c"),
+        r#"#include <ruby.h>
+static VALUE load(const char *feature, const char *name) {
+    rb_require(feature);
+    return rb_const_get(rb_cObject, rb_intern(name));
+}
+void Init_nativelib(void) {
+    VALUE mod = rb_define_module("Nativelib");
+    rb_require("date");
+    rb_require ( "base64" );
+    rb_const_set(mod, rb_intern("FOUND"),
+        rb_ary_new_from_args(2, load("date", "Date"), load("base64", "Base64")));
+}
+"#,
+    )
+    .expect("write the C");
+    let opts = zeo::CompileOptions {
+        gem_paths: vec![store.clone()],
+        lockfile: Some(store.join("Gemfile.lock")),
+        ..Default::default()
+    };
+    let out = crate::support::compile_link_run(
+        "require \"nativelib\"\nday, base = Nativelib::FOUND\n\
+         p day.new(2020, 2, 29).next_year.to_s, base.strict_encode64(\"zeo\")\n",
+        &opts,
+        &[],
+        &[],
+    );
+    assert_eq!(
+        out.stdout, "\"2021-02-28\"\n\"emVv\"\n",
+        "stderr: {}",
+        out.stderr
+    );
+}
+
 /// The build is OUT OF TREE. A gem store is shared and often read only, so a
 /// build that wrote into it would leave one project's artifacts where
 /// another project reads them -- and would dirty this fixture in the repo.

@@ -303,6 +303,34 @@ pub fn build_out_of_tree(
     })
 }
 
+/// The features the C under `dir` names in an `rb_require("...")`, sorted.
+///
+/// A text scan: a call in a comment or behind an `#ifdef` counts too, which
+/// costs that library's code in the binary and nothing else.
+pub fn c_requires(dir: &Path) -> std::collections::BTreeSet<String> {
+    let mut files = Vec::new();
+    collect(dir, dir, &mut files);
+    files
+        .iter()
+        .filter(|f| {
+            let ext = Path::new(f).extension().and_then(|e| e.to_str());
+            matches!(ext, Some("c" | "cc" | "cpp" | "cxx" | "h" | "hpp"))
+        })
+        .filter_map(|f| std::fs::read(dir.join(f)).ok())
+        .flat_map(|bytes| {
+            String::from_utf8_lossy(&bytes)
+                .split("rb_require")
+                .skip(1)
+                .filter_map(|after| {
+                    let arg = after.trim_start().strip_prefix('(')?.trim_start();
+                    let name = arg.strip_prefix('"')?.split('"').next()?;
+                    Some(name.to_string())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// How many compiles to run at once.
 ///
 /// The same width the rest of zeo's build uses, and bounded the same way: a
