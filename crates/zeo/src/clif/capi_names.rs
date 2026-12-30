@@ -248,6 +248,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: Some(I32),
     },
     CapiSig {
+        name: "zeo_rt_const_defined_cref_in",
+        params: &[Ptr, Usize, Ptr, Usize, Ptr, Usize, U32],
+        ret: Some(I8),
+    },
+    CapiSig {
         name: "zeo_rt_const_get_at",
         params: &[U32, Ptr, Usize, Ptr],
         ret: Some(I32),
@@ -264,7 +269,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_const_get_cref_in",
-        params: &[Ptr, Ptr, Ptr, Usize, Ptr, Usize, U8, U32, Ptr],
+        params: &[Ptr, Usize, Ptr, Ptr, Usize, Ptr, Usize, U8, U32, Ptr],
         ret: Some(I32),
     },
     CapiSig {

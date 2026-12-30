@@ -59,6 +59,8 @@ pub(crate) fn bump_const_epoch() {
 pub struct ConstSite {
     cached: OnceLock<RubyValue>,
     epoch: AtomicU64,
+    /// The class the value was found from, at a site that runs for several.
+    from: std::sync::atomic::AtomicU32,
 }
 
 impl Default for ConstSite {
@@ -72,7 +74,29 @@ impl ConstSite {
         Self {
             cached: OnceLock::new(),
             epoch: AtomicU64::new(UNFILLED),
+            from: std::sync::atomic::AtomicU32::new(0),
         }
+    }
+
+    /// [`Self::get`] at a site whose lookup starts from a class that can differ
+    /// from one read to the next. It keeps the answer for the first.
+    pub fn get_for(
+        &self,
+        class: u32,
+        resolve: impl FnOnce() -> Option<RubyValue>,
+    ) -> Option<RubyValue> {
+        if self.cached.get().is_some() && self.from.load(Ordering::Acquire) != class {
+            return resolve();
+        }
+        if self.cached.get().is_none() {
+            let filling = self
+                .from
+                .compare_exchange(0, class, Ordering::AcqRel, Ordering::Acquire);
+            if filling.is_err_and(|first| first != class) {
+                return resolve();
+            }
+        }
+        self.get(resolve)
     }
 
     /// `resolve` runs the site's real lookup. It is a closure rather than a

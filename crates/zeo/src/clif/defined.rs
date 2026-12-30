@@ -531,6 +531,9 @@ fn lower_defined_forms(fx: &mut Fx, site: NodeId, inner: NodeId) -> CResult<Oper
     // form swallows it).
     if let HirNode::DynConstRead { scope, name, .. } = &fx.an.compiler.hir[inner] {
         let (scope, name) = (*scope, name.clone());
+        if let Some(hit) = super::consts::const_defined_in(fx, inner, &name)? {
+            return Ok(defined_cond(fx, hit, "constant"));
+        }
         return defined_const_under_runtime_scope(fx, &name, |fx| {
             super::expr::lower_expr(fx, scope)
         });
@@ -722,6 +725,9 @@ fn defined_rest(fx: &mut Fx, site: NodeId, inner: NodeId) -> CResult<Operand> {
             // the answer is a STATIC nil, ahead of every probe below.
             if crate::analyze::constfold::path_root_defined_only_later(&env, inner, &name) {
                 return Ok(defined_static(fx, None));
+            }
+            if let Some(hit) = super::consts::const_defined_in(fx, inner, &name)? {
+                return Ok(defined_cond(fx, hit, "constant"));
             }
             // A positional CLASS answers the scope operator's question -- the
             // name is looked up IN its lexical parent. A value constant a

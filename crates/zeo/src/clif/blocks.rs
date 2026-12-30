@@ -160,6 +160,7 @@ fn mentioned_names(
     let mut stack: Vec<NodeId> = body.to_vec();
     while let Some(id) = stack.pop() {
         hir[id].for_each_child(&mut |c| stack.push(c));
+        stack.extend(hir.runtime_class_reads.get(&id).into_iter().flatten());
         match &hir[id] {
             crate::hir::HirNode::LocalRead(name) => {
                 out.insert(name.clone());
@@ -235,16 +236,11 @@ pub(crate) fn build_proc_rehomed(
             rehomed,
         );
     }
-    build_closure_with(
-        fx,
-        site,
-        &params,
-        &body,
-        false,
-        None,
-        FrameName::Block,
-        rehomed,
-    )
+    let frame = match fx.an.compiler.hir.class_body_blocks.get(&block) {
+        Some(label) => FrameName::Method(label.clone()),
+        None => FrameName::Block,
+    };
+    build_closure_with(fx, site, &params, &body, false, None, frame, rehomed)
 }
 
 /// A lambda literal (`->() {}` and friends): the same closure machinery

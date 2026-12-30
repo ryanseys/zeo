@@ -1145,13 +1145,14 @@ fn lower_class_body_statement(
         // through the per-object desugar would install them on a runtime
         // singleton the compile-time tables never see. Same rule (and same
         // reason) as `def HTTP.version_1_2` -- see `lower::names_enclosing_class`.
-        let is_self = singleton.expression().as_self_node().is_some()
-            || crate::lower::names_enclosing_class(hir, &singleton.expression());
+        let is_self = (singleton.expression().as_self_node().is_some()
+            || crate::lower::names_enclosing_class(hir, &singleton.expression()))
+            && !hir.is_in_runtime_class_body();
         if !is_self {
             // `class << obj` on a NON-`self` receiver: each `def` in
             // the body is a per-object singleton method (see
-            // `desugar_singleton_class_defs`).
-            out.extend(desugar_singleton_class_defs(result, hir, &singleton)?);
+            // `lower_singleton_class`).
+            out.push(lower_singleton_class(result, hir, &singleton)?);
             return Ok(());
         }
         // A `class << self` among the statements of ANOTHER `class << self`
@@ -1677,8 +1678,7 @@ pub(crate) fn try_lower_definition(
         if is_removable(hir, &name) || restates {
             let superclass = class.superclass();
             let superclass = superclass.as_ref();
-            return lower_removable_definition(result, hir, &name, superclass, false, class.body())
-                .map(Some);
+            return lower_runtime_class(result, hir, &name, superclass, class.body()).map(Some);
         }
         // A superclass that isn't a constant path (`class Point <
         // Struct.new(:x, :y)`) names a class that only comes into existence at
@@ -1778,8 +1778,7 @@ pub(crate) fn try_lower_definition(
         }
         let name = constant_path_name(&module.constant_path())?;
         if is_removable(hir, &name) {
-            return lower_removable_definition(result, hir, &name, None, true, module.body())
-                .map(Some);
+            return lower_runtime_module(result, hir, &name, module.body()).map(Some);
         }
         // The module half of the runtime-scope route above.
         if runtime_scoped_definition(hir, &name)
@@ -1948,17 +1947,7 @@ pub(crate) fn try_lower_definition(
         {
             return Ok(Some(def));
         }
-        let stmts = desugar_singleton_class_defs(result, hir, &singleton)?;
-        let seq = hir.push(HirNode::Seq(stmts));
-        // The body's own `singleton class` frame, as in the class-body
-        // mapping -- one whole `Seq` rather than a run of statements, since
-        // this route keeps them together. Consulted only where the `Seq`
-        // lands as a body STATEMENT; in expression position it is inert.
-        hir.push_span(crate::lower::span_of(hir, node));
-        let anchor = hir.push(HirNode::NilLit);
-        hir.pop_span();
-        hir.singleton_frame_stmts.insert(seq, anchor);
-        return Ok(Some(seq));
+        return lower_singleton_class(result, hir, &singleton).map(Some);
     }
 
     Ok(None)

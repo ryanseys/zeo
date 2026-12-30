@@ -121,6 +121,8 @@ pub(crate) fn const_form_resolves(env: &ConstEnv, id: NodeId) -> Option<bool> {
     let resolved = const_form_in_source(env, id);
     match resolved {
         Some(false) if env.compiler.hir.mode.is_eval() => None,
+        // A class the run time builds, or its parent, may well have it.
+        Some(false) if env.compiler.hir.runtime_class_reads.contains_key(&id) => None,
         _ => resolved,
     }
 }

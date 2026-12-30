@@ -73,6 +73,7 @@ capi_symbols!(
     numeric::zeo_rt_complex_lit,
     objects::zeo_rt_conceal_class,
     objects::zeo_rt_conditional_class_ref,
+    objects::zeo_rt_const_defined_cref_in,
     objects::zeo_rt_const_get_at,
     objects::zeo_rt_const_get_cref,
     objects::zeo_rt_const_get_cref_cached,

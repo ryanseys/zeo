@@ -299,11 +299,18 @@ pub struct Hir {
     /// The classes the `begin ... rescue` statements being lowered define
     /// twice, under different parents. See `lower::defs::rival_parents`.
     pub rival_parent_classes: Vec<String>,
-    /// A bare constant read written in the body of a class the run time
-    /// builds (`class C < expr`), mapped to the expression that answers that
-    /// class. What the read means is decided at codegen: a name nothing
-    /// static answers may be a constant the class INHERITS.
-    pub runtime_class_reads: crate::compiler::FMap<NodeId, NodeId>,
+    /// A bare constant read (or `Module.nesting`) written in the body of a class
+    /// the run time builds, mapped to expressions that answer that class and the
+    /// ones like it around it, innermost first. What the read means is decided
+    /// at codegen: a name nothing at compile time answers is looked up there
+    /// before the scopes the compiler knows.
+    pub runtime_class_reads: crate::compiler::FMap<NodeId, Vec<NodeId>>,
+    /// The blocks that are the body of such a class, with ruby's name for the
+    /// frame: `<class:C>`, `<module:M>` or `singleton class`.
+    pub class_body_blocks: crate::compiler::FMap<NodeId, String>,
+    /// What a backtrace calls each `def` in such a body: `Outer::C#m`, `C.m`,
+    /// or `m` alone for a method of an object that is no class.
+    pub runtime_def_labels: crate::compiler::FMap<NodeId, String>,
     /// Every `using` that can activate something, and how far it reaches.
     pub(crate) using_sites: Vec<crate::lower::defs::UsingSite>,
     /// The source between a `class`/`module` header and its `end`, for a
@@ -422,6 +429,10 @@ pub struct Hir {
     /// singleton, one level beyond the enclosing-class retagging -- see
     /// [`in_singleton_body`](Self::in_singleton_body).
     in_singleton_body: bool,
+    /// Whether the class body being lowered runs as a block of a class the run
+    /// time builds. See
+    /// [`in_runtime_class_body`](Self::in_runtime_class_body).
+    in_runtime_class_body: bool,
     /// How many `def` bodies enclose the node being lowered -- see
     /// [`is_in_def_body`](Self::is_in_def_body).
     def_depth: u32,
@@ -839,6 +850,20 @@ impl Hir {
         out
     }
 
+    /// Lowers `body` as the body of a class only the run time knows. No
+    /// compile-time class is its `self`, so a `class << self` in it is
+    /// `class << obj`.
+    pub(crate) fn in_runtime_class_body<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.in_runtime_class_body, true);
+        let out = body(self);
+        self.in_runtime_class_body = saved;
+        out
+    }
+
+    pub(crate) fn is_in_runtime_class_body(&self) -> bool {
+        self.in_runtime_class_body
+    }
+
     /// Claims the right to emit the inline-array proxy classes: true for the
     /// FIRST `FFI::Struct` in the program with an array field, false for every
     /// one after it. They are one pair of classes per program, and redefining
@@ -867,7 +892,7 @@ impl Hir {
     }
 
     /// Lowers `body` outside any `class << self` run -- see `in_class_body`
-    /// and `desugar_singleton_class_defs`, the two constructs that end one.
+    /// and `lower_singleton_class`, the two constructs that end one.
     pub(crate) fn end_singleton_body<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
         let saved = std::mem::replace(&mut self.in_singleton_body, false);
         let out = body(self);
@@ -1115,6 +1140,10 @@ impl std::ops::Index<NodeId> for Hir {
         &self.nodes[id.0 as usize]
     }
 }
+
+/// What the local that holds the class of a run-time class body starts with. No
+/// name of the program's own has it, and a `def` in that body can read it.
+pub const CREF_LOCAL: &str = "__cref";
 
 /// What a constant name binds to in one lexical scope -- see
 /// [`Hir::const_binding_in_scope`].

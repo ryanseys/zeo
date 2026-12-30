@@ -269,7 +269,7 @@ pub(super) fn plain_call(
     name: String,
     args: Vec<ArrayElem>,
 ) -> CResult<Operand> {
-    if let Some(op) = crate::clif::boxes::module_nesting(fx, receiver, &name, &args)? {
+    if let Some(op) = crate::clif::boxes::module_nesting(fx, id, receiver, &name, &args)? {
         return Ok(op);
     }
     if let Some(op) = crate::clif::boxes::box_current(fx, receiver, &name, &args)? {

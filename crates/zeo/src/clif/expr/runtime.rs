@@ -136,9 +136,11 @@ pub(super) fn runtime_def(
         };
         // A CLASS method's frame separator is `.`, an instance method's `#`.
         let sep = if is_class_method { '.' } else { '#' };
-        crate::clif::blocks::FrameName::Method(match owner {
-            Some(owner) => format!("{owner}{sep}{name}"),
-            None => format!("Object{sep}{name}"),
+        let label = fx.an.compiler.hir.runtime_def_labels.get(&id);
+        crate::clif::blocks::FrameName::Method(match (label, owner) {
+            (Some(label), _) => label.trim_start_matches([':', '.', '#']).to_string(),
+            (None, Some(owner)) => format!("{owner}{sep}{name}"),
+            (None, None) => format!("Object{sep}{name}"),
         })
     } else {
         crate::clif::blocks::FrameName::Block

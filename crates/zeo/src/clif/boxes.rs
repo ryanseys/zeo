@@ -375,6 +375,7 @@ pub(super) fn box_current(
 /// outermost-first.
 pub(super) fn module_nesting(
     fx: &mut Fx,
+    site: NodeId,
     receiver: Option<NodeId>,
     name: &str,
     args: &[ArrayElem],
@@ -398,11 +399,19 @@ pub(super) fn module_nesting(
             .collect(),
         None => cref_chain(fx).iter().rev().copied().collect(),
     };
+    let built = fx.an.compiler.hir.runtime_class_reads.get(&site).cloned();
+    let built = built.unwrap_or_default();
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
-    let cap = fx.b.ins().iconst(fx.em.ptr, chain.len() as i64);
+    let cap = (built.len() + chain.len()) as i64;
+    let cap = fx.b.ins().iconst(fx.em.ptr, cap);
     fx.call("zeo_rt_array_new", &[cap, out]);
     fx.owned_created += 1;
+    for class in built {
+        let op = super::expr::lower_expr(fx, class)?;
+        let p = ownership::move_ptr(fx, &op);
+        fx.call("zeo_rt_array_push", &[out, p]);
+    }
     for cid in chain {
         let op = super::consts::class_immediate(fx, cid);
         let p = ownership::move_ptr(fx, &op);

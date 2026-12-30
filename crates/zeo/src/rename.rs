@@ -121,7 +121,11 @@ impl Walker {
     /// pattern bind, ...): collected in pass 1, renamed in pass 2.
     fn bind(&mut self, name: &mut String) {
         if self.collecting {
-            self.names.insert(name.clone());
+            // A class body's own class is no local of the program's, and has
+            // its number in its name.
+            if !name.starts_with(crate::hir::CREF_LOCAL) {
+                self.names.insert(name.clone());
+            }
         } else if self.names.contains(name.as_str()) {
             *name = self.mangled(name);
         }

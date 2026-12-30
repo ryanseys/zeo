@@ -20,8 +20,9 @@ mod pattern;
 mod source;
 
 pub use arena::{
-    ActivatedBundled, ConstBinding, FeatureUnit, Hir, LoadedFile, LocalView, NodeFlag, NodeId,
-    is_implicit_param, is_internal_local, repeated_param_slot, visible_locals, written_param_name,
+    ActivatedBundled, CREF_LOCAL, ConstBinding, FeatureUnit, Hir, LoadedFile, LocalView, NodeFlag,
+    NodeId, is_implicit_param, is_internal_local, repeated_param_slot, visible_locals,
+    written_param_name,
 };
 pub use ffi::{FfiCall, FfiLib, FfiStructLayout, FfiType};
 pub use multi::{MultiTarget, MultiTargetGroup};

@@ -586,7 +586,7 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                 .and_then(|c| c.chain.first().copied())
                 .filter(|_| scope.is_none());
             if scope.is_none() && eval_owner.is_none() {
-                return super::consts::const_read_or_nil(fx, &name);
+                return super::consts::const_read_or_nil(fx, id, &name);
             }
             let owner_class = match scope.as_deref() {
                 Some(s) => match super::boxes::resolve_class_here(fx, s) {
@@ -628,6 +628,9 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
             lenient,
         } => {
             let (scope, name, lenient) = (*scope, name.clone(), *lenient);
+            if let Some(classes) = fx.an.compiler.hir.runtime_class_reads.get(&id).cloned() {
+                return super::consts::own_const_read(fx, &classes, &name, false);
+            }
             let op = lower_expr(fx, scope)?;
             let ptr = ownership::borrow_ptr(fx, &op);
             if op.owned() {

@@ -537,42 +537,9 @@ pub(crate) fn lower_runtime_class(
     superclass: Option<&Node<'_>>,
     body: Option<Node<'_>>,
 ) -> PResult<NodeId> {
-    let parent = match superclass {
-        Some(sc) => {
-            let parent = lower_node(result, hir, sc)?;
-            if let HirNode::ClassRef(n) = &hir[parent]
-                && superclass_is_const_set(hir, &n.clone())
-            {
-                hir.set_flag(parent, crate::hir::NodeFlag::RUNTIME_CONST);
-            }
-            parent
-        }
-        // No `< Super` clause -- reached only by the runtime-SCOPE route
-        // below, where the class itself is ordinary but its namespace is a
-        // constant no compile-time class backs.
-        None => hir.push(HirNode::ClassRef("Object".to_string())),
-    };
-    let block = lower_runtime_class_body(result, hir, name, Some(name), body)?;
-    let class_class = hir.push(HirNode::ClassRef("Class".to_string()));
-    let new_call = hir.push(HirNode::Call {
-        receiver: Some(class_class),
-        name: "new".to_string(),
-        args: vec![ArrayElem::Single(parent)],
-        kwargs: Vec::new(),
-        block: Some(block),
-        block_arg: None,
-        safe: false,
-    });
-    // `class NS::Item < ...` has to write `Item` INSIDE `NS`, not a flat
-    // constant that happens to be spelled `"NS::Item"` -- the latter reads
-    // back only through the identical spelling, and leaves `NS.constants`
-    // empty.
-    let path = crate::constpath::ConstPath::parse(name);
-    Ok(hir.push(HirNode::ConstWrite {
-        scope: path.scope().map(str::to_string),
-        name: path.base().to_string(),
-        value: new_call,
-    }))
+    let block = lower_runtime_class_body(result, hir, name, false, body)?;
+    let class = open_constant(result, hir, name, superclass, false)?;
+    Ok(send(hir, class, "class_eval", Vec::new(), Some(block)))
 }
 
 /// Whether a definition of `name` is one some `remove_const` may take away.
@@ -581,67 +548,97 @@ pub(super) fn is_removable(hir: &Hir, name: &str) -> bool {
     hir.removed_const_names.contains(base) && !zeo_abi::BUILTINS.iter().any(|b| b.name == name)
 }
 
-/// A class or module some `remove_const` names. Whether the constant holds one
-/// when this definition runs is the run time's to say, and so is which:
-///
-/// `(const_defined?(:C, false) ? reopen : C = Class.new(Super)).class_eval { body }`
-///
-/// where `reopen` answers what `C` holds, once it is a class of that `Super`.
-pub(super) fn lower_removable_definition(
+/// The class or module a definition of `name` opens. Whether the constant holds
+/// one when this definition runs is the run time's to say, and so is which.
+fn open_constant(
     result: &ParseResult,
     hir: &mut Hir,
     name: &str,
     superclass: Option<&Node<'_>>,
     is_module: bool,
-    body: Option<Node<'_>>,
 ) -> PResult<NodeId> {
     let path = crate::constpath::ConstPath::parse(name);
-    let (scope, base) = (path.scope().map(str::to_string), path.base().to_string());
+    let base = path.base();
+    // `class NS::Item < ...` writes `Item` inside `NS`.
+    let owner = match path.scope() {
+        Some(scope) => HirNode::ClassRef(scope.to_string()),
+        None if path.is_top_anchored()
+            || (!hir.is_in_runtime_class_body() && hir.writes_at_top_level(base)) =>
+        {
+            HirNode::ClassRef("Object".to_string())
+        }
+        None => HirNode::SelfRef,
+    };
+    let parent = |hir: &mut Hir| {
+        let Some(superclass) = superclass else {
+            return Ok(None);
+        };
+        let parent = lower_node(result, hir, superclass)?;
+        if let HirNode::ClassRef(name) = &hir[parent]
+            && superclass_is_const_set(hir, &name.clone())
+        {
+            hir.set_flag(parent, crate::hir::NodeFlag::RUNTIME_CONST);
+        }
+        Ok(Some(parent))
+    };
+    let scope = path.scope().map(str::to_string);
+    let scope = scope.or_else(|| path.is_top_anchored().then(|| "Object".to_string()));
+    let write = |hir: &mut Hir, value| match scope {
+        None if hir.is_in_runtime_class_body() => HirNode::DynConstWrite {
+            scope: hir.push(HirNode::SelfRef),
+            name: base.to_string(),
+            value,
+        },
+        scope => HirNode::ConstWrite {
+            scope,
+            name: base.to_string(),
+            value,
+        },
+    };
+    open_class(hir, owner, base, parent, is_module, write)
+}
+
+/// `owner.const_defined?(:C, false) ? reopen : write(Class.new(Super))`, where
+/// `reopen` answers what `C` holds, once it is a class of that `Super`.
+fn open_class(
+    hir: &mut Hir,
+    owner: HirNode,
+    base: &str,
+    parent: impl Fn(&mut Hir) -> PResult<Option<NodeId>>,
+    is_module: bool,
+    write: impl FnOnce(&mut Hir, NodeId) -> HirNode,
+) -> PResult<NodeId> {
+    let restated = parent(hir)?.map(ArrayElem::Single).into_iter().collect();
+    let reopened = hir.push(owner.clone());
+    let reopen = send(hir, reopened, base, restated, None);
+    hir.class_reopens.insert(reopen, is_module);
+
     let (builder, args) = if is_module {
         ("Module", Vec::new())
     } else {
-        let parent = match superclass {
-            Some(superclass) => lower_node(result, hir, superclass)?,
+        let parent = match parent(hir)? {
+            Some(parent) => parent,
             None => hir.push(HirNode::ClassRef("Object".to_string())),
         };
         ("Class", vec![ArrayElem::Single(parent)])
     };
     let builder = hir.push(HirNode::ClassRef(builder.to_string()));
     let new_class = send(hir, builder, "new", args, None);
-    let owner = match &scope {
-        Some(scope) => HirNode::ClassRef(scope.clone()),
-        None if path.is_top_anchored() || hir.writes_at_top_level(&base) => {
-            HirNode::ClassRef("Object".to_string())
-        }
-        None => HirNode::SelfRef,
-    };
-    let reopened = hir.push(owner.clone());
-    let restated = match superclass {
-        Some(superclass) => vec![ArrayElem::Single(lower_node(result, hir, superclass)?)],
-        None => Vec::new(),
-    };
-    let reopen = send(hir, reopened, &base, restated, None);
-    hir.class_reopens.insert(reopen, is_module);
+    let write = write(hir, new_class);
+    let write = hir.push(write);
+
     let owner = hir.push(owner);
     let own_only = hir.push(HirNode::BoolLit(false));
     let args = vec![
-        ArrayElem::Single(sym_lit(hir, base.clone())),
+        ArrayElem::Single(sym_lit(hir, base.to_string())),
         ArrayElem::Single(own_only),
     ];
     let is_defined = send(hir, owner, "const_defined?", args, None);
-    let scope = scope.or_else(|| path.is_top_anchored().then(|| "Object".to_string()));
-    let write = hir.push(HirNode::ConstWrite {
-        scope,
-        name: base,
-        value: new_class,
-    });
-    let class = hir.push(HirNode::If {
+    Ok(hir.push(HirNode::If {
         cond: is_defined,
         then_body: vec![reopen],
         else_body: vec![write],
-    });
-    let block = lower_runtime_class_body(result, hir, name, Some(name), body)?;
-    Ok(send(hir, class, "class_eval", Vec::new(), Some(block)))
+    }))
 }
 
 fn send(
@@ -663,30 +660,16 @@ fn send(
 }
 
 /// `module NS::Inner` under a runtime-minted `NS` -- the module twin of
-/// [`lower_runtime_class`], writing `Module.new { body }` instead.
+/// [`lower_runtime_class`].
 pub(super) fn lower_runtime_module(
     result: &ParseResult,
     hir: &mut Hir,
     name: &str,
     body: Option<Node<'_>>,
 ) -> PResult<NodeId> {
-    let block = lower_runtime_class_body(result, hir, name, Some(name), body)?;
-    let module_class = hir.push(HirNode::ClassRef("Module".to_string()));
-    let new_call = hir.push(HirNode::Call {
-        receiver: Some(module_class),
-        name: "new".to_string(),
-        args: Vec::new(),
-        kwargs: Vec::new(),
-        block: Some(block),
-        block_arg: None,
-        safe: false,
-    });
-    let path = crate::constpath::ConstPath::parse(name);
-    Ok(hir.push(HirNode::ConstWrite {
-        scope: path.scope().map(str::to_string),
-        name: path.base().to_string(),
-        value: new_call,
-    }))
+    let block = lower_runtime_class_body(result, hir, name, true, body)?;
+    let module = open_constant(result, hir, name, None, true)?;
+    Ok(send(hir, module, "class_eval", Vec::new(), Some(block)))
 }
 
 /// Whether a definition's NAMESPACE is a constant that mints its class at
@@ -715,17 +698,9 @@ pub(crate) fn lower_runtime_class_reopen(
     name: &str,
     body: Option<Node<'_>>,
 ) -> PResult<NodeId> {
-    let block = lower_runtime_class_body(result, hir, name, Some(name), body)?;
+    let block = lower_runtime_class_body(result, hir, name, false, body)?;
     let target = hir.push(HirNode::ClassRef(name.to_string()));
-    Ok(hir.push(HirNode::Call {
-        receiver: Some(target),
-        name: "class_eval".to_string(),
-        args: Vec::new(),
-        kwargs: Vec::new(),
-        block: Some(block),
-        block_arg: None,
-        safe: false,
-    }))
+    Ok(send(hir, target, "class_eval", Vec::new(), Some(block)))
 }
 
 /// The `(namespace expression, leaf)` of a definition whose NAMESPACE is a
@@ -773,26 +748,23 @@ pub(super) fn lower_scoped_definition(
     body: Option<Node<'_>>,
     superclass: Option<NodeId>,
 ) -> PResult<NodeId> {
-    let block = lower_runtime_class_body(result, hir, &leaf, None, body)?;
+    let is_module = superclass.is_none();
+    let body =
+        hir.in_runtime_class_body(|hir| lower_class_body(result, hir, body, None, Some(&leaf)))?;
+    let frame = FrameNames::of_class(&leaf, is_module, leaf.clone());
+    let block = class_body_block(hir, body, frame, BodyClass::Unnamed)?;
     let (builder, args) = match superclass {
         Some(parent) => ("Class", vec![ArrayElem::Single(parent)]),
         None => ("Module", Vec::new()),
     };
-    let builder_ref = hir.push(HirNode::ClassRef(builder.to_string()));
-    let value = hir.push(HirNode::Call {
-        receiver: Some(builder_ref),
-        name: "new".to_string(),
-        args,
-        kwargs: Vec::new(),
-        block: Some(block),
-        block_arg: None,
-        safe: false,
-    });
-    Ok(hir.push(HirNode::DynConstWrite {
+    let builder = hir.push(HirNode::ClassRef(builder.to_string()));
+    let value = send(hir, builder, "new", args, None);
+    let class = hir.push(HirNode::DynConstWrite {
         scope,
         name: leaf,
         value,
-    }))
+    });
+    Ok(send(hir, class, "class_eval", Vec::new(), Some(block)))
 }
 
 /// The shared body half of the two runtime-class desugars: lowers the class
@@ -802,7 +774,7 @@ fn lower_runtime_class_body(
     result: &ParseResult,
     hir: &mut Hir,
     name: &str,
-    cref: Option<&str>,
+    is_module: bool,
     body: Option<Node<'_>>,
 ) -> PResult<NodeId> {
     // A runtime class body EMITS as an ordinary block, but it IS a class body
@@ -812,111 +784,174 @@ fn lower_runtime_class_body(
     // reflective `class_variable_set` on the built class would NOT have done
     // (two tables, and `Adapter.stopping?` and
     // `Adapter.class_variable_get(:@@stopping)` then disagreed).
-    let body = lower_class_body(result, hir, body, None, Some(name))?;
-    // ... and a block SHARES the enclosing local scope, where a class body has
-    // its own. Renaming what the body assigns restores that: sidekiq's adapter
-    // binds a `callback` lambda in the body and reads it from two nested
-    // blocks, which would otherwise have collided with (or been shadowed by) an
-    // enclosing `callback`. See `rename::isolate_runtime_class_locals`.
-    let seq = hir.nodes().len();
-    crate::rename::isolate_runtime_class_locals(hir, &body, seq);
-    // The body runs as a BLOCK with the new class as `self`, so a statement
-    // that only the static class path can emit (`include`, a visibility
-    // directive, `alias`, a nested class) would reach codegen's "top-level-only
-    // node in expression position" panic. Rewrite each into its runtime
-    // spelling -- a self-send the runtime class receiver serves -- so the class
-    // builds at runtime. See `transform_runtime_class_body`.
-    let body = transform_runtime_class_body(hir, body)?;
-    // The own-name rewrite applies only where the bare name really does name
-    // THIS class: a static constant path (`class Token` in `module JMESPath`,
-    // or a reopen). A runtime-SCOPED definition passes `cref: None`, and there
-    // the leaf names nothing reachable -- `class self::Task` writes onto
-    // whichever object `self` is, so a bare `Task` in its body is the
-    // TOP-LEVEL `Task`, which is the module the body then includes. Rewriting
-    // that to `self` turned `include Task` into `include self`.
-    let own = cref.is_some().then_some(name);
-    rescope_body_constants(hir, cref, own, &body)?;
-    Ok(hir.push(HirNode::Block {
-        params: Box::default(),
-        body,
-    }))
+    let body =
+        hir.in_runtime_class_body(|hir| lower_class_body(result, hir, body, None, Some(name)))?;
+    let frame = FrameNames::of_class(name, is_module, hir.cref_path(name));
+    let class = match hir.is_in_runtime_class_body() {
+        true => BodyClass::Unnamed,
+        false => BodyClass::Named(name),
+    };
+    class_body_block(hir, body, frame, class)
 }
 
-/// Re-points a READ of a constant this body defines at the class the body is
-/// building -- the other half of `transform_runtime_class_body`'s `Const`
-/// rewrite.
+/// What a backtrace calls a class body and the methods it defines.
+pub(super) struct FrameNames {
+    body: String,
+    /// What stands before a method's own name. `::Inner#` and `.` are still to
+    /// follow the name of the class around this one.
+    owner: String,
+}
+
+impl FrameNames {
+    fn of_class(name: &str, is_module: bool, path: String) -> FrameNames {
+        let base = crate::constpath::ConstPath::parse(name).base();
+        let body = match is_module {
+            true => format!("<module:{base}>"),
+            false => format!("<class:{base}>"),
+        };
+        FrameNames {
+            body,
+            owner: format!("{path}#"),
+        }
+    }
+
+    /// `class << object`, where `owner` is what a method of `object` is called
+    /// by: nothing, for an object that is no class.
+    pub(super) fn of_singleton(owner: &str) -> FrameNames {
+        FrameNames {
+            body: "singleton class".to_string(),
+            owner: owner.to_string(),
+        }
+    }
+
+    /// Names the methods defined under `id`, one node of this body.
+    fn label_methods(&self, hir: &mut Hir, id: NodeId) {
+        let path = self.owner.trim_end_matches(['#', '.']);
+        match &hir[id] {
+            HirNode::DefMethod {
+                name,
+                is_class_method,
+                is_def: true,
+                ..
+            } => {
+                let label = match (is_class_method, hir.runtime_def_labels.get(&id)) {
+                    (_, Some(inner)) if inner.starts_with(['.', '#', ':']) => {
+                        format!("{path}{inner}")
+                    }
+                    (_, Some(_)) => return,
+                    (true, None) => format!("{path}.{name}"),
+                    (false, None) => format!("{}{name}", self.owner),
+                };
+                hir.runtime_def_labels.insert(id, label);
+            }
+            _ => {
+                let mut children = Vec::new();
+                hir[id].for_each_child(&mut |child| children.push(child));
+                for child in children {
+                    self.label_methods(hir, child);
+                }
+            }
+        }
+    }
+}
+
+/// How a `def` in a runtime class body names the class it is written in. The
+/// body itself, and any class body in it, reads a local the block opens with.
+#[derive(Clone, Copy)]
+pub(super) enum BodyClass<'a> {
+    /// By the constant that holds it, which a site can cache.
+    Named(&'a str),
+    /// By that local, as the body does.
+    Unnamed,
+}
+
+/// The block that runs `body` as the body of a class only the run time knows,
+/// with that class for its `self`.
+pub(super) fn class_body_block(
+    hir: &mut Hir,
+    body: Vec<NodeId>,
+    frame: FrameNames,
+    class: BodyClass<'_>,
+) -> PResult<NodeId> {
+    // A block SHARES the enclosing local scope, where a class body has its own.
+    // Renaming what the body assigns restores that: sidekiq's adapter binds a
+    // `callback` lambda in the body and reads it from two nested blocks, which
+    // would otherwise have collided with (or been shadowed by) an enclosing
+    // `callback`. See `rename::isolate_runtime_class_locals`.
+    //
+    // The block's own node numbers it, so it has to exist before a nested body
+    // asks for its number.
+    let seq = hir.nodes().len();
+    let block = hir.push(HirNode::NilLit);
+    crate::rename::isolate_runtime_class_locals(hir, &body, seq);
+    // A statement that only the static class path can emit (`include`, a
+    // visibility directive, `alias`, a nested class) would reach codegen's
+    // "top-level-only node in expression position" panic. Rewrite each into its
+    // runtime spelling -- a self-send the runtime class receiver serves -- so
+    // the class builds at runtime. See `transform_runtime_class_body`.
+    let mut body = transform_runtime_class_body(hir, body)?;
+    for &id in &body {
+        frame.label_methods(hir, id);
+    }
+    let local = format!("{}{seq}", crate::hir::CREF_LOCAL);
+    if rescope_body_constants(hir, &local, class, &body) {
+        let me = hir.push(HirNode::SelfRef);
+        body.insert(0, hir.push(HirNode::LocalWrite(local, me)));
+    }
+    hir[block] = HirNode::Block {
+        params: Box::default(),
+        body,
+    };
+    // Lowering marks the blocks the source writes that run under another
+    // `self`; see `NodeFlag::REHOMED_BLOCK`.
+    hir.set_flag(block, crate::hir::NodeFlag::REHOMED_BLOCK);
+    hir.class_body_blocks.insert(block, frame.body);
+    Ok(block)
+}
+
+/// Points the constants read in a runtime class body at the class it builds.
 ///
 /// A bare constant lowers to a `ClassRef` that codegen resolves against the
 /// LEXICALLY-enclosing class, and a runtime class body is a block whose
-/// enclosing class is whatever surrounds it -- `Object` at the top level. The
-/// write moved to the built class, so `Kw::KW` answers from outside while
-/// `def read = KW` still looked on Object and raised `uninitialized constant`.
-/// Before the write moved, both agreed on Object: wrong, but consistent.
+/// enclosing class is whatever surrounds it -- `Object` at the top level. So
+/// `class Kw < expr; KW = 1; def read = KW; end` looked on Object.
 ///
-/// The two positions need different scopes, because they run under different
-/// `self`:
+/// Only the `class` KEYWORD spellings reach here, and all open a real cref.
+/// `Class.new do NAME = v end` is a plain block: its cref is the enclosing one,
+/// so ruby writes `Object::NAME` there and no rewrite is owed.
 ///
-///   IN THE BODY, `self` IS the class, so `SelfRef` is exact -- and it is the
-///   only correct answer, since the constant holding the class is not assigned
-///   until the whole `Name = Class.new(...) { body }` expression finishes.
+/// A class body in this one was rewritten first, so what it defines itself is
+/// no longer spelled as a bare name, and its reads list its own class first.
 ///
-///   IN A `def`, `self` is the receiver, so the class is named through the
-///   constant that holds it. That constant IS bound by the time any such
-///   method can run.
-///
-/// Only the `class` KEYWORD spellings reach here (`class Name < <expr>`, a
-/// reopen, and `class <expr>::Name`), and all open a real cref, which is what
-/// makes this ruby's answer rather than a guess. `Class.new do NAME = v end`
-/// is a plain block: its cref is the enclosing one, so ruby writes
-/// `Object::NAME` there and no rewrite is owed.
-///
-/// `cref: None` is the one shape with no answer for the DEF position: a
-/// runtime-SCOPED definition (`module <expr>::Ns`) is reachable only through
-/// the namespace expression, which cannot be re-evaluated at each read. A
-/// body-defined constant read from inside a `def` is refused there rather than
-/// resolved against the wrong scope -- the body position still works, since
-/// `self` is the class being built.
+/// Answers whether anything reads the class through `local`.
 fn rescope_body_constants(
     hir: &mut Hir,
-    cref: Option<&str>,
-    own: Option<&str>,
+    local: &str,
+    class: BodyClass<'_>,
     body: &[NodeId],
-) -> PResult<()> {
-    // What the body defines, as `transform_runtime_class_body` left it: a
-    // `NAME = value` and a nested `class Inner` both become a `DynConstWrite`
-    // against the body's `self`. A hand-written `self::NAME = v` is the same
-    // statement said out loud, and belongs in the set for the same reason.
-    fn owns(hir: &Hir, id: NodeId) -> Option<String> {
-        match &hir[id] {
-            HirNode::DynConstWrite { scope, name, .. }
-                if matches!(hir[*scope], HirNode::SelfRef) =>
-            {
-                Some(name.clone())
-            }
-            _ => None,
-        }
-    }
+) -> bool {
     // `for_each_child` rather than a hand-rolled walk: it is the exhaustive
     // one, and a missed variant here is a silently unresolved constant.
-    fn walk(hir: &Hir, id: NodeId, in_def: bool, out: &mut Vec<(NodeId, bool)>) {
-        out.push((id, in_def));
-        let in_def = in_def || matches!(hir[id], HirNode::DefMethod { .. });
-        hir[id].for_each_child(&mut |c| walk(hir, c, in_def, out));
+    fn walk(hir: &Hir, id: NodeId, own_def: bool, nested: bool, out: &mut Vec<Site>) {
+        out.push(Site {
+            id,
+            own_def,
+            nested,
+        });
+        let nested = nested || hir.class_body_blocks.contains_key(&id);
+        let own_def = own_def || (!nested && matches!(hir[id], HirNode::DefMethod { .. }));
+        hir[id].for_each_child(&mut |c| walk(hir, c, own_def, nested, out));
     }
 
-    let mut reachable = Vec::new();
+    let mut sites = Vec::new();
     for &id in body {
-        walk(hir, id, false, &mut reachable);
+        walk(hir, id, false, false, &mut sites);
     }
     // `rescue Boom` spells its classes as names, which have no node to
     // re-point. The clause also matches against VALUES, so a name moves there.
-    let begins = reachable
-        .iter()
-        .filter(|&&(id, _)| matches!(hir[id], HirNode::Begin { .. }))
-        .copied()
-        .collect::<Vec<_>>();
-    for (id, in_def) in begins {
-        let HirNode::Begin { rescues, .. } = &mut hir[id] else {
+    for at in 0..sites.len() {
+        let site = sites[at];
+        let HirNode::Begin { rescues, .. } = &mut hir[site.id] else {
             continue;
         };
         let mut rescues = std::mem::take(rescues);
@@ -929,83 +964,118 @@ fn rescope_body_constants(
                     clause.classes.push(class);
                     continue;
                 }
-                let read = hir.push(HirNode::ClassRef(class));
-                clause.splats.push(read);
-                reachable.push((read, in_def));
+                let id = hir.push(HirNode::ClassRef(class));
+                clause.splats.push(id);
+                sites.push(Site { id, ..site });
             }
         }
-        if let HirNode::Begin { rescues: slot, .. } = &mut hir[id] {
+        if let HirNode::Begin { rescues: slot, .. } = &mut hir[site.id] {
             *slot = rescues;
         }
     }
-    let defined: std::collections::HashSet<String> = reachable
-        .iter()
-        .filter_map(|&(id, _)| owns(hir, id))
-        .collect();
-    if defined.is_empty() && own.is_none() && cref.is_none() {
-        return Ok(());
+    // A `NAME = value` in the middle of an expression, which
+    // `transform_runtime_class_body` leaves, writes to the body's class too.
+    let mut uses_local = false;
+    for site in &sites {
+        let HirNode::ConstWrite {
+            scope: None,
+            name,
+            value,
+        } = &hir[site.id]
+        else {
+            continue;
+        };
+        let (name, value) = (name.clone(), *value);
+        let scope = hir.push(HirNode::LocalRead(local.to_string()));
+        hir[site.id] = HirNode::DynConstWrite { scope, name, value };
+        uses_local = true;
     }
-    for (id, in_def) in reachable {
+    // What the body defines, as `transform_runtime_class_body` left it: a
+    // `NAME = value` and a nested `class Inner` both become a `DynConstWrite`
+    // against the body's class. A hand-written `self::NAME = v` is the same
+    // statement said out loud, and belongs in the set for the same reason.
+    let defined: std::collections::HashSet<String> = sites
+        .iter()
+        .filter(|site| !site.nested)
+        .filter_map(|site| match &hir[site.id] {
+            HirNode::DynConstWrite { scope, name, .. }
+                if match &hir[*scope] {
+                    HirNode::SelfRef => true,
+                    HirNode::LocalRead(name) => name == local,
+                    _ => false,
+                } =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for site in sites {
+        let id = site.id;
         // A bare constant is a `ClassRef`, but `Inner.new(...)` keeps its own
         // `New` node with the class as a plain string -- a nested `class Inner`
         // is read that way far more often than as a bare value, so both spell
         // the same rewrite.
         let name = match &hir[id] {
-            HirNode::ClassRef(n) | HirNode::New { class_name: n, .. } => n.clone(),
+            HirNode::ClassRef(n) | HirNode::New { class_name: n, .. } => Some(n.clone()),
+            HirNode::ConstReadOrNil(None, _) => None,
+            HirNode::QualifiedConstRead(scope, n) => Some(format!("{scope}::{n}")),
+            HirNode::ConstWrite {
+                scope: Some(scope),
+                name: n,
+                ..
+            } => Some(format!("{scope}::{n}")),
+            HirNode::Call {
+                receiver: Some(r),
+                name,
+                args,
+                ..
+            } if name == "nesting"
+                && args.is_empty()
+                && matches!(&hir[*r], HirNode::ClassRef(n) if n == "Module") =>
+            {
+                None
+            }
             _ => continue,
         };
-        // The class's OWN name is the same problem one step out. Ruby binds the
-        // constant BEFORE running the body, so `class Token < Struct.new(...)`
-        // may say `Token.new` in its own body -- jmespath's does, and every
-        // `Struct.new` subclass that names itself. zeo assigns it only when the
-        // whole `Name = Class.new(...) { body }` expression finishes, so the
-        // read raised `uninitialized constant`. In the body `self` IS the class,
-        // which is exact; inside a `def` the constant is bound by the time the
-        // method can run, so that read is left to the ordinary lexical path.
-        let is_own = own.is_some_and(|o| o == name);
-        if is_own && in_def {
+        // `Inner::Deep` finds `Inner` as a bare name does. A path the body
+        // defines no part of is left to resolve as it would anywhere.
+        let mut path = name.iter().flat_map(|name| name.split("::"));
+        let head = path.next().unwrap_or_default().to_string();
+        let tail: Vec<String> = path.map(str::to_string).collect();
+        let defines = defined.contains(&head);
+        if !tail.is_empty() && !defines {
             continue;
         }
-        if !is_own && !defined.contains(&name) {
-            // A nested body asks about its own class first, and got here first.
-            let bare = crate::constpath::ConstPath::parse(&name).is_bare();
-            if bare && !hir.runtime_class_reads.contains_key(&id) {
-                let class = match (in_def, cref) {
-                    (false, _) => hir.push(HirNode::SelfRef),
-                    (true, Some(cref)) => hir.push(HirNode::ClassRef(cref.to_string())),
-                    (true, None) => continue,
-                };
-                hir.runtime_class_reads.insert(id, class);
-            }
-            continue;
-        }
-        // The own name IS `self` here, not a constant living ON self: the body
-        // of `class T < ...` reads `T` as the class being built. A body-defined
-        // constant is the other shape -- it really is stored on the class, so
-        // it stays a scoped read.
-        let read = if is_own {
-            HirNode::SelfRef
-        } else {
-            let scope = if in_def {
-                let Some(cref) = cref else {
-                    return Err(format!(
-                        "`{name}` is defined in a class/module body whose NAMESPACE is a runtime \
-                         value, and read from a `def` inside it -- no constant path names the \
-                         class, so the read has no scope to resolve against (zeo limitation). \
-                         Move the constant outside the definition, or name the namespace."
-                    )
-                    .into());
-                };
-                hir.push(HirNode::ClassRef(cref.to_string()))
-            } else {
-                hir.push(HirNode::SelfRef)
-            };
-            HirNode::DynConstRead {
-                scope,
-                name,
-                lenient: false,
+        let class = match class {
+            BodyClass::Named(name) if site.own_def => HirNode::ClassRef(name.to_string()),
+            _ => {
+                uses_local = true;
+                HirNode::LocalRead(local.to_string())
             }
         };
+        let class = hir.push(class);
+        if !defines {
+            hir.runtime_class_reads.entry(id).or_default().push(class);
+            continue;
+        }
+        // `lone` is a bare name, which the class answers whatever its
+        // visibility; the rest of a path goes through the scope operator.
+        let lone = tail.is_empty();
+        let read_in = |scope, name| HirNode::DynConstRead {
+            scope,
+            name,
+            lenient: false,
+        };
+        let mut read = read_in(class, head);
+        for (at, name) in tail.into_iter().enumerate() {
+            let scope = hir.push(read);
+            if at == 0 {
+                hir.runtime_class_reads.insert(scope, vec![class]);
+            }
+            read = read_in(scope, name);
+        }
+        hir.runtime_class_reads.remove(&id);
         // Taken out of the arena rather than cloned: a `New`'s arguments move
         // straight into the `Call` that replaces it, and `KwArg` is not `Clone`.
         hir[id] = match std::mem::replace(&mut hir[id], HirNode::NilLit) {
@@ -1016,6 +1086,9 @@ fn rescope_body_constants(
                 ..
             } => {
                 let receiver = hir.push(read);
+                if lone {
+                    hir.runtime_class_reads.insert(receiver, vec![class]);
+                }
                 HirNode::Call {
                     receiver: Some(receiver),
                     name: "new".to_string(),
@@ -1026,10 +1099,31 @@ fn rescope_body_constants(
                     safe: false,
                 }
             }
-            _ => read,
+            HirNode::ConstWrite { value, .. } => {
+                let HirNode::DynConstRead { scope, name, .. } = read else {
+                    unreachable!("`read` was built as a read of a scope");
+                };
+                HirNode::DynConstWrite { scope, name, value }
+            }
+            _ => {
+                if lone {
+                    hir.runtime_class_reads.insert(id, vec![class]);
+                }
+                read
+            }
         };
     }
-    Ok(())
+    uses_local
+}
+
+/// A node of a runtime class body, for [`rescope_body_constants`].
+#[derive(Clone, Copy)]
+struct Site {
+    id: NodeId,
+    /// It is in a method the body itself defines.
+    own_def: bool,
+    /// It is in the body of another class inside this one.
+    nested: bool,
 }
 
 /// Rewrites the static-only nodes a lowered class body can hold into the
@@ -1126,14 +1220,9 @@ pub(super) fn transform_runtime_class_body(
             _ => Rewrite::Keep,
         };
         let node = match rewrite {
-            Rewrite::Nested(name, superclass, inner, is_module) => runtime_nested_class(
-                hir,
-                name,
-                superclass,
-                inner,
-                is_module,
-                NestedTarget::OnSelf,
-            )?,
+            Rewrite::Nested(name, superclass, inner, is_module) => {
+                runtime_nested_class(hir, name, superclass, inner, is_module)?
+            }
             Rewrite::Cond(cond, then_body, else_body) => {
                 let then_body = transform_runtime_class_body(hir, then_body)?;
                 let else_body = transform_runtime_class_body(hir, else_body)?;
@@ -1371,15 +1460,6 @@ fn visibility_name(v: Visibility) -> &'static str {
     }
 }
 
-/// Where a nested class's const-assignment lands: on `self` (a runtime class
-/// body, where `self` IS the class under construction) or on the enclosing
-/// lexical scope (a `class << recv` body).
-#[derive(PartialEq)]
-pub(super) enum NestedTarget {
-    OnSelf,
-    Lexical,
-}
-
 /// A nested `class C < S; body; end` (or `module`) inside a runtime class body,
 /// rebuilt as a runtime `C = Class.new(S) { body }` / `C = Module.new { body }`
 /// const-assignment -- an ordinary expression that lives in block position. The
@@ -1390,46 +1470,35 @@ pub(super) fn runtime_nested_class(
     superclass: Option<String>,
     body: Vec<NodeId>,
     is_module: bool,
-    target: NestedTarget,
 ) -> PResult<NodeId> {
-    let inner = transform_runtime_class_body(hir, body)?;
-    let block = hir.push(HirNode::Block {
-        params: Box::default(),
-        body: inner,
-    });
-    let (builder, args) = if is_module {
-        ("Module", Vec::new())
-    } else {
-        let parent = class_ref(hir, &superclass.unwrap_or_else(|| "Object".to_string()));
-        ("Class", vec![ArrayElem::Single(parent)])
+    let within = match name.strip_prefix("::") {
+        Some(absolute) => absolute.to_string(),
+        None => format!("::{name}"),
     };
-    let builder_ref = hir.push(HirNode::ClassRef(builder.to_string()));
-    let new_call = hir.push(HirNode::Call {
-        receiver: Some(builder_ref),
-        name: "new".to_string(),
-        args,
-        kwargs: Vec::new(),
-        block: Some(block),
-        block_arg: None,
-        safe: false,
-    });
+    let frame = FrameNames::of_class(&name, is_module, within);
+    let block = class_body_block(hir, body, frame, BodyClass::Unnamed)?;
     let path = crate::constpath::ConstPath::parse(&name);
+    let parent = |hir: &mut Hir| Ok(superclass.as_ref().map(|name| class_ref(hir, name)));
     // An unscoped nested name belongs to whichever class this body is building
-    // -- `class Sub < expr; class Inner; end; end` defines `Sub::Inner`. Only
-    // the runtime-class-body caller can say so: inside a `class << obj` body
-    // the same nesting still defines the constant LEXICALLY, on the enclosing
-    // module, because a singleton opens no cref of its own.
-    if target == NestedTarget::OnSelf && path.scope().is_none() {
-        let scope = hir.push(HirNode::SelfRef);
-        return Ok(hir.push(HirNode::DynConstWrite {
-            scope,
-            name: path.base().to_string(),
-            value: new_call,
-        }));
-    }
-    Ok(hir.push(HirNode::ConstWrite {
-        scope: path.scope().map(str::to_string),
-        name: path.base().to_string(),
-        value: new_call,
-    }))
+    // -- `class Sub < expr; class Inner; end; end` defines `Sub::Inner`.
+    let owner = match (path.scope(), path.is_top_anchored()) {
+        (Some(scope), _) => HirNode::ClassRef(scope.to_string()),
+        (None, true) => HirNode::ClassRef("Object".to_string()),
+        (None, false) => HirNode::SelfRef,
+    };
+    let base = path.base().to_string();
+    let write = |hir: &mut Hir, value| match owner.clone() {
+        HirNode::ClassRef(scope) => HirNode::ConstWrite {
+            scope: Some(scope),
+            name: base.clone(),
+            value,
+        },
+        owner => HirNode::DynConstWrite {
+            scope: hir.push(owner),
+            name: base.clone(),
+            value,
+        },
+    };
+    let class = open_class(hir, owner.clone(), &base, parent, is_module, write)?;
+    Ok(send(hir, class, "class_eval", Vec::new(), Some(block)))
 }
