@@ -1216,6 +1216,7 @@ fn draft_sidecar(
         reg,
         load_path: program.load_path.clone(),
         n_load_path_search: program.n_load_path_search,
+        warning_flags: program.warning_flags.bits(),
         warnings: program.warnings.clone(),
         eval_install,
         // The Rust emitter registers a gated builtin itself, from the ids

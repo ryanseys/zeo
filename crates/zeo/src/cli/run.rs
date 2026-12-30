@@ -192,6 +192,7 @@ pub(crate) fn run() -> Result<(), MainError> {
         // build compiles alone and the in-process JIT links nothing.
         auto_package: false,
         link_args: args.link_args.clone(),
+        warning_flags: args.warning_flags,
     };
     // Parse only, then say so -- ruby's `Syntax OK`, byte for byte. A syntax
     // error reports itself the way every other compile error does, so the

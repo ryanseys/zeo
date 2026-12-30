@@ -280,13 +280,29 @@ impl Diagnostic for CodegenDiagnostic {
 #[derive(Clone)]
 pub struct CompileWarning {
     pub file: String,
-    pub line: u32,
+    pub line: Option<u32>,
     pub message: String,
+    /// Shown only where `$VERBOSE` is true.
+    pub verbose: bool,
+}
+
+impl CompileWarning {
+    /// The line as the program carries it, marked when it is a verbose one.
+    pub fn row(&self) -> String {
+        if self.verbose {
+            return format!("{}{self}", zeo_abi::VERBOSE_WARNING_MARK);
+        }
+        self.to_string()
+    }
 }
 
 impl std::fmt::Display for CompileWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}: warning: {}", self.file, self.line, self.message)
+        write!(f, "{}:", self.file)?;
+        if let Some(line) = self.line {
+            write!(f, "{line}:")?;
+        }
+        write!(f, " warning: {}", self.message)
     }
 }
 

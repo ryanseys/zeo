@@ -69,6 +69,9 @@ pub struct Sidecar {
     pub load_path: Vec<String>,
     #[serde(default)]
     pub n_load_path_search: usize,
+    /// What `-w` and `-W` set (`zeo_abi::WarningFlags::bits`).
+    #[serde(default = "default_warning_flags")]
+    pub warning_flags: u32,
     /// The parse warnings the program prints at startup.
     #[serde(default)]
     pub warnings: Vec<String>,
@@ -290,6 +293,10 @@ pub const BASIC_OBJECT_SUPERCLASS: &str = "BasicObject";
 /// [`Class::kind`] spellings.
 pub const CLASS_KINDS: &[&str] = &["class", "module"];
 
+fn default_warning_flags() -> u32 {
+    zeo_abi::WarningFlags::default().bits()
+}
+
 impl Default for Sidecar {
     /// A program with no symbols, no sites and no `def`s: what a CLIF file
     /// with no sidecar beside it means.
@@ -308,6 +315,7 @@ impl Default for Sidecar {
             reg: default_reg(),
             load_path: Vec::new(),
             n_load_path_search: 0,
+            warning_flags: default_warning_flags(),
             warnings: Vec::new(),
             eval_install: false,
             features: Vec::new(),

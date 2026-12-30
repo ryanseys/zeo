@@ -700,6 +700,8 @@ pub struct SourceRow {
 #[repr(C)]
 pub struct ProgramDesc {
     pub abi_version: u32,
+    /// [`crate::WarningFlags::bits`].
+    pub warning_flags: u32,
     pub classes: *const ClassDesc,
     pub n_classes: usize,
     pub obj_rows: *const ObjRow,

@@ -732,6 +732,7 @@ fn no_str() -> abi::Str {
 fn empty_desc(toplevel: abi::UnitFn) -> abi::ProgramDesc {
     abi::ProgramDesc {
         abi_version: abi::ABI_VERSION,
+        warning_flags: zeo_abi::WarningFlags::default().bits(),
         classes: std::ptr::null(),
         n_classes: 0,
         obj_rows: std::ptr::null(),

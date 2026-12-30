@@ -486,6 +486,7 @@ pub(crate) unsafe fn register_program(desc: &ProgramDesc) {
                 .collect();
         crate::ext::coverage::coverage_install(Vec::leak(cov));
     }
+    crate::builtins::warning::seed_flags(zeo_abi::WarningFlags::from_bits(desc.warning_flags));
     if desc.n_warnings > 0 {
         let lines: Vec<&str> = unsafe { rows(desc.parse_warnings, desc.n_warnings) }
             .iter()

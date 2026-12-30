@@ -32,14 +32,11 @@ pub fn kernel_puts(args: &[RubyValue]) -> Result<RubyValue, Signal> {
 /// returns nil. It does not double a trailing newline, the same rule `puts`
 /// follows. The `uplevel:` keyword is not modelled, because kwargs never
 /// reach the Kernel-function path.
-pub fn kernel_warn(args: &[RubyValue]) -> Result<RubyValue, Signal> {
+pub fn kernel_warn(recv: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, Signal> {
     // A trailing keyword Hash (`category:`/`uplevel:`) is consumed, not printed.
-    // CRuby leaves `Warning[:deprecated]` off by default (so a :deprecated
-    // warning prints nothing), while :experimental and every other category
-    // are on. The caller already evaluated the message arguments, so their
-    // side effects happen regardless of suppression.
     let mut msgs = args;
-    let mut uplevel: Option<usize> = None;
+    let mut uplevel = RubyValue::Nil;
+    let mut category = RubyValue::Nil;
     if let Some(RubyValue::Hash(h)) = args.last() {
         let cat_key = RubyValue::Symbol(crate::Symbol::intern("category"));
         let up_key = RubyValue::Symbol(crate::Symbol::intern("uplevel"));
@@ -50,39 +47,49 @@ pub fn kernel_warn(args: &[RubyValue]) -> Result<RubyValue, Signal> {
                 .all(|(k, _)| k.rb_eq(&cat_key) || k.rb_eq(&up_key));
         if is_kwargs {
             msgs = &args[..args.len() - 1];
-            if let RubyValue::Symbol(s) = crate::hash_get(h, &cat_key)
-                && s.name() == "deprecated"
-            {
-                return Ok(RubyValue::Nil);
-            }
-            if let RubyValue::Int(n) = crate::hash_get(h, &up_key)
-                && n >= 0
-            {
-                uplevel = Some(n as usize);
-            }
+            category = crate::hash_get(h, &cat_key);
+            uplevel = crate::hash_get(h, &up_key);
         }
+    }
+    if !matches!(category, RubyValue::Nil) {
+        match crate::builtins::warning::enabled_category(&category)? {
+            Some(name) => category = name,
+            None => return Ok(RubyValue::Nil),
+        }
+    }
+    let silent = matches!(crate::globals::global_get(0, "$VERBOSE"), RubyValue::Nil);
+    if silent || msgs.is_empty() {
+        return Ok(RubyValue::Nil);
     }
     let mut buf = Vec::new();
     // `uplevel: n` prefixes the first message with "file:line: warning: "
     // from the caller frame n levels up. This bare fn is folded into its
     // caller (no frame of its own), so the TOP frame is uplevel 0.
-    if let Some(n) = uplevel
-        && let Some(&(file, line, _)) = crate::frames::caller_frames(0).get(n)
-    {
-        buf.extend_from_slice(format!("{file}:{line}: warning: ").as_bytes());
+    if !matches!(uplevel, RubyValue::Nil) {
+        let level = crate::builtins::convert::to_index(&uplevel)?;
+        let Ok(level) = usize::try_from(level) else {
+            return Err(crate::builtins::arg_error!("negative level ({level})"));
+        };
+        if let Some(&(file, line, _)) = crate::frames::caller_frames(0).get(level) {
+            buf.extend_from_slice(format!("{file}:{line}: ").as_bytes());
+        }
+        buf.extend_from_slice(b"warning: ");
     }
     // `rb_warn_m` renders its messages with `rb_io_puts` into a temp string,
     // so `warn` IS `puts` on stderr: an Array is one line per element
     // (recursively), an empty Array writes nothing, and a trailing newline is
     // never doubled. NO partial flush on a raising `to_s` -- CRuby renders
     // the whole message before its one write (unlike `puts`/`print`/`p`), so
-    // nothing reaches stderr. And with no messages at all there is no write,
-    // where bare `puts` would emit a newline.
-    if msgs.is_empty() {
+    // nothing reaches stderr.
+    crate::builtins::io::render_puts(msgs, &mut buf)?;
+    // `super` out of a redefined `Warning#warn` lands here with the module
+    // itself, which would call the redefinition again.
+    if matches!(recv, RubyValue::Class(id) if *id == zeo_abi::WARNING_MODULE) {
+        crate::builtins::io::write_bytes(&crate::builtins::io::current_stderr(), &buf)?;
         return Ok(RubyValue::Nil);
     }
-    crate::builtins::io::render_puts(msgs, &mut buf)?;
-    crate::builtins::io::write_bytes(&crate::builtins::io::current_stderr(), &buf)?;
+    let text = RubyValue::Str(crate::string_from_bytes(buf, crate::encoding::UTF_8));
+    crate::builtins::warning::warn_through_hook(text, Some(category))?;
     Ok(RubyValue::Nil)
 }
 

@@ -24,6 +24,59 @@ pub mod abi;
 /// called `it`, so the parameter takes a name no program writes.
 pub const IT_SLOT: &str = "__it";
 
+/// What a parse warning starts with when only `$VERBOSE = true` shows it.
+pub const VERBOSE_WARNING_MARK: char = '\u{1}';
+
+/// The warning categories, in the order of their bits in [`WarningFlags`].
+pub const WARNING_CATEGORIES: [&str; 4] = [
+    "deprecated",
+    "experimental",
+    "performance",
+    "strict_unused_block",
+];
+
+/// What `-w` and `-W` leave a program to start with: `$VERBOSE` and the state
+/// of each warning category.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WarningFlags {
+    /// `nil` (`-W0`), `false` or `true` (`-w`).
+    pub verbose: Option<bool>,
+    /// One bit for each of [`WARNING_CATEGORIES`].
+    pub categories: u32,
+}
+
+impl Default for WarningFlags {
+    fn default() -> WarningFlags {
+        WarningFlags {
+            verbose: Some(false),
+            categories: 0b10,
+        }
+    }
+}
+
+impl WarningFlags {
+    /// The flags as `ProgramDesc` carries them.
+    pub fn bits(self) -> u32 {
+        let verbose = match self.verbose {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
+        verbose | self.categories << 2
+    }
+
+    pub fn from_bits(bits: u32) -> WarningFlags {
+        WarningFlags {
+            verbose: match bits & 0b11 {
+                0 => None,
+                1 => Some(false),
+                _ => Some(true),
+            },
+            categories: bits >> 2,
+        }
+    }
+}
+
 mod builtins;
 mod errno;
 pub mod ffi;

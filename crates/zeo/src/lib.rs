@@ -198,6 +198,9 @@ pub struct CompileOptions {
     /// into the binary. Meaningful only for a linked artifact; the derived
     /// `Hash` puts them in the program cache's key.
     pub link_args: Vec<String>,
+    /// What `-w` and `-W` have the program start with: `$VERBOSE` and the
+    /// warning categories.
+    pub warning_flags: zeo_abi::WarningFlags,
 }
 
 /// A gem named by the caller -- the public identity type `CompileOptions`
@@ -450,6 +453,7 @@ fn analyze_on_this_thread(
         });
     }
     hir.loader.embedded_sources = embed::collect(&opts.embed_sources)?;
+    hir.warning_flags = opts.warning_flags;
     let parse_lower = start.elapsed();
     if let Some(path) = &opts.gem_report {
         gems::report::write_report(&gem_records, path)

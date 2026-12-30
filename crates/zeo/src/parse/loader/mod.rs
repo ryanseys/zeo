@@ -679,7 +679,7 @@ pub(super) fn lower_main_file(
             ),
         ));
     }
-    collect_parse_warnings(hir, &result, &main_name, source);
+    collect_parse_warnings(hir, &result, &main_name, line_offset, opts.mode.is_eval());
     hir.data_section = input_path.and_then(|p| data_section(&result, p));
     let program = result
         .node()
@@ -1908,7 +1908,8 @@ impl Loader {
             };
             hir.warnings.push(crate::diagnostics::CompileWarning {
                 file,
-                line,
+                line: Some(line),
+                verbose: false,
                 message: format!(
                     "`require \"{feature}\"` is provided by multiple gems ({}); resolved to {}",
                     providers.join(", "),

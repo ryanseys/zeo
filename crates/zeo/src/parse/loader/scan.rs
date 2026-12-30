@@ -593,55 +593,155 @@ pub(super) fn collect_parse_warnings(
     hir: &mut Hir,
     result: &ruby_prism::ParseResult<'_>,
     file: &str,
-    source: &str,
+    line_offset: i32,
+    is_eval: bool,
 ) {
-    let plain_regexp_conditions = plain_regexp_conditions(result);
+    let plain_regexps = plain_regexp_conditions(result);
+    let source = result.source();
     for warning in result.warnings() {
         let message = warning.message();
-        if !is_default_level(
-            message,
-            &plain_regexp_conditions,
-            warning.location().start_offset(),
-        ) {
+        let at = warning.location().start_offset().min(source.len());
+        // A later `eval` may read the locals of this one, and `ruby -e` does
+        // not report its own either.
+        if (is_eval || file == "-e")
+            && message.starts_with("assigned but unused variable - ")
+            && is_top_level_local(result, at)
+        {
             continue;
         }
-        let upto = warning.location().start_offset().min(source.len());
-        let line = 1 + source.as_bytes()[..upto]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count() as u32;
+        // The last statement of an `eval` is its value, and its text may be
+        // cut from anywhere.
+        if is_eval
+            && (message.starts_with("mismatched indentations at ")
+                || message.starts_with("possibly useless use of ")
+                    && last_statement_starts_at(result, at))
+        {
+            continue;
+        }
+        let newlines = source[..at].iter().filter(|&&b| b == b'\n').count();
         hir.warnings.push(crate::diagnostics::CompileWarning {
             file: file.to_string(),
-            line,
-            message: message.to_string(),
+            line: Some((1 + newlines as i32 + line_offset).max(0) as u32),
+            message: renumber(message, line_offset),
+            verbose: !is_default_level(message, plain_regexps.contains(&at)),
+        });
+    }
+    if !is_eval && returns_a_value_at_top_level(result) {
+        hir.warnings.push(crate::diagnostics::CompileWarning {
+            file: file.to_string(),
+            line: None,
+            message: "argument of top-level return is ignored".to_string(),
+            verbose: false,
         });
     }
 }
 
-/// prism reports its parse warnings at two levels: `default` (what plain
-/// `ruby foo.rb` prints) and `verbose` (what only `ruby -w` prints). Its Rust
-/// binding exposes a warning's message and location but NOT its level, and
-/// zeo has no `-w` to justify the verbose tier -- so the shapes worth
-/// forwarding are named here explicitly.
-///
-/// A message is safe to forward only when NO verbose-level diagnostic renders
-/// the same text. `literal in condition` is the shape that fails that test:
-/// prism's default and verbose rows share the format `%sliteral in %s`, so a
-/// message-keyed filter cannot tell them apart, and forwarding a verbose-only
-/// warning by mistake is worse than forwarding none. Reading the real level
-/// would need the binding to expose `pm_diagnostic_t::level`.
-///
-/// The two shapes below have no such twin: `equal_in_conditional` (`= literal`
-/// in a conditional -- the classic `if x = 1` typo) is spelled two ways, one
-/// per parser version, and both rows are default-level.
-fn is_default_level(message: &str, plain_regexps: &[usize], offset: usize) -> bool {
+/// A message that names other lines, in the numbers the source reports.
+fn renumber(message: &str, line_offset: i32) -> String {
+    const ON_LINE: &str = " on line ";
+    let names_lines = message.contains(" is duplicated and overwritten on line ")
+        || message.starts_with("'when' clause on line ");
+    if line_offset == 0 || !names_lines {
+        return message.to_string();
+    }
+    let mut parts = message.split(ON_LINE);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let digits = part.bytes().take_while(u8::is_ascii_digit).count();
+        out.push_str(ON_LINE);
+        match part[..digits].parse::<i32>() {
+            Ok(line) => out.push_str(&(line + line_offset).to_string()),
+            Err(_) => out.push_str(&part[..digits]),
+        }
+        out.push_str(&part[digits..]);
+    }
+    out
+}
+
+fn last_statement_starts_at(result: &ruby_prism::ParseResult<'_>, at: usize) -> bool {
+    let program = result.node();
+    let Some(program) = program.as_program_node() else {
+        return false;
+    };
+    let last = program.statements().body().iter().last();
+    last.is_some_and(|last| last.location().start_offset() == at)
+}
+
+/// Whether a local written at `at` stays visible to the whole source: no
+/// definition stands around it, only blocks.
+fn is_top_level_local(result: &ruby_prism::ParseResult<'_>, at: usize) -> bool {
+    use ruby_prism::{Location, Visit};
+
+    struct Enclosing {
+        at: usize,
+        found: bool,
+    }
+    impl Enclosing {
+        fn scope(&mut self, location: Option<Location<'_>>) {
+            self.found |=
+                location.is_some_and(|l| (l.start_offset()..l.end_offset()).contains(&self.at));
+        }
+    }
+    impl<'pr> Visit<'pr> for Enclosing {
+        fn visit_def_node(&mut self, node: &ruby_prism::DefNode<'pr>) {
+            self.scope(Some(node.location()));
+        }
+        fn visit_class_node(&mut self, node: &ruby_prism::ClassNode<'pr>) {
+            self.scope(node.body().map(|body| body.location()));
+        }
+        fn visit_module_node(&mut self, node: &ruby_prism::ModuleNode<'pr>) {
+            self.scope(node.body().map(|body| body.location()));
+        }
+        fn visit_singleton_class_node(&mut self, node: &ruby_prism::SingletonClassNode<'pr>) {
+            self.scope(node.body().map(|body| body.location()));
+        }
+    }
+    let mut enclosing = Enclosing { at, found: false };
+    enclosing.visit(&result.node());
+    !enclosing.found
+}
+
+/// Whether a `return` with a value stands outside every definition and block.
+fn returns_a_value_at_top_level(result: &ruby_prism::ParseResult<'_>) -> bool {
+    use ruby_prism::Visit;
+
+    struct Find(bool);
+    impl<'pr> Visit<'pr> for Find {
+        fn visit_return_node(&mut self, node: &ruby_prism::ReturnNode<'pr>) {
+            self.0 |= node.arguments().is_some();
+        }
+        fn visit_def_node(&mut self, _: &ruby_prism::DefNode<'pr>) {}
+        fn visit_class_node(&mut self, _: &ruby_prism::ClassNode<'pr>) {}
+        fn visit_module_node(&mut self, _: &ruby_prism::ModuleNode<'pr>) {}
+        fn visit_singleton_class_node(&mut self, _: &ruby_prism::SingletonClassNode<'pr>) {}
+        fn visit_block_node(&mut self, _: &ruby_prism::BlockNode<'pr>) {}
+        fn visit_lambda_node(&mut self, _: &ruby_prism::LambdaNode<'pr>) {}
+    }
+    let mut find = Find(false);
+    find.visit(&result.node());
+    find.0
+}
+
+/// Whether plain `ruby` prints this warning, rather than only `ruby -w`. prism
+/// knows, but its Rust binding gives a warning's text and place and not its
+/// level, so the default ones are told by their text (prism's
+/// `src/diagnostic.c`). A regexp in a condition has one text for both levels:
+/// the default one where it is `plain`, without interpolation.
+fn is_default_level(message: &str, is_plain_regexp: bool) -> bool {
     message.starts_with("key ") && message.contains(" is duplicated and overwritten on line ")
         || message.ends_with("literal' in conditional, should be ==")
-        // `regex literal in condition` is default-level for a plain regexp
-        // and verbose-level for an interpolated one, and both render the
-        // same sentence. The node kind at the warning's own offset is what
-        // separates them.
-        || (message == "regex literal in condition" && plain_regexps.contains(&offset))
+        || message.starts_with("string literal in ")
+        || message.starts_with("regex literal in ") && is_plain_regexp
+        || message.ends_with(" is too big for a number variable, always nil")
+        || message.starts_with("invalid character syntax; use ")
+        || [
+            "... at EOL, should be parenthesized?",
+            "END in method; use at_exit",
+            "integer literal in flip-flop",
+            "shebang line ending with \\r may cause problems",
+            "encountered \\r in middle of line, treated as a mere space",
+        ]
+        .contains(&message)
 }
 
 /// Where a PLAIN (non-interpolated) regexp stands as a condition -- prism

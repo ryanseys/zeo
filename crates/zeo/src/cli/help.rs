@@ -149,8 +149,8 @@ options:
                         `all`. `--enable-gems` is accepted too, and so is
                         either spelling of a name. The features, and where
                         this build leaves each one, are listed below
-  -w, -W[0-2]           accepted, ruby's shapes; zeo warns from neither
-  -W:[no-]<category>    accepted for ruby's categories (deprecated,
+  -w, -W[0-2]           set $VERBOSE and how much is warned about, as ruby
+  -W:[no-]<category>    turn a category of warnings on or off (deprecated,
                         experimental, performance, strict_unused_block)
   -v, --version         print the version and exit
   -h, --help            show this message

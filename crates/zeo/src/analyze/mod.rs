@@ -494,7 +494,8 @@ fn warn_on_colliding_unit_features(
     for (feature, winner, loser) in collisions {
         compiler.hir.warnings.push(crate::diagnostics::CompileWarning {
             file: format!("{loser}.rb"),
-            line: 0,
+            line: Some(0),
+            verbose: false,
             message: format!(
                 "`require \"{feature}\"` is claimed by two compiled-in files ({winner}.rb and {loser}.rb); it loads the first"
             ),

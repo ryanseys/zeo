@@ -305,6 +305,8 @@ pub struct Hir {
     /// whose own were renamed apart (`crate::rename`). A node without a row
     /// stands in the main file, or in a body whose locals kept their names.
     pub local_views: crate::compiler::FMap<NodeId, std::sync::Arc<LocalView>>,
+    /// What `-w` and `-W` have the program start with.
+    pub warning_flags: zeo_abi::WarningFlags,
     /// The main script's `__END__` DATA section: its absolute path and the
     /// byte offset of the first byte AFTER the marker line. `None` when the
     /// script has no `__END__`, which is what leaves `DATA` undefined.

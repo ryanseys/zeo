@@ -252,8 +252,8 @@ ruby_module! {
     private def "pp" params "*objs" (_recv, *args, &_block) {
         kernel_pp(args)
     }
-    module_function def "warn" params "*msgs, uplevel: nil, category: nil" (_recv, *args, &_block) {
-        kernel_warn(args)
+    module_function def "warn" params "*msgs, uplevel: nil, category: nil" (recv, *args, &_block) {
+        kernel_warn(recv, args)
     }
     // Spawning a child. `system` inherits stdout/stderr and answers a
     // true/false/nil verdict; the backtick captures stdout and answers it as a

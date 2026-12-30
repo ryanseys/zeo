@@ -498,7 +498,7 @@ impl Loader {
         // vendored copy may not even be the one CRuby would have parsed --
         // so only files outside a package report.
         if hir.loader.loaded_files[idx].package.is_none() {
-            collect_parse_warnings(hir, &result, &canonical.display().to_string(), &source);
+            collect_parse_warnings(hir, &result, &canonical.display().to_string(), 0, false);
         }
         self.splicing.push(canonical.to_path_buf());
         // A PACKAGE build respells its own source paths against a virtual

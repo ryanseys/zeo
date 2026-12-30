@@ -1335,6 +1335,7 @@ pub(crate) type CovRow = (String, u32, Vec<u32>, Vec<u32>);
 /// tables. Read off an `Analyzed` for a compile; built from a sidecar by
 /// `zeo backend`, which has no analysis behind it.
 pub(crate) struct DescProgram {
+    pub warning_flags: zeo_abi::WarningFlags,
     pub warnings: Vec<String>,
     /// `$LOAD_PATH`, and how many leading entries a run-time `require`
     /// may search (`ProgramDesc::n_load_path_search`).
@@ -1388,7 +1389,12 @@ impl DescProgram {
             Vec::new()
         };
         Ok(DescProgram {
-            warnings: hir.warnings.iter().map(ToString::to_string).collect(),
+            warning_flags: hir.warning_flags,
+            warnings: hir
+                .warnings
+                .iter()
+                .map(crate::diagnostics::CompileWarning::row)
+                .collect(),
             load_path: hir.loader.search_roots.clone(),
             n_load_path_search: hir.loader.search_root_count,
             embedded_sources: hir.loader.embedded_sources.clone(),
@@ -1506,6 +1512,11 @@ pub(crate) fn define_desc(
         &mut buf,
         std::mem::offset_of!(ProgramDesc, abi_version),
         abi::ABI_VERSION,
+    );
+    put_u32(
+        &mut buf,
+        std::mem::offset_of!(ProgramDesc, warning_flags),
+        program.warning_flags.bits(),
     );
     put_u64(
         &mut buf,

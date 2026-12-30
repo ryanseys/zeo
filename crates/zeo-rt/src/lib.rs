@@ -117,7 +117,7 @@ pub use builtins::rstruct::register_compiled_struct;
 pub use builtins::value_subclass::{
     register_recv_honouring_subclass, register_value_subclass, value_super,
 };
-pub use builtins::warning::emit_parse_warnings;
+pub use builtins::warning::{emit_eval_warnings, emit_parse_warnings};
 pub use builtins::weak::register_weakmap_subclass;
 pub use builtins::weak::run_finalizers;
 pub use catch::kernel_catch;

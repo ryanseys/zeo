@@ -475,6 +475,14 @@ pub fn method_source(v: &RubyValue) -> Option<(ClassId, Symbol)> {
     None
 }
 
+/// `Method#arity`, for a caller that holds the object and may have no `Method`
+/// table to send through. A user `def` has a baked descriptor; a builtin has
+/// none, so `-1` (var-args) stays the honest catch-all there.
+pub(crate) fn method_arity(method: &RubyValue) -> i64 {
+    let m = recv_method(method);
+    crate::method_meta::arity(m.meta.as_ref(), Some(&m.recv), m.home, m.kind, m.name).unwrap_or(-1)
+}
+
 fn recv_method(recv: &RubyValue) -> &RMethod {
     let RubyValue::Object(o) = recv else {
         unreachable!("the Method table only dispatches on METHOD_CLASS receivers")
@@ -598,12 +606,7 @@ ruby_class! {
         Ok(RubyValue::Proc(b.build()))
     }
     def "arity"(recv) {
-        let m = recv_method(recv);
-        // A user `def` has a baked descriptor; a builtin has none, so `-1`
-        // (var-args) stays the honest catch-all there.
-        Ok(RubyValue::Int(
-            crate::method_meta::arity(m.meta.as_ref(), Some(&m.recv), m.home, m.kind, m.name).unwrap_or(-1),
-        ))
+        Ok(RubyValue::Int(method_arity(recv)))
     }
     def "parameters"(recv) {
         let m = recv_method(recv);
