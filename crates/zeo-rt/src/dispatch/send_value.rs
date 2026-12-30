@@ -165,14 +165,15 @@ fn call_refined(
     ))
 }
 
-/// Whether a USER-WRITTEN `method_missing` would answer for `recv`.
+/// Whether a USER-WRITTEN `mm` (`method_missing`, `respond_to?`, ...) would
+/// answer for `recv`.
 ///
 /// A BUILTIN row is not one. `BasicObject#method_missing` exists so an
 /// override's `super` has something to reach, and `Exception#method_missing`
 /// is a row of its own -- both raise for a name NOTHING defines, so handing a
 /// VISIBILITY refusal to either answers "undefined method" where ruby says
 /// "private method". Only a row the program wrote may intercept.
-fn user_method_missing(recv: &RubyValue, mm: Symbol) -> bool {
+pub(super) fn user_hook(recv: &RubyValue, mm: Symbol) -> bool {
     let live = crate::runtime_meta::is_live();
     if live && crate::runtime_meta::object_has_singleton_method(recv, mm) {
         return true;
@@ -216,7 +217,7 @@ pub(crate) fn missing_or_raise(
             // an override's `super` has something to reach, and its body raises
             // for a name NOTHING defines -- handing a visibility refusal to it
             // would answer "undefined method" where ruby says "private method".
-            RubyValue::Object(o) if user_method_missing(recv, mm) => {
+            RubyValue::Object(o) if user_hook(recv, mm) => {
                 return method_missing_or_raise(o, recv.class_id(), name, args, block, reason);
             }
             RubyValue::Class(cid) if class_defines_user_hook(*cid, mm) => {
@@ -404,9 +405,9 @@ fn send_value_in_reason_inner(
     }
     // A singleton method installed directly on this VALUE (`def SOME_ARRAY.[]`)
     // is closer than anything its class offers, so it is probed first -- and,
-    // like every other overlay probe, only once something was defined at
-    // runtime, so the ordinary path is untouched.
-    if crate::runtime_meta::gates_live(g)
+    // like every other overlay probe, only where one can exist, so the
+    // ordinary path is untouched.
+    if crate::runtime_meta::singletons_may_answer(crate::runtime_meta::gates_live(g), recv)
         && let Some(m) = crate::runtime_meta::value_singleton_method(recv, name)
     {
         // Through the frame pusher, not `call_with_self_and_block` directly:

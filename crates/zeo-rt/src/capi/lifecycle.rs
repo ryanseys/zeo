@@ -61,6 +61,7 @@ unsafe fn main_inner(argc: i32, argv: *const *const c_char, prog: *const Program
         }
     });
     let at_exit_status = crate::run_at_exit();
+    crate::thread::terminate_other_threads();
     crate::run_finalizers();
     crate::capi_hooks::run_vm_at_exit();
     crate::gc::check_at_exit();

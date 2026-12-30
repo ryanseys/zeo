@@ -162,6 +162,9 @@ where
     // ruby-main thread stamped -- give up this thread's sole-thread claim so
     // those accesses take the locks (see `gvl::clear_sole_thread`).
     crate::gvl::clear_sole_thread();
+    // It is the same Ruby thread from here on, `Thread.current` and the
+    // mutexes it holds included.
+    crate::thread::claim_main_os_thread();
     match joined {
         Ok(result) => result,
         Err(panic) => std::panic::resume_unwind(panic),

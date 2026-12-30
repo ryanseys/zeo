@@ -1,26 +1,21 @@
-//! `ThreadGroup` -- the DEFAULT group only (see `zeo_abi::THREAD_GROUP_CLASS`'s
-//! docs): every thread reports `ThreadGroup::Default` as its group, `#list`
-//! answers the live thread list, and `#add` validates its argument and no-ops
-//! (the thread was in Default already). `ThreadGroup.new` mints a group object
-//! that no thread ever joins, so `#enclose`/`#enclosed?` are per-object and
-//! honest while membership stays single-group.
+//! `ThreadGroup`. A thread carries its group (`ThreadData`), so `#list` is a
+//! walk over the live threads and a group holds nothing but its own two flags.
+//! A group that is enclosed or frozen lets no thread in or out.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::builtins::type_error;
+use crate::builtins::{thread_error, type_error};
 use crate::dispatch::{RObj, RubyObject};
 use crate::value::RubyValue;
 use zeo_abi::{ClassId, THREAD_GROUP_CLASS};
 use zeo_macros::ruby_class;
 
-/// A `ThreadGroup` payload. The DEFAULT group is one shared instance; the only
-/// per-object state is the enclosure flag, since membership is single-group.
 #[derive(Default)]
 pub struct RThreadGroup {
-    /// `#enclose`/`#enclosed?` -- CRuby's "no thread may leave this group".
-    /// Nothing enforces it here: with one real group there is nowhere to move
-    /// a thread to, so the flag only ever reports itself.
-    enclosed: std::sync::atomic::AtomicBool,
+    /// `#enclose`/`#enclosed?`.
+    enclosed: AtomicBool,
+    frozen: AtomicBool,
 }
 
 impl RubyObject for RThreadGroup {
@@ -34,9 +29,11 @@ impl RubyObject for RThreadGroup {
         self
     }
     fn is_frozen(&self) -> bool {
-        false
+        self.frozen.load(Ordering::Relaxed)
     }
-    fn set_frozen(&self) {}
+    fn set_frozen(&self) {
+        self.frozen.store(true, Ordering::Relaxed);
+    }
     fn ivar_values(&self) -> Vec<RubyValue> {
         Vec::new()
     }
@@ -73,6 +70,17 @@ fn group_of(recv: &RubyValue) -> Result<&RThreadGroup, crate::Signal> {
     }
 }
 
+/// A thread may not move `way` a closed group.
+fn refuse_closed(group: &RubyValue, way: &str) -> Result<(), crate::Signal> {
+    let g = group_of(group)?;
+    let state = match (g.is_frozen(), g.enclosed.load(Ordering::Relaxed)) {
+        (true, _) => "frozen",
+        (_, true) => "enclosed",
+        _ => return Ok(()),
+    };
+    Err(thread_error!("can't move {way} the {state} thread group"))
+}
+
 ruby_class! {
     ThreadGroup = zeo_abi::THREAD_GROUP_CLASS < zeo_abi::OBJECT_CLASS;
 
@@ -86,43 +94,39 @@ ruby_class! {
         Ok(RubyValue::Object(Arc::new(RThreadGroup::default())))
     }
 
-    // `#enclose` records the flag and answers the group. Nothing enforces it:
-    // with one real group there is nowhere for a thread to be moved from.
     def "enclose"(recv) {
-        group_of(recv)?
-            .enclosed
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        group_of(recv)?.enclosed.store(true, Ordering::Relaxed);
         Ok(recv.clone())
     }
     def "enclosed?"(recv) {
-        Ok(RubyValue::Bool(
-            group_of(recv)?.enclosed.load(std::sync::atomic::Ordering::Relaxed),
-        ))
+        Ok(RubyValue::Bool(group_of(recv)?.enclosed.load(Ordering::Relaxed)))
     }
-    // `ThreadGroup::Default.add(thread)` -- every thread is in Default
-    // already, so a valid call is a no-op answering the group; a non-Thread
-    // argument is CRuby's TypeError, with its odd internal "VM/thread"
-    // phrasing kept verbatim (oracle-verified).
+    // A non-Thread argument is CRuby's TypeError, with its odd internal
+    // "VM/thread" phrasing kept verbatim (oracle-verified).
     def "add"(recv, arg) {
-        if !matches!(arg, RubyValue::Thread(_)) {
+        let RubyValue::Thread(t) = arg else {
             return Err(type_error!(
                 "wrong argument type {} (expected VM/thread)",
                 crate::builtins::check_type_name(arg)
             ));
+        };
+        refuse_closed(recv, "to")?;
+        if let Some(from) = crate::thread::thread_group(t) {
+            refuse_closed(&from, "from")?;
         }
+        crate::thread::thread_set_group(t, recv.clone());
         Ok(recv.clone())
     }
-    // Every thread belongs to `Default` (zeo never moves one), so any OTHER
-    // group is empty. Answering the whole thread list for every receiver
-    // reported a member for `ThreadGroup.new` and for `.allocate`, where ruby
-    // answers `[]`.
     def "list"(recv) {
-        let is_default = matches!((recv, &default_group()),
+        let same = |g: &RubyValue| matches!((recv, g),
             (RubyValue::Object(a), RubyValue::Object(b)) if Arc::ptr_eq(a, b));
-        let members = match is_default {
-            true => crate::thread::thread_list(),
-            false => Vec::new(),
-        };
+        let members = crate::thread::thread_list()
+            .into_iter()
+            .filter(|t| match t {
+                RubyValue::Thread(t) => crate::thread::thread_group(t).is_some_and(|g| same(&g)),
+                _ => false,
+            })
+            .collect();
         Ok(RubyValue::Array(crate::array_new(members)))
     }
 }
@@ -145,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn enclosed_is_always_false_and_add_answers_the_group() {
+    fn a_group_starts_open_and_add_refuses_what_is_not_a_thread() {
         let g = default_group();
         assert!(matches!(
             imethod("enclosed?")(&g, &[], None).unwrap(),

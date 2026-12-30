@@ -28,7 +28,7 @@ use parking_lot::Mutex;
 use zeo_abi::ClassId;
 use zeo_macros::ruby_class;
 
-use crate::builtins::{inherited_row, name_error, type_error};
+use crate::builtins::{inherited_row, name_error};
 use crate::dispatch::{RObj, RubyObject};
 use crate::signal::Signal;
 use crate::symbol::Symbol;
@@ -312,14 +312,7 @@ fn recv_binding(recv: &RubyValue) -> &RBinding {
 /// A `Symbol`-or-`String` variable name, CRuby's coercion for every
 /// `local_variable_*` argument.
 fn var_name(v: &RubyValue) -> Result<String, Signal> {
-    match v {
-        RubyValue::Symbol(s) => Ok(s.name().to_string()),
-        RubyValue::Str(s) => Ok(s.lock().to_utf8_lossy().into_owned()),
-        other => Err(type_error!(
-            "{} is not a symbol nor a string",
-            other.inspect_string()
-        )),
-    }
+    crate::builtins::convert::to_id_text(v)
 }
 
 fn inspect_of(recv: &RubyValue) -> String {

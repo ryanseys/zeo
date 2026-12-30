@@ -614,12 +614,7 @@ impl RubyValue {
             RubyValue::Enumerator(e) => crate::builtins::enumerator::enum_to_s(e),
             RubyValue::Yielder(_) => "#<Enumerator::Yielder>".to_string(),
             RubyValue::Thread(t) => {
-                let status = if crate::thread::thread_alive(t) {
-                    "run"
-                } else {
-                    "dead"
-                };
-                crate::thread::thread_inspect(t, status)
+                crate::thread::thread_inspect(t)
             }
             // `Object#to_s`'s address form (CRuby defines no `to_s`/`inspect`
             // on these, so the default applies to both -- inspect_with's

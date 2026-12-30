@@ -92,6 +92,9 @@ impl NodeFlag {
     /// trace, so the body fires no `:line` TracePoint event wherever it sits,
     /// while a one-line `def m; expr; end` fires one (oracle-verified).
     pub const ENDLESS_DEF: NodeFlag = NodeFlag(1 << 12);
+    /// A constant read that must not be answered at compile time: something
+    /// may put a nearer constant of that name in place first.
+    pub const RUNTIME_CONST: NodeFlag = NodeFlag(1 << 13);
     /// A `BoxScope` spliced from a LITERAL `box.eval("...")`: it runs inside
     /// ruby's two frames, `Ruby::Box#eval` and the snippet's `<compiled>`.
     pub const LITERAL_BOX_EVAL: NodeFlag = NodeFlag(1 << 12);
@@ -216,6 +219,15 @@ pub struct Hir {
     /// makes those slots invisible to `instance_variables` while `Struct`'s own
     /// shared protocol still reaches them by index.
     pub struct_members: crate::compiler::FMap<NodeId, Vec<String>>,
+    /// Every name a `const_set(:NAME, ...)` spells out. Which class it lands
+    /// on is a run-time fact (`subclass.const_set(:Node, ...)` in an
+    /// `inherited` hook), so a `class X < NAME` asks when it runs.
+    pub const_set_names: std::collections::HashSet<String>,
+    /// A bare constant read written in the body of a class the run time
+    /// builds (`class C < expr`), mapped to the expression that answers that
+    /// class. What the read means is decided at codegen: a name nothing
+    /// static answers may be a constant the class INHERITS.
+    pub runtime_class_reads: crate::compiler::FMap<NodeId, NodeId>,
     /// The span of the prism node currently being lowered (innermost last);
     /// `Hir::push` stamps from the top of this stack. Maintained by the
     /// `lower_node` wrapper, empty outside lowering.
@@ -288,9 +300,14 @@ pub struct Hir {
     pub boxes: u32,
     /// The main file's script encoding as its `Encoding::` CONSTANT spelling
     /// (`"ISO_8859_1"`), set from a `# encoding:` magic comment; `None` is
-    /// the UTF-8 default. Governs `__ENCODING__` and the encoding tag of
-    /// string literals.
-    pub script_encoding: Option<String>,
+    /// the UTF-8 default. A required file carries its own
+    /// (`SourceFile::script_encoding`), so this answers only for a node no
+    /// file claims -- see [`Hir::script_encoding_at`].
+    pub script_encoding: Option<&'static str>,
+    /// String literals whose own escapes decide their encoding, in a file
+    /// whose script encoding is not UTF-8: `"\u3042"` is UTF-8 in every
+    /// file, and `"\xff"` in a US-ASCII one is binary.
+    literal_encoding: crate::compiler::FMap<NodeId, &'static str>,
     /// Set by a `# frozen_string_literal: true` magic comment: every
     /// single-segment (non-interpolated) string literal is then emitted as
     /// its interned, frozen twin. `false` (the default) keeps literals
@@ -1093,6 +1110,37 @@ impl Hir {
             .and_then(|s| (s.file.0 != u32::MAX).then_some(s.file))
             .and_then(|f| self.files.get(f.0 as usize))
             .map_or(self.frozen_string_literal, |sf| sf.frozen_string_literal)
+    }
+
+    /// The script encoding of the file `id` was written in, as its
+    /// `Encoding::` constant; `None` is UTF-8.
+    pub fn script_encoding_at(&self, id: NodeId) -> Option<&'static str> {
+        self.script_encoding_in(self.span(id).map(|s| s.file))
+    }
+
+    /// [`script_encoding_at`](Self::script_encoding_at) for the file being
+    /// lowered.
+    pub fn lowering_script_encoding(&self) -> Option<&'static str> {
+        self.script_encoding_in(self.lowering_file)
+    }
+
+    fn script_encoding_in(&self, file: Option<FileId>) -> Option<&'static str> {
+        file.and_then(|f| self.files.get(f.0 as usize))
+            .map_or(self.script_encoding, |f| f.script_encoding)
+    }
+
+    /// The encoding of the string literal at `id`: what its escapes force, or
+    /// its file's. `None` is UTF-8.
+    pub fn literal_encoding_at(&self, id: NodeId) -> Option<&'static str> {
+        match self.literal_encoding.get(&id) {
+            Some(&"UTF_8") => None,
+            Some(&forced) => Some(forced),
+            None => self.script_encoding_at(id),
+        }
+    }
+
+    pub(crate) fn force_literal_encoding(&mut self, id: NodeId, encoding: &'static str) {
+        self.literal_encoding.insert(id, encoding);
     }
 
     /// The provenance of `id` -- `None` for a synthetic node (see `Span`).

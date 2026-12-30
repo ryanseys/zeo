@@ -264,7 +264,9 @@ fn cached_send_core_inner(
                 }
                 RubyValue::Object(_) => {}
                 _ => {
-                    if let Some(Some(hit)) = REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
+                    if !crate::runtime_meta::is_boot_singleton(name)
+                        && let Some(Some(hit)) =
+                            REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
                     {
                         note_dispatch_gated(gates, name);
                         let _ = site.hit.set((id.0, Cached::Value(hit.f, hit.frame_label)));
@@ -598,6 +600,21 @@ fn explicit_call_barrier(
     }
 }
 
+/// What `defined?(recv.name)` asks: whether that call, written where it is,
+/// would reach a method. Visibility counts as it does for the call, and a name
+/// nothing defines is put to `respond_to_missing?`.
+pub fn defined_call(recv: &RubyValue, name: Symbol, caller_class: u32) -> Result<bool, Signal> {
+    if caller_class == FCALL {
+        return super::responds_to_or_missing(recv, name, true);
+    }
+    if super::responds_to_value(recv, name, true) {
+        return Ok(explicit_call_barrier(recv, name, caller_class).is_none());
+    }
+    let q = [RubyValue::Symbol(name), RubyValue::Bool(false)];
+    let claimed = super::check_send(recv, crate::symbol::wk::respond_to_missing(), &q)?;
+    Ok(claimed.is_some_and(|v| v.truthy()))
+}
+
 /// What a filled [`DynCallerSite`] must still ask on a hit, given the caller
 /// class that arrives PER CALL. Everything else [`explicit_call_barrier`]
 /// asks is a function of the `(receiver class, name)` pair the cache is
@@ -905,7 +922,9 @@ pub fn send_value_dyn_cached(
                 }
                 RubyValue::Object(_) => {}
                 _ => {
-                    if let Some(Some(hit)) = REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
+                    if !crate::runtime_meta::is_boot_singleton(name)
+                        && let Some(Some(hit)) =
+                            REGISTRY.get().and_then(|r| r.flat_value_hit(id, name))
                     {
                         note_dispatch_gated(gates, name);
                         let _ = site

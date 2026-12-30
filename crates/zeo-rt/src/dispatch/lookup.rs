@@ -8,14 +8,7 @@ use super::*;
 /// Symbol or String (real Ruby accepts both), anything else raising
 /// CRuby's exact TypeError shape.
 pub fn method_name_symbol(v: &RubyValue) -> Result<Symbol, Signal> {
-    match v {
-        RubyValue::Symbol(s) => Ok(*s),
-        RubyValue::Str(s) => Ok(Symbol::intern(&s.lock().to_utf8_lossy())),
-        other => Err(type_error!(
-            "{} is not a symbol nor a string",
-            other.inspect_string()
-        )),
-    }
+    crate::builtins::convert::to_id(v)
 }
 
 /// The Kernel entry a [`reflect_dispatch_in`] site was written as.

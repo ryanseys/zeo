@@ -53,6 +53,9 @@ pub const NOT_PAYLOAD_ROOTS: &[ClassId] = &[
     // The class rides IN the proc, so a subclass instance is still a
     // `RubyValue::Proc` and every call-site fast path keeps working.
     PROC_CLASS,
+    // Likewise in the thread, so `Thread.current` inside one IS the instance
+    // the subclass's constructor answered.
+    THREAD_CLASS,
 ];
 
 /// The builtins CRuby gives no instances: the immediates, and the pair whose

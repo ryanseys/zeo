@@ -432,6 +432,9 @@ pub fn const_names_of(owner_class_id: u32) -> Vec<String> {
 /// constant is left alone -- `Module#remove_const` only removes its own.
 pub fn const_remove(owner_class_id: u32, name: &str) -> Option<RubyValue> {
     bump_const_epoch();
+    if let Some(m) = LOCATIONS.lock().get_mut(&owner_class_id) {
+        m.remove(name);
+    }
     CONSTANTS
         .lock()
         .get_mut(&owner_class_id)
@@ -529,9 +532,9 @@ pub fn record_const_location(owner_class_id: u32, name: &str, file: &'static str
 
 /// [`const_set`] plus where the assignment was written -- and, when the name
 /// is already bound, CRuby's two-line reassignment warning. The gate is
-/// VALUE presence: `remove_const` deletes the value (so a re-set after it is
-/// a fresh definition, silently), and a `class`/`module` reopen never comes
-/// through the value table at all. Only located assignments warn -- written
+/// presence, of a value or of the recorded place of a `class`/`module`
+/// declaration: `remove_const` deletes both (so a re-set after it is a fresh
+/// definition, silently), and a reopen never comes through here at all. Only located assignments warn -- written
 /// ones and `Module#const_set` route here; bootstrap seeding uses the plain
 /// [`const_set`] and stays quiet.
 pub fn const_set_at(
@@ -544,7 +547,11 @@ pub fn const_set_at(
     let already = CONSTANTS
         .lock()
         .get(&owner_class_id)
-        .is_some_and(|m| m.contains_key(name));
+        .is_some_and(|m| m.contains_key(name))
+        || LOCATIONS
+            .lock()
+            .get(&owner_class_id)
+            .is_some_and(|m| m.contains_key(name));
     // A zeo-authored shim re-executing IS CRuby's `$LOADED_FEATURES` no-op:
     // the loader gives every requiring unit its own copy of the shim body
     // (rbconfig inside two lazily-loaded units), so the same virtual-path
@@ -563,10 +570,14 @@ pub fn const_set_at(
             Some(owner) if owner_class_id != 0 => format!("{owner}::{name}"),
             _ => name.to_string(),
         };
-        eprintln!("{file}:{line}: warning: already initialized constant {qualified}");
+        let mut lines =
+            format!("{file}:{line}: warning: already initialized constant {qualified}\n");
         if let Some((prev_file, prev_line)) = const_location(owner_class_id, name, true) {
-            eprintln!("{prev_file}:{prev_line}: warning: previous definition of {name} was here");
+            lines += &format!(
+                "{prev_file}:{prev_line}: warning: previous definition of {name} was here\n"
+            );
         }
+        crate::builtins::warning::write_warning(&lines);
     }
     const_set(owner_class_id, name, value);
     record_const_location(owner_class_id, name, file, line);

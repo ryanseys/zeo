@@ -22,7 +22,7 @@ pub(crate) use calls::{
     bypasses_visibility, later_nodes, lower_arg, method_class_shadows, park_reassignable, site_decided_call,
 };
 use literals::*;
-pub(crate) use literals::{pure_literal, rodata_name};
+pub(crate) use literals::rodata_name;
 use runtime::*;
 pub(crate) use runtime::{binding_value, binding_value_at};
 
@@ -59,20 +59,20 @@ fn freeze_is_pristine(fx: &Fx) -> bool {
             .is_none()
 }
 
-/// The text of a string literal `.freeze` may fold, or `None`.
-///
-/// Only the shape the interned path can serve: no interpolation, no raw-byte
-/// segment, and no `# encoding:` magic comment (which tags every literal in
-/// the file byte-built and skips the frozen pool, as the ordinary literal
-/// path already records).
-fn frozen_foldable_literal(fx: &Fx, recv: crate::hir::NodeId) -> Option<String> {
-    let HirNode::StringLit(parts) = &fx.an.compiler.hir[recv] else {
+/// The bytes and `EncodingId` of a string literal with no interpolation, or
+/// `None`. The encoding is the FILE's whether or not the bytes are valid in it:
+/// an invalid `\xNN` in a UTF-8 file stays UTF-8-and-invalid, as in CRuby.
+fn plain_literal(fx: &Fx, id: NodeId) -> Option<(Vec<u8>, i64)> {
+    let HirNode::StringLit(parts) = &fx.an.compiler.hir[id] else {
         return None;
     };
-    if script_encoding_id(fx).is_some() || parts.iter().any(|p| matches!(p, StrPart::Bytes(_))) {
-        return None;
-    }
-    pure_literal(parts)
+    let bytes = match parts.as_slice() {
+        [] => Vec::new(),
+        [StrPart::Lit(s)] => s.clone().into_bytes(),
+        [StrPart::Bytes(b)] => b.clone(),
+        _ => return None,
+    };
+    Some((bytes, literal_encoding_id(fx, id)))
 }
 
 /// A non-interpolated string literal, straight out of `.rodata`.
@@ -81,14 +81,14 @@ fn frozen_foldable_literal(fx: &Fx, recv: crate::hir::NodeId) -> Option<String> 
 /// literals are ONE object, or a fresh allocation per evaluation. Shared by
 /// the ordinary literal path and by the `.freeze` fold, which is the same
 /// question asked at one site rather than per file.
-fn emit_pure_str_literal(fx: &mut Fx, text: &str, frozen: bool) -> Operand {
+fn emit_pure_str_literal(fx: &mut Fx, text: &[u8], enc: i64, frozen: bool) -> Operand {
     use cranelift_codegen::ir::InstBuilder;
-    let off = fx.em.intern_rodata(text.as_bytes());
+    let off = fx.em.intern_rodata(text);
     let ss = fx.temp_slot();
     let dst = fx.slot_addr(ss, 0);
     let ptr = fx.rod(off);
     let len_v = fx.b.ins().iconst(fx.em.ptr, text.len() as i64);
-    let enc = fx.b.ins().iconst(types::I8, ENC_UTF8);
+    let enc = fx.b.ins().iconst(types::I8, enc);
     let entry = match frozen {
         true => "zeo_rt_str_lit",
         // The rodata bytes are process-lived, so the fresh string BORROWS
@@ -204,23 +204,14 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
         }
         HirNode::StringLit(parts) => {
             let parts = parts.clone();
-            // A `# encoding:` magic comment tags EVERY literal in the file
-            // with that encoding, byte-built -- and skips the frozen pool.
-            // Otherwise a raw-byte segment forces the byte
-            // builder at the SOURCE encoding (an invalid `\xNN` literal
-            // stays UTF-8-and-invalid, matching CRuby), and a purely-UTF-8
-            // literal takes the readable path.
-            let script_enc = script_encoding_id(fx);
-            let enc_id = script_enc.unwrap_or(ENC_UTF8);
-            let bytes_built =
-                script_enc.is_some() || parts.iter().any(|p| matches!(p, StrPart::Bytes(_)));
-            if !bytes_built && let Some(text) = pure_literal(&parts) {
+            if let Some((text, enc)) = plain_literal(fx, id) {
                 // `# frozen_string_literal: true`: a non-interpolated
                 // literal IS its interned frozen twin (equal literals share
                 // one object, and mutation raises).
                 let frozen = fx.an.compiler.hir.literal_frozen_at(id);
-                return Ok(emit_pure_str_literal(fx, &text, frozen));
+                return Ok(emit_pure_str_literal(fx, &text, enc, frozen));
             }
+            let enc_id = literal_encoding_id(fx, id);
             // The builder: a fresh mutable string, literal pieces appended
             // raw, interpolated values through the runtime's to_s dispatch
             // (whose raise propagates). Pooled at creation -- a piece can
@@ -900,10 +891,10 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
             && block.is_none()
             && block_arg.is_none()
             && freeze_is_pristine(fx)
-            && frozen_foldable_literal(fx, *recv).is_some() =>
+            && plain_literal(fx, *recv).is_some() =>
         {
-            let text = frozen_foldable_literal(fx, *recv).expect("checked in the guard");
-            Ok(emit_pure_str_literal(fx, &text, true))
+            let (text, enc) = plain_literal(fx, *recv).expect("checked in the guard");
+            Ok(emit_pure_str_literal(fx, &text, enc, true))
         }
         HirNode::Call {
             receiver: None,
