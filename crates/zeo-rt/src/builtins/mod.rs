@@ -1409,6 +1409,16 @@ pub(crate) mod gate {
             })
     }
 
+    /// Every name `id`'s table answers a CALL for on `side`: [`names`] plus
+    /// the hidden rows reflection leaves out and the gated ones still shut. A
+    /// dispatch table built from the reflection list would lose the hidden
+    /// rows, whose whole purpose is to be called.
+    pub(crate) fn dispatch_names(id: ClassId, side: super::Side) -> &'static [&'static str] {
+        super::side_of(id, side)
+            .map(|m| (m.names)())
+            .unwrap_or(&[])
+    }
+
     /// One gated class's six filtered fn-pointer views: the class's own
     /// table with the rows the gate hides taken out.
     pub(crate) struct Views {
@@ -1535,6 +1545,15 @@ pub(crate) mod gate {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_hidden_row_is_called_but_never_listed() {
+            let id = zeo_abi::STRUCT_CLASS;
+            let name = "__zeo_struct_init";
+            let side = super::super::Side::Instance;
+            assert!(dispatch_names(id, side).contains(&name));
+            assert!(!names(id, side).contains(&name));
+        }
 
         /// `views` panics for a gated class nobody instantiated -- surface
         /// that here, not on a program's first `IO`-shaped question.

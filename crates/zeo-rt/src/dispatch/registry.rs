@@ -540,7 +540,7 @@ impl ClassRegistry {
                     }
                 }
                 if let Some(lookup) = crate::builtins::class_table(anc) {
-                    for &n in crate::builtins::class_table_names(anc) {
+                    for &n in crate::builtins::gate::dispatch_names(anc, Side::Instance) {
                         let sym = Symbol::intern(n);
                         if blocked.contains(&sym) {
                             continue;
@@ -608,7 +608,7 @@ impl ClassRegistry {
                 }
             }
             if let Some(lookup) = crate::builtins::class_method_table(id) {
-                for &n in crate::builtins::class_method_table_names(id) {
+                for &n in crate::builtins::gate::dispatch_names(id, Side::Class) {
                     if let Some(f) = lookup(n) {
                         let sym = Symbol::intern(n);
                         map.entry(sym)
