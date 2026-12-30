@@ -386,6 +386,11 @@ pub fn conditional_class_ref(
         if !class_concealed(id.0) {
             return Ok(RubyValue::Class(id));
         }
+        // A file compiled at run time does not know the hidden class, so its
+        // `module Psych` defined one of its own under the same name.
+        if let Some(defined) = const_get_own(owner.0, leaf) {
+            return Ok(defined);
+        }
         crate::trace::trace!(
             crate::trace::Topic::Class,
             0,
