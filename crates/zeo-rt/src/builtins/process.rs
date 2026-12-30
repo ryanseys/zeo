@@ -402,17 +402,10 @@ ruby_module! {
     module_function def daemon(_recv, arg1?, arg2?) {
         let truthy =
             |v: Option<&RubyValue>| matches!(v, Some(x) if !x.is_nil() && !matches!(x, RubyValue::Bool(false)));
-        let nochdir = if truthy(arg1) { 1 } else { 0 };
-        let noclose = if truthy(arg2) { 1 } else { 0 };
-        // libc deprecates `daemon` on Apple targets only.
-        #[cfg_attr(
-            target_vendor = "apple",
-            expect(deprecated, reason = "`daemon` is the call ruby's Process.daemon names")
-        )]
-        let ret = unsafe { libc::daemon(nochdir, noclose) };
-        if ret != 0 {
-            return Err(errno_fail("daemon"));
-        }
+        let (nochdir, noclose) = (truthy(arg1), truthy(arg2));
+        daemonize(nochdir, noclose).map_err(|e| {
+            crate::builtins::file::raise_errno(&e, "daemon", "")
+        })?;
         Ok(RubyValue::Int(0))
     }
     // `Process.wait([pid = -1, flags = 0])` / its alias `Process.waitpid` --
@@ -1049,6 +1042,37 @@ fn eperm() -> Signal {
 /// The stored `Process.maxgroups` bound. Defaults to CRuby's `RB_MAX_GROUPS`;
 /// the reader clamps it to the runtime `NGROUPS_MAX`.
 static PROCESS_MAXGROUPS: AtomicI64 = AtomicI64::new(65536);
+
+/// `daemon(3)`, which is what CRuby calls: a fork, and a new session the child
+/// leads. Written out because `libc` no longer binds it on Apple targets.
+fn daemonize(nochdir: bool, noclose: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    // SAFETY: the parent leaves at once, running no handlers; the child is the
+    // one thread that goes on, and `setsid` is a plain call.
+    match unsafe { libc::fork() } {
+        -1 => return Err(std::io::Error::last_os_error()),
+        0 => crate::builtins::signal::after_fork_in_child(),
+        _ => unsafe { libc::_exit(0) },
+    }
+    if unsafe { libc::setsid() } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if !nochdir {
+        std::env::set_current_dir("/")?;
+    }
+    if !noclose
+        && let Ok(null) = std::fs::File::options().read(true).write(true).open("/dev/null")
+    {
+        for fd in 0..3 {
+            // SAFETY: `null` is open for the length of the loop.
+            unsafe { libc::dup2(null.as_raw_fd(), fd) };
+        }
+    }
+    Ok(())
+}
 
 /// `Process.fork` and `Kernel#fork`.
 pub(crate) fn fork(block: Option<RubyValue>) -> Result<RubyValue, Signal> {
