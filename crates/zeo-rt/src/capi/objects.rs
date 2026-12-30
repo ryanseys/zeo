@@ -1175,15 +1175,16 @@ pub unsafe extern "C" fn zeo_rt_ivar_set_dyn(
 /// A runtime `def` in expression position: install `name` on the DEFAULT
 /// DEFINEE -- the cref's, unless an `*_eval`/`Class.new` on the stack
 /// replaced it, which only the runtime can say, so both candidates go.
-/// `private` marks the top-level rule (a bare top-level `def` is a private
-/// instance method of `Object`). The value is the method-name Symbol.
+/// `place` marks the top-level rule (a bare top-level `def` is a private
+/// instance method of `Object`) and a `def` nested in a method the run time
+/// installed. The value is the method-name Symbol.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_define_in_default_definee(
     cref: *const RubyValue,
     slf: *const RubyValue,
     name: u32,
     body: *mut RubyValue,
-    private: u8,
+    place: u8,
     body_vis: u8,
     out: *mut RubyValue,
 ) -> i32 {
@@ -1203,7 +1204,7 @@ pub unsafe extern "C" fn zeo_rt_define_in_default_definee(
             unsafe { &*slf },
             crate::Symbol::from_u32(name),
             body,
-            private != 0,
+            place,
             body_vis,
         ),
         out,

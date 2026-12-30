@@ -237,7 +237,14 @@ pub(super) fn runtime_def(
     // Written at the TOP LEVEL a `def` is a PRIVATE instance method of
     // Object, exactly as a bare top-level `def` is.
     let top_level = fx.method_class.is_none();
-    let private = fx.b.ins().iconst(types::I8, i64::from(u8::from(top_level)));
+    // One written in a method the run time installed goes, public, on the class
+    // that method was installed on.
+    let place = match (fx.in_runtime_def, top_level) {
+        (true, _) => zeo_abi::abi::DEF_IN_RUNTIME_DEF,
+        (false, true) => zeo_abi::abi::DEF_AT_TOP_LEVEL,
+        (false, false) => 0,
+    };
+    let place = fx.b.ins().iconst(types::I8, i64::from(place));
     // The class body's RUNNING visibility default rides along, applied by the
     // runtime to the definee it resolves -- which is not always the cref (a
     // `def` in a `Class.new` body installs on the new class).
@@ -251,7 +258,7 @@ pub(super) fn runtime_def(
     let out = fx.slot_addr(out_ss, 0);
     let status = fx.call_status(
         "zeo_rt_define_in_default_definee",
-        &[cref, self_ptr, sym, proc_addr, private, body_vis, out],
+        &[cref, self_ptr, sym, proc_addr, place, body_vis, out],
     );
     // The proc's reference moved into the runtime.
     fx.owned_consumed += 1;

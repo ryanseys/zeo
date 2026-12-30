@@ -28,7 +28,12 @@ pub fn define_in_default_definee(
     body: RubyValue,
     private: bool,
 ) -> Result<RubyValue, Signal> {
-    define_in_default_definee_vis(cref, slf, name, body, private, None)
+    let place = if private {
+        zeo_abi::abi::DEF_AT_TOP_LEVEL
+    } else {
+        0
+    };
+    define_in_default_definee_vis(cref, slf, name, body, place, None)
 }
 
 /// Install an eval'd `def` -- see `capi::objects::zeo_rt_eval_define`.
@@ -122,7 +127,7 @@ pub fn define_in_default_definee_vis(
     slf: &RubyValue,
     name: Symbol,
     body: RubyValue,
-    private: bool,
+    place: u8,
     body_vis: Option<MethodVisibility>,
 ) -> Result<RubyValue, Signal> {
     // `(definee, installer, the cref's own -- the only one the caller's
@@ -130,6 +135,10 @@ pub fn define_in_default_definee_vis(
     let (definee, installer, from_cref) = if crate::runtime_meta::singleton_definee(slf) {
         (slf.clone(), "define_singleton_method", false)
     } else if let Some(cid) = crate::runtime_meta::module_definee(slf) {
+        (RubyValue::Class(cid), "define_method", false)
+    } else if place == zeo_abi::abi::DEF_IN_RUNTIME_DEF
+        && let Some(cid) = crate::runtime_meta::method_frame_class()
+    {
         (RubyValue::Class(cid), "define_method", false)
     } else {
         (cref.clone(), "define_method", true)
@@ -146,7 +155,7 @@ pub fn define_in_default_definee_vis(
     // public, so the mark is a second step. The caller decides: it is a
     // question about where the `def` was WRITTEN, which is compile-time
     // knowledge, and an `*_eval` can put this same call on any object.
-    if private
+    if place == zeo_abi::abi::DEF_AT_TOP_LEVEL
         && from_cref
         && let RubyValue::Class(id) = &definee
     {

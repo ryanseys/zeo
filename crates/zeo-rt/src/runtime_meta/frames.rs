@@ -287,6 +287,14 @@ pub(super) fn push_method_frame(defining: ClassId, name: Symbol) {
     METHOD_FRAMES.with(|f| f.borrow_mut().push((defining, name)));
 }
 
+/// The class the running run-time `def` was installed on. A singleton `def`
+/// has none here: it leaves the definee as it found it.
+pub(crate) fn method_frame_class() -> Option<ClassId> {
+    METHOD_FRAMES
+        .with(|f| f.borrow().last().map(|&(class, _)| class))
+        .filter(|&class| class != SINGLETON_DEFINING)
+}
+
 pub(super) fn pop_method_frame() {
     METHOD_FRAMES.with(|f| {
         f.borrow_mut().pop();

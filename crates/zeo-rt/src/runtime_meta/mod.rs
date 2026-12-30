@@ -61,7 +61,7 @@ pub use frames::{
 };
 use frames::{current_frame_for, pop_method_frame, push_method_frame, update_frame_for};
 pub(crate) use frames::{
-    module_definee, singleton_definee, with_body_frame, with_singleton_definee,
+    method_frame_class, module_definee, singleton_definee, with_body_frame, with_singleton_definee,
 };
 pub(crate) use lock::OverlayLock;
 use resolver::{clear_extended_name, immediate_kind, record_extended_names, walk_runtime_class};

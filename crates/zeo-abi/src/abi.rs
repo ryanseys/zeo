@@ -65,6 +65,12 @@ pub const FIRST_HEAP_TAG: u8 = 16;
 /// all, which is how the runtime tells an uninitialised slot from a value.
 pub const LAST_HEAP_TAG: u8 = ValueTag::Ractor as u8;
 
+/// Where a `def` that installs at run time was written: at the top level, which
+/// makes it private.
+pub const DEF_AT_TOP_LEVEL: u8 = 1;
+/// ...or inside a method that itself was installed at run time.
+pub const DEF_IN_RUNTIME_DEF: u8 = 2;
+
 /// A compiled function returned normally; `out` holds the value.
 pub const STATUS_OK: i32 = 0;
 /// A signal is pending in the per-fiber slot; `out` is untouched.

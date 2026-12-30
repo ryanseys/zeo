@@ -176,6 +176,9 @@ pub(crate) struct Fx<'e, 'f> {
     /// the analyzer could not register), so its defining class is minted
     /// at run time and a `super` reads it off the method-frame stack.
     pub runtime_method_body: bool,
+    /// This body belongs to a `def` the run time installed, itself or through
+    /// blocks: a further `def` here goes on that method's class.
+    pub in_runtime_def: bool,
     /// ...and it came from a literal `define_method`, where ruby refuses
     /// a BARE `super` at dispatch: a block-shaped body has no parameter
     /// list to forward from, so ruby raises rather than guessing.
@@ -326,6 +329,7 @@ impl<'e, 'f> Fx<'e, 'f> {
             method_name: None,
             method_params: None,
             runtime_method_body: false,
+            in_runtime_def: false,
             define_method_body: false,
             entered_call: false,
             self_is_dynamic: false,
