@@ -247,8 +247,6 @@ open_spec.rb
   IO.open raises an error if passed matching binary/text mode two ways
   IO.open raises an error if passed modes two ways
   IO.open raises an error when trying to set both binmode and textmode
-output_spec.rb
-  IO#<< returns self
 pid_spec.rb
   IO#pid raises an IOError on closed stream
 pipe_spec.rb
@@ -444,8 +442,6 @@ write_spec.rb
   IO#write on a file writes binary data with newline conversion if no encoding is given
   IO#write transcodes the given string when the external encoding is set and neither is BINARY
   IO#write transcodes the given string when the external encoding is set and the string encoding is BINARY
-  IO#write with Fiber scheduler lets another fiber write to the IO while one waits for it to become writable
-  IO#write with Fiber scheduler waits for the IO to become writable through the scheduler
   IO.write accepts a :mode option
   IO.write accepts options as a keyword argument
   IO.write coerces the argument to a string using to_s

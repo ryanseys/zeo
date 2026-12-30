@@ -75,12 +75,10 @@ delegation_spec.rb
 encoding_spec.rb
   The __ENCODING__ pseudo-variable is the evaluated strings's one inside an eval
 ensure_spec.rb
-  ! does not finish
+  An ensure block inside 'do end' block does not introduce extra backtrace entries
 execution_spec.rb
   %x can be redefined and receive a frozen string as argument
   `` can be redefined and receive a frozen string as argument
-file_spec.rb
-  The __FILE__ pseudo-variable with require equals the absolute path of a file loaded by a relative path
 for_spec.rb
   The for expression allows an attribute with safe navigation as an iterator name
   The for expression allows an attribute with safe navigation on a nil base as an iterator name
@@ -133,8 +131,6 @@ lambda_spec.rb
   A lambda expression 'lambda { ... }' calls the #lambda method
   A lambda literal -> () { } for definition '@a = -> (**nil) { :ok }'
   A lambda literal -> () { } for definition '@a = -> (a, **nil) { a }'
-line_spec.rb
-  The __LINE__ pseudo-variable equals the line number of the text in a loaded file
 magic_comment_spec.rb
   Magic comments in a loaded file are case-insensitive
   Magic comments in a loaded file can be after the shebang
@@ -331,7 +327,9 @@ regexp/repetition_spec.rb
 regexp_spec.rb
   Literal Regexps matches against $_ (last input) in a conditional if no explicit matchee provided
 rescue_spec.rb
-  ! does not finish
+  The rescue keyword does not introduce extra backtrace entries
+  The rescue keyword suppresses exception from block when raises one from rescue expression
+  The rescue keyword will not rescue errors raised in an else block in the rescue block above it
 return_spec.rb
   The return keyword at top level return with argument warns but does not affect exit status
   The return keyword at top level within a block within a class is not allowed
@@ -367,7 +365,6 @@ super_spec.rb
   The super keyword without explicit arguments that are '_'
   The super keyword without explicit arguments that are '_' including any modifications
 symbol_spec.rb
-  A Symbol literal can contain null in the string
   A Symbol literal inherits the encoding of the magic comment and can have a binary encoding
 variables_spec.rb
   Allowed characters allows non-ASCII lowercased characters at the beginning

@@ -128,6 +128,19 @@ pub(crate) fn sleep(args: &[RubyValue]) -> Result<bool, Signal> {
     Ok(true)
 }
 
+/// Hand the thread to the calling fiber's scheduler until `io` is ready for
+/// one of `events`, `IO::READABLE` and its kin. The caller found it not ready
+/// and tries again: a scheduler may come back early.
+///
+/// It must hold no lock, since other fibers of this thread run meanwhile.
+pub(crate) fn io_wait(io: &RubyValue, events: i64) -> Result<(), Signal> {
+    let Some(scheduler) = current_scheduler() else {
+        return Ok(());
+    };
+    let args = [io.clone(), RubyValue::Int(events), RubyValue::Nil];
+    send_value(&scheduler, Symbol::intern("io_wait"), &args, None).map(drop)
+}
+
 impl Blocked {
     /// For the calling fiber, if a wait of its goes through a scheduler.
     pub(crate) fn here(blocker: impl FnOnce() -> RubyValue) -> Option<Blocked> {
