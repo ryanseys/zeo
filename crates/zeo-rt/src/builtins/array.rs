@@ -331,13 +331,9 @@ ruby_class! {
         Ok(RubyValue::Array(crate::array_new(out)))
     }
     def "-" (recv, other) {
-        let other = &convert::to_rary(other)?;
-        let exclude = crate::collections::eql_key_set(&crate::collections::array_snapshot(other));
-        let out = crate::collections::array_snapshot(rary)
-            .into_iter()
-            .filter(|e| !exclude.contains(&crate::collections::hash_key(e)))
-            .collect();
-        Ok(RubyValue::Array(crate::array_new(out)))
+        let theirs = crate::collections::array_snapshot(&convert::to_rary(other)?);
+        let kept = without(crate::collections::array_snapshot(rary), &[theirs])?;
+        Ok(RubyValue::Array(crate::array_new(kept)))
     }
     // `arr * n` repeats; `arr * "sep"` joins (real Ruby's dual form --
     // CRuby probes `to_str` first, then falls through to the count).
@@ -363,54 +359,33 @@ ruby_class! {
         Ok(RubyValue::Array(crate::array_new(out)))
     }
     def "&" (recv, other) {
-        let other = &convert::to_rary(other)?;
-        let keep = crate::collections::eql_key_set(&crate::collections::array_snapshot(other));
-        let mut seen = crate::FSet::default();
-        let mut out: Vec<RubyValue> = Vec::new();
-        for e in crate::collections::array_snapshot(rary) {
-            let k = crate::collections::hash_key(&e);
-            if keep.contains(&k) && seen.insert(k) {
-                out.push(e);
-            }
-        }
-        Ok(RubyValue::Array(crate::array_new(out)))
+        let theirs = crate::collections::array_snapshot(&convert::to_rary(other)?);
+        Ok(RubyValue::Array(crate::array_new(common(&crate::collections::array_snapshot(rary), &theirs)?)))
     }
     // Variadic siblings of `&`/`-`: `intersection` keeps self's elements
     // present in EVERY argument (uniq'd); `difference` keeps self's elements
     // absent from ALL arguments (duplicates preserved, like `-`).
     def "intersection"(recv, *args, &_block) {
-        let others: Vec<_> = set_op_args(args)?.iter().map(|o| crate::collections::eql_key_set(o)).collect();
-        let mut seen = crate::FSet::default();
-        let mut out: Vec<RubyValue> = Vec::new();
-        for e in crate::collections::array_snapshot(rary) {
-            let k = crate::collections::hash_key(&e);
-            if others.iter().all(|o| o.contains(&k)) && seen.insert(k) {
-                out.push(e);
-            }
+        let mut kept = crate::collections::array_snapshot(rary);
+        for other in args {
+            kept = common(&kept, &crate::collections::array_snapshot(&convert::to_rary(other)?))?;
         }
-        Ok(RubyValue::Array(crate::array_new(out)))
+        Ok(RubyValue::Array(crate::array_new(kept)))
     }
     def "difference"(recv, *args, &_block) {
-        let others: Vec<_> = set_op_args(args)?.iter().map(|o| crate::collections::eql_key_set(o)).collect();
-        let out: Vec<RubyValue> = crate::collections::array_snapshot(rary)
-            .into_iter()
-            .filter(|e| {
-                let k = crate::collections::hash_key(e);
-                !others.iter().any(|o| o.contains(&k))
-            })
-            .collect();
-        Ok(RubyValue::Array(crate::array_new(out)))
+        let kept = without(crate::collections::array_snapshot(rary), &set_op_args(args)?)?;
+        Ok(RubyValue::Array(crate::array_new(kept)))
     }
     // `|` is the BINARY operator (`a | b`); `union` is its variadic sibling
     // (`a.union(b, c, ...)`, zero args = a uniq'd copy of self). Both drop
     // later duplicates, keeping first-occurrence order.
     def "|" (recv, other) {
         let others = set_op_args(std::slice::from_ref(other))?;
-        Ok(RubyValue::Array(crate::array_new(union_of(rary, &others))))
+        Ok(RubyValue::Array(crate::array_new(union_of(rary, &others)?)))
     }
     def "union"(recv, *args, &_block) {
         let others = set_op_args(args)?;
-        Ok(RubyValue::Array(crate::array_new(union_of(rary, &others))))
+        Ok(RubyValue::Array(crate::array_new(union_of(rary, &others)?)))
     }
     def "<=>" (recv, other) {
         let Some(RubyValue::Array(other)) = &convert::check_to_ary(other)? else {
@@ -466,7 +441,7 @@ ruby_class! {
             other => Some(other.clone()),
         };
         Ok(RubyValue::Bool(match other {
-            Some(other @ RubyValue::Array(_)) => arrays_eql(recv, &other)?,
+            Some(other @ RubyValue::Array(_)) => deep_eql(recv, &other)?,
             _ => false,
         }))
     }
@@ -1281,13 +1256,22 @@ ruby_class! {
     // `intersect?(other)` -- do the two arrays share any element? (uses the
     // same `rb_eq` membership as `&`/`intersection`, no result array built).
     def "intersect?" (recv, arg) {
-        let other = &convert::to_rary(arg)?;
-        let theirs = crate::collections::eql_key_set(&crate::collections::array_snapshot(other));
-        Ok(RubyValue::Bool(
-            crate::collections::array_snapshot(rary)
-                .iter()
-                .any(|e| theirs.contains(&crate::collections::hash_key(e))),
-        ))
+        let theirs = crate::collections::array_snapshot(&convert::to_rary(arg)?);
+        let mine = crate::collections::array_snapshot(rary);
+        let small = mine.len() <= SMALL_SET && theirs.len() <= SMALL_SET;
+        // The table is made of the shorter list.
+        let (listed, walked) = if small || mine.len() > theirs.len() {
+            (&theirs, &mine)
+        } else {
+            (&mine, &theirs)
+        };
+        let listed = Members::of(listed, small);
+        for e in walked {
+            if listed.hold(e)? {
+                return Ok(RubyValue::Bool(true));
+            }
+        }
+        Ok(RubyValue::Bool(false))
     }
     // No `chain` row: ruby owns it on Enumerable alone, and the body here was
     // byte-identical to Enumerable's, so the ancestry reaches the same code.
@@ -1468,6 +1452,89 @@ ruby_class! {
     def "to_s"(recv) { Ok(RubyValue::Str(crate::string_new(recv.structural_to_s()?))) }
 }
 
+/// CRuby's `SMALL_ARRAY_LEN`: up to this many elements the set operations
+/// compare with `eql?` alone and never ask for a `hash`.
+const SMALL_SET: usize = 16;
+
+/// One side of a set operation: a list walked with `eql?`, or a table.
+enum Members<'a> {
+    Few(&'a [RubyValue]),
+    Many(crate::FSet<crate::collections::HashKey>),
+}
+
+impl<'a> Members<'a> {
+    fn of(items: &'a [RubyValue], small: bool) -> Members<'a> {
+        if small {
+            Members::Few(items)
+        } else {
+            Members::Many(crate::collections::eql_key_set(items))
+        }
+    }
+
+    fn hold(&self, v: &RubyValue) -> Result<bool, crate::Signal> {
+        match self {
+            Members::Few(items) => holds_eql(items, v),
+            Members::Many(keys) => Ok(keys.contains(&crate::collections::hash_key(v))),
+        }
+    }
+}
+
+/// `rb_ary_includes_by_eql`: the element is asked, not the needle.
+fn holds_eql(items: &[RubyValue], v: &RubyValue) -> Result<bool, crate::Signal> {
+    for e in items {
+        if deep_eql(e, v)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `rb_ary_and`: what both lists hold, once each, in the first one's order.
+fn common(mine: &[RubyValue], theirs: &[RubyValue]) -> Result<Vec<RubyValue>, crate::Signal> {
+    let mut out: Vec<RubyValue> = Vec::new();
+    if mine.is_empty() || theirs.is_empty() {
+        return Ok(out);
+    }
+    if mine.len() <= SMALL_SET && theirs.len() <= SMALL_SET {
+        for e in mine {
+            if holds_eql(theirs, e)? && !holds_eql(&out, e)? {
+                out.push(e.clone());
+            }
+        }
+        return Ok(out);
+    }
+    let mut left = crate::collections::eql_key_set(theirs);
+    out.extend(
+        mine.iter()
+            .filter(|e| left.remove(&crate::collections::hash_key(e)))
+            .cloned(),
+    );
+    Ok(out)
+}
+
+/// `rb_ary_difference_multi`: the elements of `mine` that none of `others`
+/// holds, repeats kept.
+fn without(
+    mine: Vec<RubyValue>,
+    others: &[Vec<RubyValue>],
+) -> Result<Vec<RubyValue>, crate::Signal> {
+    let few = mine.len() <= SMALL_SET;
+    let others: Vec<Members<'_>> = others
+        .iter()
+        .map(|o| Members::of(o, few || o.len() <= SMALL_SET))
+        .collect();
+    let mut out = Vec::new();
+    'next: for e in mine {
+        for o in &others {
+            if o.hold(&e)? {
+                continue 'next;
+            }
+        }
+        out.push(e);
+    }
+    Ok(out)
+}
+
 /// Coerces every argument of a variadic set op (`union`/`intersection`/
 /// `difference`) to its element vector through the `to_ary` protocol.
 fn set_op_args(args: &[RubyValue]) -> Result<Vec<Vec<RubyValue>>, crate::Signal> {
@@ -1478,16 +1545,25 @@ fn set_op_args(args: &[RubyValue]) -> Result<Vec<Vec<RubyValue>>, crate::Signal>
 
 /// The uniq'd concatenation `self ++ others...`, first occurrence winning --
 /// shared by `|` (binary) and `union` (variadic).
-fn union_of(recv: &crate::collections::RArray, others: &[Vec<RubyValue>]) -> Vec<RubyValue> {
+fn union_of(
+    recv: &crate::collections::RArray,
+    others: &[Vec<RubyValue>],
+) -> Result<Vec<RubyValue>, crate::Signal> {
     let mine = crate::collections::array_snapshot(recv);
-    let mut seen = crate::FSet::default();
+    let total = mine.len() + others.iter().map(Vec::len).sum::<usize>();
+    let all = mine.into_iter().chain(others.iter().flatten().cloned());
     let mut out: Vec<RubyValue> = Vec::new();
-    for e in mine.into_iter().chain(others.iter().flatten().cloned()) {
-        if seen.insert(crate::collections::hash_key(&e)) {
-            out.push(e);
+    if total <= SMALL_SET {
+        for e in all {
+            if !holds_eql(&out, &e)? {
+                out.push(e);
+            }
         }
+        return Ok(out);
     }
-    out
+    let mut seen = crate::FSet::default();
+    out.extend(all.filter(|e| seen.insert(crate::collections::hash_key(e))));
+    Ok(out)
 }
 
 /// A random index in `0..bound`, from the supplied RNG (`random.rand(bound)`)
@@ -1531,11 +1607,7 @@ fn check_frozen(
 
 #[cold]
 fn frozen_array_error(recv: &RubyValue) -> crate::Signal {
-    crate::dispatch::raise_error_details(
-        "FrozenError",
-        format!("can't modify frozen Array: {}", recv.inspect_string()),
-        &[("receiver", recv.clone())],
-    )
+    crate::builtins::frozen_refusal(recv)
 }
 
 /// The typed-receiver fast-path cores for the bare mutators
@@ -1693,25 +1765,24 @@ fn push_or_raise(
     })
 }
 
-/// Per-element `eql?` (class-strict): `1.eql?(1.0)` is false because Integer
-/// and Float differ, whereas `==` coerces. Nested arrays compare element-wise
-/// (identity short-circuits a self-reference); other values require the same
-/// value kind plus `==`.
-/// CRuby's `eql?` (the `uniq`/`Array#eql?` predicate), NOT `==`. It projects
-/// through the same key `Hash` uses (`hash_key`), so `1.eql?(1.0)` is false
-/// and -- crucially -- a user object that defines only `==` (no `eql?`/`hash`)
-/// dedups by IDENTITY, so `[Point.new(1), Point.new(1)].uniq` keeps both. Using
-/// `rb_eq` here would dispatch the user `==` and wrongly merge them.
-fn values_eql(a: &RubyValue, b: &RubyValue) -> bool {
-    crate::collections::hash_key(a) == crate::collections::hash_key(b)
-}
-
-/// `Array#eql?` once both sides are Arrays: the same length and every pair
-/// `eql?`. A pair already being compared further up counts as equal, so two
-/// self-containing arrays of one shape agree.
-fn arrays_eql(a: &RubyValue, b: &RubyValue) -> Result<bool, crate::Signal> {
-    let (RubyValue::Array(x), RubyValue::Array(y)) = (a, b) else {
-        return Ok(values_eql(a, b));
+/// `eql?` between any two values, walking into Arrays: the same
+/// length and every pair `eql?`. An object answers with its own `eql?`; a user
+/// object that defines only `==` is `eql?` to itself alone. A pair already being
+/// compared further up counts as equal, so two self-containing arrays of one
+/// shape agree.
+fn deep_eql(a: &RubyValue, b: &RubyValue) -> Result<bool, crate::Signal> {
+    let (x, y) = match (a, b) {
+        (RubyValue::Int(x), RubyValue::Int(y)) => return Ok(x == y),
+        (RubyValue::Symbol(x), RubyValue::Symbol(y)) => return Ok(x == y),
+        (RubyValue::Array(x), RubyValue::Array(y)) => (x, y),
+        (RubyValue::Object(_), _) => {
+            if crate::builtins::basic_object::value_identity(a, b) {
+                return Ok(true);
+            }
+            let eql = crate::Symbol::intern("eql?");
+            return Ok(crate::dispatch::send_value(a, eql, std::slice::from_ref(b), None)?.truthy());
+        }
+        _ => return Ok(crate::collections::hash_key(a) == crate::collections::hash_key(b)),
     };
     if std::sync::Arc::ptr_eq(x, y) {
         return Ok(true);
@@ -1727,7 +1798,7 @@ fn arrays_eql(a: &RubyValue, b: &RubyValue) -> Result<bool, crate::Signal> {
     }
     crate::builtins::rstruct::comparing(a, b, || {
         for (p, q) in xs.iter().zip(ys.iter()) {
-            if !arrays_eql(p, q)? {
+            if !deep_eql(p, q)? {
                 return Ok(false);
             }
         }
