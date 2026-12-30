@@ -413,6 +413,10 @@ pub unsafe extern "C" fn zeo_rt_str_append_value(
         };
         // SAFETY: `v` is a live value slot, by the caller's contract.
         let v = unsafe { &*v };
+        if let Some(digits) = crate::value::plain_digits(v, &mut [0; 20]) {
+            rs.lock().push_str(digits);
+            return STATUS_OK;
+        }
         let asked = match crate::value::own_to_s(site, v) {
             Ok(asked) => asked,
             Err(sig) => return fail(sig),

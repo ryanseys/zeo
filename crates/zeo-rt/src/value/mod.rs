@@ -416,8 +416,7 @@ pub(crate) fn own_to_s(
         }
         RubyValue::Object(_) | RubyValue::Class(_) => {}
         RubyValue::Str(_) => return Ok(None),
-        _ if crate::runtime_meta::class_maybe_patched(v.class_id())
-            || crate::dispatch::has_display_reopen(v.class_id()) => {}
+        _ if may_display_differently(v.class_id()) => {}
         _ => return Ok(None),
     }
     let answer = crate::dispatch::send_value_cached(site, 0, v, crate::symbol::wk::to_s(), &[], None)?;
@@ -425,6 +424,38 @@ pub(crate) fn own_to_s(
         RubyValue::Str(_) => answer,
         _ => RubyValue::Str(crate::string_new(any_to_s(v))),
     }))
+}
+
+/// Whether the program may have given the built-in `class` a `to_s` or
+/// `inspect` of its own.
+fn may_display_differently(class: ClassId) -> bool {
+    crate::runtime_meta::class_maybe_patched(class) || crate::dispatch::has_display_reopen(class)
+}
+
+/// The digits `v` interpolates as, for an Integer that renders the built-in
+/// way. They are written into `buf`, so nothing is allocated.
+pub(crate) fn plain_digits<'b>(v: &RubyValue, buf: &'b mut [u8; 20]) -> Option<&'b str> {
+    let RubyValue::Int(n) = *v else {
+        return None;
+    };
+    if may_display_differently(INTEGER_CLASS) {
+        return None;
+    }
+    let mut rest = n.unsigned_abs();
+    let mut at = buf.len();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    std::str::from_utf8(&buf[at..]).ok()
 }
 
 /// `rb_any_to_s`: the default `#<C:0x...>`.
