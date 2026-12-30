@@ -284,16 +284,42 @@ pub fn build_out_of_tree(
         configure(zeo, &ext_dir, Path::new(name), &[])?;
         build_extension(&ext_dir, jobs())?;
     }
-    if std::fs::rename(&scratch, &dir).is_err() {
-        // The winner's directory is already there; ours is redundant.
-        let _ = std::fs::remove_dir_all(&scratch);
-    }
+    publish(&scratch, &dir, |dir| products_in(dir).is_some())?;
     products_in(&dir).ok_or_else(|| {
         format!(
             "built {gem}'s extensions but no shared object appeared in {}",
             dir.display()
         )
     })
+}
+
+/// Move the finished tree at `dir` to `dest`.
+///
+/// A tree already complete at `dest` wins, and `dir` is discarded. One that is
+/// NOT complete is a leftover: a CI cache that prunes files out of `target/`
+/// restores the directories alone, and a rename onto those fails. It is set
+/// aside first, because renaming is one step where deleting in place is many.
+fn publish(dir: &Path, dest: &Path, complete: impl Fn(&Path) -> bool) -> Result<(), String> {
+    if std::fs::rename(dir, dest).is_ok() {
+        return Ok(());
+    }
+    if !complete(dest) {
+        let mut stale = dir.as_os_str().to_owned();
+        stale.push(".stale");
+        let stale = PathBuf::from(stale);
+        let moved = std::fs::rename(dest, &stale).and_then(|()| std::fs::rename(dir, dest));
+        let _ = std::fs::remove_dir_all(&stale);
+        if let Err(e) = moved
+            && !complete(dest)
+        {
+            return Err(format!(
+                "cannot move the finished build into {}: {e}",
+                dest.display()
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
 }
 
 /// How many compiles to run at once.
@@ -365,4 +391,60 @@ pub fn product_of(dir: &Path) -> Option<PathBuf> {
     let name = makefile::Makefile::parse(&text).get("TARGET_SO");
     let path = dir.join(name.trim());
     path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod publish_tests {
+    use super::publish;
+    use std::path::{Path, PathBuf};
+
+    const COMPLETE: &str = ".complete";
+
+    fn complete(dir: &Path) -> bool {
+        dir.join(COMPLETE).is_file()
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("zeo-publish-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn finished(dir: &Path, text: &str) {
+        std::fs::create_dir_all(dir.join("include")).unwrap();
+        std::fs::write(dir.join("include/ruby.h"), text).unwrap();
+        std::fs::write(dir.join(COMPLETE), "rev").unwrap();
+    }
+
+    /// What a cache that keeps directories and drops their files leaves.
+    #[test]
+    fn a_leftover_skeleton_is_replaced() {
+        let root = scratch("skeleton");
+        let (dir, dest) = (root.join(".rev-1"), root.join("rev"));
+        finished(&dir, "new");
+        std::fs::create_dir_all(dest.join("include/ruby")).unwrap();
+        publish(&dir, &dest, complete).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dest.join("include/ruby.h")).unwrap(),
+            "new"
+        );
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_complete_tree_is_kept() {
+        let root = scratch("complete");
+        let (dir, dest) = (root.join(".rev-1"), root.join("rev"));
+        finished(&dir, "second");
+        finished(&dest, "first");
+        publish(&dir, &dest, complete).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dest.join("include/ruby.h")).unwrap(),
+            "first"
+        );
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
