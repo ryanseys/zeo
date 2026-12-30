@@ -928,7 +928,7 @@ impl Hir {
     pub(crate) fn note_removed_consts(&mut self, source: &str) {
         for (at, verb) in source.match_indices("remove_const") {
             let name = source[at + verb.len()..]
-                .trim_start_matches(|c: char| matches!(c, ' ' | ',' | '(' | ':' | '"' | '\''));
+                .trim_start_matches([' ', ',', '(', ':', '"', '\'']);
             let end = name
                 .find(|c: char| !c.is_alphanumeric() && c != '_')
                 .unwrap_or(name.len());
