@@ -106,16 +106,18 @@ pub unsafe extern "C" fn zeo_rt_eq(
     b: *const RubyValue,
     eq_out: *mut i8,
 ) -> i32 {
-    match crate::value::rb_eq_checked(unsafe { &*a }, unsafe { &*b }) {
-        Ok(eq) => {
-            unsafe { eq_out.write(eq as i8) };
-            STATUS_OK
+    super::dispatch::caught(|| {
+        match crate::value::rb_eq_checked(unsafe { &*a }, unsafe { &*b }) {
+            Ok(eq) => {
+                unsafe { eq_out.write(eq as i8) };
+                STATUS_OK
+            }
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
-        }
-    }
+    })
 }
 
 /// Debug aid: `inspect` the value to stderr (never part of program output).
