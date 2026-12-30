@@ -459,7 +459,7 @@ pub(crate) fn plain_digits<'b>(v: &RubyValue, buf: &'b mut [u8; 20]) -> Option<&
 }
 
 /// `rb_any_to_s`: the default `#<C:0x...>`.
-fn any_to_s(v: &RubyValue) -> String {
+pub(crate) fn any_to_s(v: &RubyValue) -> String {
     let RubyValue::Object(o) = v else {
         return value_object_repr(v);
     };
