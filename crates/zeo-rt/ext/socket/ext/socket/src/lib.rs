@@ -176,26 +176,10 @@ pub(crate) fn map_io_err_for(e: &std::io::Error, ctx: &str, target: &str) -> Sig
     raise_error(class, format!("{desc} - {ctx}{suffix}"))
 }
 
-/// A `libc` syscall failure as the matching `Errno::*` exception (by raw errno),
-/// falling back to `SystemCallError` for an unmapped code -- CRuby's shape.
+/// A `libc` syscall failure as the matching `Errno::*` exception, by raw errno.
 pub(crate) fn errno_error(ctx: &str) -> Signal {
     let e = std::io::Error::last_os_error();
-    let class = match e.raw_os_error() {
-        Some(libc::EACCES) => "Errno::EACCES",
-        Some(libc::EADDRINUSE) => "Errno::EADDRINUSE",
-        Some(libc::EADDRNOTAVAIL) => "Errno::EADDRNOTAVAIL",
-        Some(libc::ECONNREFUSED) => "Errno::ECONNREFUSED",
-        Some(libc::ECONNRESET) => "Errno::ECONNRESET",
-        Some(libc::ECONNABORTED) => "Errno::ECONNABORTED",
-        Some(libc::EHOSTUNREACH) => "Errno::EHOSTUNREACH",
-        Some(libc::ETIMEDOUT) => "Errno::ETIMEDOUT",
-        Some(libc::EINVAL) => "Errno::EINVAL",
-        Some(libc::EISCONN) => "Errno::EISCONN",
-        Some(libc::ENOTCONN) => "Errno::ENOTCONN",
-        Some(libc::EPIPE) => "Errno::EPIPE",
-        _ => "SystemCallError",
-    };
-    let (_, desc) = crate::builtins::file::errno_class_and_desc_of(&e);
+    let (class, desc) = crate::builtins::file::errno_class_and_desc_of(&e);
     raise_error(class, format!("{desc} - {ctx}"))
 }
 
