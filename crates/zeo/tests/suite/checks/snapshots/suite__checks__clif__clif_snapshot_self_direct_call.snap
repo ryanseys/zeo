@@ -2011,15 +2011,15 @@ block23:
     store notrap aligned v97, v96  ; v97 = 2
     store notrap aligned v95, v96+8  ; v95 = 3
     v98 = stack_addr.i64 ss6
-    v99 = load.i32 notrap aligned v2+12
-    v100 = iconst.i32 0
-    v101 = iconst.i64 1
-    v102 = iconst.i64 0
-    v103 = stack_addr.i64 ss7
+    v99 = stack_addr.i64 ss7
+    v100 = load.i32 notrap aligned v2+12
+    v101 = iconst.i32 0
+    v102 = iconst.i64 1
+    v103 = iconst.i64 0
     v104 = symbol_value.i64 gv5
     v105 = iconst.i64 448
     v106 = iadd v104, v105  ; v105 = 448
-    v107 = call fn12(v106, v100, v94, v99, v98, v101, v102, v103)  ; v100 = 0, v101 = 1, v102 = 0
+    v107 = call fn12(v106, v101, v94, v100, v98, v102, v103, v99)  ; v101 = 0, v102 = 1, v103 = 0
     brif v107, block1, block24
 
 block24:

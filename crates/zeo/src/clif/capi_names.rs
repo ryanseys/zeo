@@ -1205,6 +1205,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: Some(U8),
     },
     CapiSig {
+        name: "zeo_rt_slot_put",
+        params: &[Ptr, Ptr],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_splat_any_truthy",
         params: &[Ptr, Ptr],
         ret: Some(I32),

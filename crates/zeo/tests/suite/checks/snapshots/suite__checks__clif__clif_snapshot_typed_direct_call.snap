@@ -118,13 +118,13 @@ block8(v73: i64):
     store notrap aligned v41, v40  ; v41 = 2
     store notrap aligned v39, v40+8  ; v39 = 1
     v42 = stack_addr.i64 ss0
-    v43 = load.i32 notrap aligned v4
-    v44 = iconst.i32 0
-    v45 = iconst.i64 1
-    v46 = iconst.i64 0
-    v47 = stack_addr.i64 ss1
+    v43 = stack_addr.i64 ss1
+    v44 = load.i32 notrap aligned v4
+    v45 = iconst.i32 0
+    v46 = iconst.i64 1
+    v47 = iconst.i64 0
     v48 = symbol_value.i64 gv4
-    v49 = call fn5(v48, v44, v1, v43, v42, v45, v46, v47)  ; v44 = 0, v45 = 1, v46 = 0
+    v49 = call fn5(v48, v45, v1, v44, v42, v46, v47, v43)  ; v45 = 0, v46 = 1, v47 = 0
     brif v49, block1(v73), block15
 
 block15:
@@ -1330,15 +1330,15 @@ block32 cold:
     store notrap aligned v152, v151  ; v152 = 2
     store.i64 notrap aligned v123, v151+8  ; v123 = 2
     v153 = stack_addr.i64 ss8
-    v154 = load.i32 notrap aligned v2
-    v155 = iconst.i32 0
-    v156 = iconst.i64 1
-    v157 = iconst.i64 0
-    v158 = stack_addr.i64 ss9
+    v154 = stack_addr.i64 ss9
+    v155 = load.i32 notrap aligned v2
+    v156 = iconst.i32 0
+    v157 = iconst.i64 1
+    v158 = iconst.i64 0
     v159 = symbol_value.i64 gv6
     v160 = iconst.i64 168
     v161 = iadd v159, v160  ; v160 = 168
-    v162 = call fn15(v161, v155, v122, v154, v153, v156, v157, v158)  ; v155 = 0, v156 = 1, v157 = 0
+    v162 = call fn15(v161, v156, v122, v155, v153, v157, v158, v154)  ; v156 = 0, v157 = 1, v158 = 0
     brif v162, block1, block42
 
 block42:

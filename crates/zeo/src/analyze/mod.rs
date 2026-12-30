@@ -783,6 +783,11 @@ fn mark_inline_iter_sites(
 /// fold IS a call -- the runtime entry re-checks the gates, the class'
 /// patched set, and the receiver's exact class per call, and its slow
 /// arm is the full explicit send with the visibility barrier.
+///
+/// A receiver nothing is known of gets the program's own guess: an accessor
+/// name nearly always belongs to one class, or to a few laid out alike.
+/// A wrong guess costs the test and takes the cached send any other call
+/// takes.
 fn mark_accessor_sites(
     compiler: &mut Compiler,
     main_statements: &[NodeId],
@@ -807,13 +812,60 @@ fn mark_accessor_sites(
             cid,
             slot: slot as u32,
             writer,
+            guessed: false,
+            also: [None; 2],
         })
+    }
+
+    /// What each accessor name (with its argument count) can be guessed to
+    /// mean on a receiver nothing is known of. `None` where the classes that
+    /// have it are too many for one test, or keep it in different places.
+    fn guesses(compiler: &Compiler) -> FMap<(String, usize), Option<AccessorSite>> {
+        let mut out: FMap<(String, usize), Option<AccessorSite>> = FMap::default();
+        let rung = |cid: ClassId| {
+            let c = compiler.class(cid);
+            zeo_abi::abi::ivar_rung(c.hidden_ivars.len() + c.ivars.len())
+        };
+        let mut names = FMap::default();
+        for scope in &compiler.scopes {
+            if let Some(a) = &scope.accessor {
+                let argc = usize::from(a.kind == AccessorKind::Writer);
+                names.insert((scope.name.clone(), argc), ());
+            }
+        }
+        for i in 0..compiler.classes.len() {
+            let cid = ClassId(i as u32);
+            let class = compiler.class(cid);
+            if class.is_builtin || class.is_bootstrap || rung(cid).is_none() {
+                continue;
+            }
+            for key in names.keys() {
+                let Some(site) = site_of(compiler, cid, &key.0, key.1) else {
+                    continue;
+                };
+                let site = AccessorSite {
+                    guessed: true,
+                    ..site
+                };
+                out.entry(key.clone())
+                    .and_modify(|g| {
+                        *g = g.and_then(|mut g| {
+                            let free = g.also.iter_mut().find(|a| a.is_none())?;
+                            *free = Some(cid);
+                            (g.slot == site.slot && rung(g.cid) == rung(cid)).then_some(g)
+                        });
+                    })
+                    .or_insert(Some(site));
+            }
+        }
+        out
     }
 
     fn scan(
         compiler: &Compiler,
         id: NodeId,
         locals: &FMap<String, TyKind>,
+        guesses: &FMap<(String, usize), Option<AccessorSite>>,
         out: &mut FMap<NodeId, AccessorSite>,
     ) {
         if let HirNode::Call {
@@ -829,23 +881,37 @@ fn mark_accessor_sites(
             && args
                 .iter()
                 .all(|a| matches!(a, crate::hir::ArrayElem::Single(_)))
-            && let HirNode::LocalRead(rn) = &compiler.hir[*recv]
-            && let Some(TyKind::Object(cid)) = locals.get(rn).copied()
-            && let Some(site) = site_of(compiler, cid, name, args.len())
         {
-            out.insert(id, site);
+            let known = match &compiler.hir[*recv] {
+                HirNode::LocalRead(rn) => match locals.get(rn).copied() {
+                    Some(TyKind::Object(cid)) => Some(cid),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let site = match known {
+                Some(cid) => site_of(compiler, cid, name, args.len()),
+                None => guesses
+                    .get(&(name.clone(), args.len()))
+                    .copied()
+                    .flatten(),
+            };
+            if let Some(site) = site {
+                out.insert(id, site);
+            }
         }
-        compiler.hir[id].for_each_child(&mut |n| scan(compiler, n, locals, out));
+        compiler.hir[id].for_each_child(&mut |n| scan(compiler, n, locals, guesses, out));
     }
 
+    let guesses = guesses(compiler);
     let mut sites = FMap::default();
     for scope in &compiler.scopes {
         for &n in &scope.body {
-            scan(compiler, n, &scope.local_types, &mut sites);
+            scan(compiler, n, &scope.local_types, &guesses, &mut sites);
         }
     }
     for &n in main_statements {
-        scan(compiler, n, main_local_types, &mut sites);
+        scan(compiler, n, main_local_types, &guesses, &mut sites);
     }
     compiler.accessor_sites = sites;
 }

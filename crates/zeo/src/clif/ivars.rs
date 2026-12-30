@@ -114,16 +114,12 @@ pub(crate) fn ivar_write_op(fx: &mut Fx, name: &str, op: super::operand::Operand
         let status = fx.call_status("zeo_rt_ivar_set_slot", &[self_ptr, slot_v, ptr]);
         fx.fallible(status);
     };
-    let at = match op.tag().heap() {
-        Some(true) => None,
-        _ => inline_self(fx, self_ptr),
-    };
-    let Some(at) = at else {
+    let Some(at) = inline_self(fx, self_ptr) else {
         ask(fx);
         return Ok(());
     };
     let cont = fx.b.create_block();
-    write_slot(fx, &at, slot, ptr, op.tag(), cont);
+    write_slot(fx, &at, slot, ptr, op.tag(), true, cont);
     fx.b.switch_to_block(at.miss);
     ask(fx);
     fx.b.ins().jump(cont, &[]);
@@ -215,16 +211,18 @@ pub(super) fn read_slot(fx: &mut Fx, at: &SlotAt, slot: usize, out: ir::Value, c
 /// Store the value at `src` into slot `slot` of the object at `at` and go on
 /// to `cont`, or leave for `at.miss` with nothing done.
 ///
-/// Only an uncounted value over an uncounted value is stored here: any other
-/// write has a count to take or give up, which is a call either way. The slot
-/// has to have been assigned before, since the first assignment stamps its
-/// order, and the object must not be frozen.
+/// An uncounted value over an uncounted value is stored in line, and any
+/// other by one call that knows the slot. `owned` says that `src` gives its
+/// count up to the slot; otherwise the slot takes one of its own. The slot has
+/// to have been assigned before, since the first assignment stamps its order,
+/// and the object must not be frozen.
 pub(super) fn write_slot(
     fx: &mut Fx,
     at: &SlotAt,
     slot: usize,
     src: ir::Value,
     tag: super::operand::TagInfo,
+    owned: bool,
     cont: ir::Block,
 ) {
     let fl = MemFlagsData::trusted();
@@ -242,19 +240,46 @@ pub(super) fn write_slot(
     let frozen = byte(fx, at.obj, a::OBJ_FROZEN);
     let thawed = fx.b.ins().icmp_imm_u(IntCC::Equal, frozen, 0);
     and_then(fx, thawed);
-    // One compare for both tags: a heap tag is the only kind with a bit at
-    // or above `FIRST_HEAP_TAG`, a power of two.
-    let mut tags = byte(fx, at.obj, at.value(slot) + a::TAG_OFFSET);
-    if tag.heap().is_none() {
-        let new = byte(fx, src, a::TAG_OFFSET);
-        tags = fx.b.ins().bor(tags, new);
-    }
-    let plain = fx
-        .b
-        .ins()
-        .icmp_imm_u(IntCC::UnsignedLessThan, tags, i64::from(a::FIRST_HEAP_TAG));
-    and_then(fx, plain);
     let dst = fx.b.ins().iadd_imm_u(at.obj, at.value(slot) as i64);
+    let bits = match tag.heap() {
+        Some(true) => None,
+        known => {
+            // One compare for both tags: a heap tag is the only kind with a
+            // bit at or above `FIRST_HEAP_TAG`, a power of two.
+            let mut tags = byte(fx, dst, a::TAG_OFFSET);
+            if known.is_none() {
+                let new = byte(fx, src, a::TAG_OFFSET);
+                tags = fx.b.ins().bor(tags, new);
+            }
+            let first_heap = i64::from(a::FIRST_HEAP_TAG);
+            let plain = fx
+                .b
+                .ins()
+                .icmp_imm_u(IntCC::UnsignedLessThan, tags, first_heap);
+            let bits = fx.b.create_block();
+            let counted = fx.b.create_block();
+            fx.b.ins().brif(plain, bits, &[], counted, &[]);
+            fx.b.switch_to_block(counted);
+            Some(bits)
+        }
+    };
+    let moved = match owned {
+        true => src,
+        false => ownership::move_ptr(
+            fx,
+            &super::operand::Operand::Ptr {
+                addr: src,
+                owned: false,
+                tag,
+            },
+        ),
+    };
+    fx.call("zeo_rt_slot_put", &[dst, moved]);
+    fx.b.ins().jump(cont, &[]);
+    let Some(bits) = bits else {
+        return;
+    };
+    fx.b.switch_to_block(bits);
     ownership::store_bits(
         fx,
         &super::operand::Operand::Ptr {

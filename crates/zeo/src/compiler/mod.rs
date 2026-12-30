@@ -162,11 +162,17 @@ pub enum AccessorKind {
 /// One nominated explicit-receiver accessor site: the receiver's static
 /// class, the ivar's resolved slot in that class's layout, and whether
 /// this is the writer half. See [`Compiler::accessor_sites`].
+///
+/// Where nothing is known of the receiver, `guessed` says that the class is
+/// only the one (with `also`, the few) in the program that has an accessor of
+/// this name, all at one slot of one layout.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AccessorSite {
     pub cid: ClassId,
     pub slot: u32,
     pub writer: bool,
+    pub guessed: bool,
+    pub also: [Option<ClassId>; 2],
 }
 
 impl Scope {

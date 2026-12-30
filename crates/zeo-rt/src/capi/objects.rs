@@ -195,6 +195,23 @@ pub unsafe extern "C" fn zeo_rt_ivar_set_slot(
     STATUS_OK
 }
 
+/// Move the value at `v` into the ivar slot at `slot` and give up the one it
+/// replaces: the counted half of the store emitted code makes in place. The
+/// emitter has asked what [`zeo_rt_ivar_set_slot`] asks, and that no second
+/// Ruby thread exists.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_slot_put(slot: *mut RubyValue, v: *mut RubyValue) {
+    // SAFETY: both hold live values, and `v` is dead afterwards. The new
+    // value is in place before the old one goes, because letting go of an
+    // object can reach this one again.
+    unsafe {
+        super::leakcheck::consumed(&*v);
+        let mut old = std::mem::ManuallyDrop::new(std::ptr::read(slot));
+        RubyValue::move_to(v, slot);
+        RubyValue::release(&mut *old);
+    }
+}
+
 /// Guarded accessor READ: the emitter proved at COMPILE time that class
 /// `cid` resolves `sym` to a public ivar-slot reader at `slot`. The fast
 /// arm runs under the conditions a cached send trusts -- gates quiet

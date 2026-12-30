@@ -354,7 +354,10 @@ pub(super) fn plain_call(
             Some(fold) => Ok(fold),
             None => crate::clif::call::dynamic_send(fx, id, recv, &name, &args),
         },
-        Some(recv) if let Some(site) = fx.an.compiler.accessor_sites.get(&id).copied() => {
+        Some(recv)
+            if let Some(site) = fx.an.compiler.accessor_sites.get(&id).copied()
+                && (!site.guessed || crate::clif::boxes::guess_holds(fx, &site)) =>
+        {
             crate::clif::boxes::explicit_accessor(fx, id, recv, &name, &args, site)
         }
         Some(recv) if fx.an.compiler.typed_call_sites.contains_key(&id) => {
