@@ -1,20 +1,22 @@
-# `host_os`/`arch` are the BUILD host's, so pinning them pinned this
-# test to one machine: it read `darwin25`/`arm64-darwin25`, which is
-# wrong on Linux and goes stale on the next macOS release. What the
-# shim actually owes is CRuby's own agreement rule: `arch` is
-# `<cpu>-<host_os>` with any `-gnu` suffix DROPPED -- a glibc ruby
-# reports `host_os` `linux-gnu` beside `arch` `aarch64-linux` -- and
-# both name the platform this test is running on.
+# `host_os`/`arch` are the BUILD host's, so a recorded value holds on one
+# machine only: `darwin25` is wrong on Linux and goes stale on the next macOS
+# release. What the shim owes is CRuby's own agreement rule: `arch` is
+# `<cpu>-<host_os>` with any `-gnu` suffix DROPPED -- a glibc ruby reports
+# `host_os` `linux-gnu` beside `arch` `aarch64-linux` -- and both name the
+# platform this test is running on.
 
 require "rbconfig"
-puts RbConfig::CONFIG["ruby_version"]
-puts RbConfig::CONFIG.fetch("host_os").sub(/\d+\z/, "N")
-puts RbConfig::CONFIG["EXEEXT"].inspect
-puts RbConfig::CONFIG["arch"].sub(/\d+\z/, "N")
+config = RbConfig::CONFIG
+puts config["ruby_version"]
+puts config.fetch("host_os").match?(/\A(darwin\d+|linux(-gnu)?)\z/)
+puts config["EXEEXT"].inspect
+puts config["arch"] == "#{config["host_cpu"]}-#{config["host_os"].delete_suffix("-gnu")}"
+puts config["arch"] == RUBY_PLATFORM
 puts defined?(RbConfig::CONFIG)
 __END__
 4.0.0
-darwinN
+true
 ""
-arm64-darwinN
+true
+true
 constant
