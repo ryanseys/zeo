@@ -163,3 +163,34 @@ fn a_packaged_frame_backtrace_shows_the_real_gem_path() {
         "the virtual root is bound to the real path: {out}"
     );
 }
+
+/// `logger` requires `monitor`, whose native half every binary carries and
+/// whose Ruby half (`MonitorMixin`) only a compile that reads `monitor.rb`
+/// does. It also opens its own `__FILE__` while it loads. Both broke on the
+/// SECOND program to require it: the first one splices the source.
+#[test]
+fn a_packaged_gem_runs_like_the_spliced_one() {
+    let dir = scratch("samerun");
+    let program = |tag: &str| {
+        format!(
+            "require \"logger\"\n\
+             p Logger::LogDevice.include?(MonitorMixin), require(\"monitor\")\n\
+             file, = Logger.instance_method(:info).source_location\n\
+             p File.file?(file), $LOADED_FEATURES.include?(file)\n\
+             p Logger.const_source_location(:ProgName)[0] == file\n\
+             Logger.new($stdout, formatter: ->(*, msg) {{ msg }}).info(\"{tag}\\n\")"
+        )
+    };
+    let (cold, err) = run_eval(&dir, &program("one"));
+    assert!(
+        err.contains("autopkg: packaged 'logger' for the next compile"),
+        "the cold run fills the cache: {err}"
+    );
+    let (warm, err) = run_eval(&dir, &program("two"));
+    assert!(
+        err.contains("autopkg: linking 'logger' from the package cache"),
+        "the warm run links the artifact: {err}"
+    );
+    assert_eq!(cold, "true\nfalse\ntrue\ntrue\ntrue\none\n");
+    assert_eq!(warm, "true\nfalse\ntrue\ntrue\ntrue\ntwo\n");
+}

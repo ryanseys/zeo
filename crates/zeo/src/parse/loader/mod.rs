@@ -654,6 +654,7 @@ pub(super) fn lower_main_file(
     // store append, the precedence sort and the root promotion have all run,
     // and the main file has not parsed yet.
     loader.seed_load_faithful_packages();
+    loader.seed_packaged_ruby_halves(hir)?;
     let result = ruby_prism::parse(source.as_bytes());
     // What `__FILE__` and every span report. A source with no path on
     // disk can still have a NAME -- a run-time `eval`'s is
@@ -862,6 +863,37 @@ fn wants_ambient_rbconfig(hir: &Hir) -> bool {
 const PRELOADED_FEATURES: &[&str] = &["rbconfig"];
 
 impl Loader {
+    /// Compiles in the Ruby half of every library a merged package requires
+    /// and zeo implements in part natively.
+    ///
+    /// A packaged gem's own requires are invisible to this parse. For
+    /// `require "monitor"` inside packaged `logger` the binary holds
+    /// `Monitor`, and `MonitorMixin` is in `monitor.rb`, which nothing here
+    /// would otherwise read. The file becomes a unit the package's require
+    /// runs. A require of it in the program joins that unit, because the
+    /// package may be the first to ask.
+    fn seed_packaged_ruby_halves(&mut self, hir: &mut Hir) -> PResult<()> {
+        let wanted: std::collections::BTreeSet<String> = hir
+            .pkg_merge
+            .iter()
+            .flat_map(|m| m.host_features.iter().cloned())
+            .filter(|f| crate::lower::features::zeo_provides(f))
+            .collect();
+        for feature in wanted {
+            let Some((path, package)) = self.resolve_require(&feature)? else {
+                continue;
+            };
+            let canonical = path
+                .canonicalize()
+                .map_err(|e| format!("resolving {}: {e}", path.display()))?;
+            self.unit_only_targets.insert(canonical.clone());
+            hir.loader
+                .single_unit_demand
+                .insert((package, canonical, feature));
+        }
+        Ok(())
+    }
+
     /// Records how one `require`d library was satisfied, deduped by
     /// name (first-wins): a bundled gem's user-facing `.rb` is recorded before
     /// its internal `.so` require, so the entry point wins.

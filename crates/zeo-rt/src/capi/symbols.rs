@@ -280,6 +280,7 @@ capi_symbols!(
     literals::zeo_rt_str_append_lit,
     literals::zeo_rt_str_append_value,
     literals::zeo_rt_str_lit,
+    literals::zeo_rt_str_lit_pkg_path,
     literals::zeo_rt_str_lit_ro,
     literals::zeo_rt_str_new,
     literals::zeo_rt_sum_finish,

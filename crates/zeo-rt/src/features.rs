@@ -730,7 +730,10 @@ pub fn feature_loaded(box_id: u32, entry: &str, feature: &str) {
     // Idempotent: a second `require` of a feature records nothing. The
     // compiler splices a file once, but a require written twice under two
     // different guards reaches this twice -- and a feature ruby has loaded
-    // before line 1 is already in the seed.
+    // before line 1 is already in the seed. A package's file is recorded where
+    // it really is: libraries read this list as paths.
+    let real = crate::frames::real_pkg_path(entry);
+    let entry = real.as_deref().unwrap_or(entry);
     if !crate::globals::loaded_feature_recorded(box_id, entry) {
         crate::globals::append_loaded_feature_in(box_id, entry);
     }

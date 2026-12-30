@@ -21,8 +21,8 @@ use calls::*;
 pub(crate) use calls::{
     bypasses_visibility, later_nodes, method_class_shadows, park_reassignable, site_decided_call,
 };
-use literals::*;
 pub(crate) use literals::rodata_name;
+use literals::*;
 use runtime::*;
 pub(crate) use runtime::{binding_value, binding_value_at};
 
@@ -89,13 +89,18 @@ fn emit_pure_str_literal(fx: &mut Fx, text: &[u8], enc: i64, frozen: bool) -> Op
     let ptr = fx.rod(off);
     let len_v = fx.b.ins().iconst(fx.em.ptr, text.len() as i64);
     let enc = fx.b.ins().iconst(types::I8, enc);
-    let entry = match frozen {
-        true => "zeo_rt_str_lit",
-        // The rodata bytes are process-lived, so the fresh string BORROWS
-        // them (COW) instead of copying per evaluation.
-        false => "zeo_rt_str_lit_ro",
-    };
-    fx.call(entry, &[ptr, len_v, enc, dst]);
+    if fx.an.compiler.hir.pkg_build.is_some() && text.starts_with(b"/zeopkg/") {
+        let frozen = fx.b.ins().iconst(types::I8, i64::from(frozen));
+        fx.call("zeo_rt_str_lit_pkg_path", &[ptr, len_v, enc, frozen, dst]);
+    } else {
+        let entry = match frozen {
+            true => "zeo_rt_str_lit",
+            // The rodata bytes are process-lived, so the fresh string BORROWS
+            // them (COW) instead of copying per evaluation.
+            false => "zeo_rt_str_lit_ro",
+        };
+        fx.call(entry, &[ptr, len_v, enc, dst]);
+    }
     fx.owned_created += 1;
     Operand::Slot {
         ss,
@@ -914,7 +919,12 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
             let ss = fx.temp_slot();
             let dst = fx.slot_addr(ss, 0);
             let was = std::mem::replace(&mut fx.box_id, box_id);
-            let r = if fx.an.compiler.hir.has_flag(id, crate::hir::NodeFlag::LITERAL_BOX_EVAL) {
+            let r = if fx
+                .an
+                .compiler
+                .hir
+                .has_flag(id, crate::hir::NodeFlag::LITERAL_BOX_EVAL)
+            {
                 super::stmt::literal_box_eval(fx, id, &body, dst)
             } else {
                 super::stmt::lower_value_body_into(fx, &body, dst)

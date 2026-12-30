@@ -570,6 +570,7 @@ pub fn const_set_at(
             Some(owner) if owner_class_id != 0 => format!("{owner}::{name}"),
             _ => name.to_string(),
         };
+        let file = crate::frames::display_file(file);
         let mut lines =
             format!("{file}:{line}: warning: already initialized constant {qualified}\n");
         if let Some((prev_file, prev_line)) = const_location(owner_class_id, name, true) {
@@ -588,7 +589,10 @@ pub fn const_set_at(
 /// that DOES exist is CRuby's "defined in C" answer rather than a miss.
 pub fn const_location(owner_class_id: u32, name: &str, own_only: bool) -> Option<SourceLine> {
     let map = LOCATIONS.lock();
-    let of = |id: u32| map.get(&id).and_then(|m| m.get(name)).copied();
+    let of = |id: u32| {
+        let (file, line) = *map.get(&id)?.get(name)?;
+        Some((crate::frames::display_file(file), line))
+    };
     if let Some(loc) = of(owner_class_id) {
         return Some(loc);
     }

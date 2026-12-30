@@ -54,6 +54,36 @@ pub unsafe extern "C" fn zeo_rt_str_lit_ro(
     unsafe { out.write(v) };
 }
 
+/// A literal that names a file of its own package: `__FILE__`, `__dir__` and
+/// the paths folded from them. The artifact spells it under `/zeopkg/`, and
+/// the program asked for the file, so this answers the real path. `frozen`
+/// picks between the two constructors above.
+///
+/// # Safety
+/// `ptr` must point at `len` readable bytes, and `out` at a value slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_str_lit_pkg_path(
+    ptr: *const u8,
+    len: usize,
+    enc: u8,
+    frozen: u8,
+    out: *mut RubyValue,
+) {
+    // SAFETY: the caller's own rodata, per the contract above.
+    let bytes = unsafe { super::byte_slice(ptr, len) };
+    let real = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(crate::frames::real_pkg_path);
+    let bytes = real.as_deref().map_or(bytes, str::as_bytes);
+    // SAFETY: `bytes` outlives the call, and both constructors copy it.
+    unsafe {
+        match frozen {
+            0 => zeo_rt_str_new(bytes.as_ptr(), bytes.len(), enc, out),
+            _ => zeo_rt_str_lit(bytes.as_ptr(), bytes.len(), enc, out),
+        }
+    }
+}
+
 /// Intern a symbol name -- `zeo_unit_init` fills the program's `zeo_syms`
 /// table through this.
 #[unsafe(no_mangle)]
@@ -566,7 +596,9 @@ static ONCE_SITES: std::sync::OnceLock<std::sync::Mutex<crate::FMap<u32, crate::
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_regexp_once_get(site: u32, out: *mut RubyValue) -> i8 {
     let sites = ONCE_SITES.get_or_init(Default::default);
-    let Some(re) = sites.lock().unwrap().get(&site).cloned() else { return 0 };
+    let Some(re) = sites.lock().unwrap().get(&site).cloned() else {
+        return 0;
+    };
     let v = RubyValue::Regexp(re);
     super::leakcheck::created(&v);
     // SAFETY: `out` is the literal's own result slot, which the emitter
@@ -585,7 +617,11 @@ pub unsafe extern "C" fn zeo_rt_regexp_once_put(site: u32, re: *const RubyValue)
         panic!("regexp_once_put on a non-regexp")
     };
     let sites = ONCE_SITES.get_or_init(Default::default);
-    sites.lock().unwrap().entry(site).or_insert_with(|| re.clone());
+    sites
+        .lock()
+        .unwrap()
+        .entry(site)
+        .or_insert_with(|| re.clone());
 }
 
 /// The `RegexpError` raise both wrappers share: construct + stamp the

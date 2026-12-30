@@ -1398,10 +1398,15 @@ fn lower_require_call(
                     .loader
                     .store_overrides
                     .contains(features::canonical_ext_feature(&feature));
+                // A package build found no file for this one because another
+                // gem owns it: the host has the Ruby half, so the call stays.
+                let foreign =
+                    hir.pkg_build.is_some() && hir.loader.unresolvable_requires.contains(&feature);
                 if name == "require"
                     && features::zeo_provides(&feature)
                     && !overridden
                     && !kept_by_loader
+                    && !foreign
                 {
                     let canonical = features::canonical_ext_feature(&feature).to_string();
                     let newly_loaded = hir.activated_features.insert(canonical.clone());
