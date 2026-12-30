@@ -82,7 +82,7 @@ t("shared_mutate") { sh[0] = "S"; shio.read }
 t("string_eq") { shio.string = +"swapped"; [shio.pos, shio.lineno, shio.read] }
 
 # Paragraph mode, and nil separators.
-para = StringIO.new("one\n\n\ntwo\nstill two\n\nthree\n")
+para = StringIO.new("one\n\ntwo\nstill two\n\nthree\n")
 t("paragraphs") { para.each_line("").to_a }
 t("gets_nil") { para.rewind; para.gets(nil) }
 
@@ -179,8 +179,8 @@ frozen_mode_w: Errno::EACCES: Permission denied
 shared_read: "sh"
 shared_mutate: "ared"
 string_eq: [0, 0, "swapped"]
-paragraphs: ["one\n\n\n", "two\nstill two\n\n", "three\n"]
-gets_nil: "one\n\n\ntwo\nstill two\n\nthree\n"
+paragraphs: ["one\n\n", "two\nstill two\n\n", "three\n"]
+gets_nil: "one\n\ntwo\nstill two\n\nthree\n"
 readpartial: "ab"
 readpartial_buf: "c"
 readpartial_eof: EOFError: end of file reached

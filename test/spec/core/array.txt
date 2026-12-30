@@ -55,7 +55,11 @@ fill_spec.rb
 find_index_spec.rb
   Array#find_index given no argument and no block produces an Enumerator
   Array#find_index ignores the block if there is an argument
+  Array#find_index ignores the block if there is an argument and an offset
+  Array#find_index returns nil when the offset is outside the array
   Array#find_index returns the index of the first element == to object
+  Array#find_index starts searching at a negative offset relative to the end
+  Array#find_index starts searching at a non-negative offset
 find_spec.rb
   Array#find ignores the ifnone argument when nil
   Array#find passes the ifnone proc to the enumerator
@@ -166,8 +170,13 @@ rfind_spec.rb
   Array#rfind rechecks the array size during iteration
   Array#rfind returns the value of the ifnone proc if the block is false
 rindex_spec.rb
+  Array#rindex clamps an offset past the end of the array
   Array#rindex given no argument and no block produces an Enumerator
   Array#rindex ignores the block if there is an argument
+  Array#rindex ignores the block if there is an argument and an offset
+  Array#rindex returns nil when a negative offset is before the start of the array
+  Array#rindex starts searching at a negative offset relative to the end
+  Array#rindex starts searching backward at a non-negative offset
 sample_spec.rb
   Array#sample when the object returned by #rand is not an Integer but responds to #to_int raises a RangeError if the value is equal to the Array size
   Array#sample when the object returned by #rand is not an Integer but responds to #to_int raises a RangeError if the value is less than zero

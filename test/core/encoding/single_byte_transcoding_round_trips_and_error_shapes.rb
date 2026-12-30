@@ -22,9 +22,9 @@ true
 [239, 240, 232, 226, 229, 242]
 [208, 210, 201, 215, 197, 212]
 [164, 117, 114, 111]
-"\x81" to UTF-8 in conversion from Windows-1252 to UTF-8
-"\x81" to UTF-8 in conversion from Windows-1252 to UTF-8 to KOI8-R
+"\x81" from WINDOWS-1252 to UTF-8
+"\x81" to UTF-8 in conversion from WINDOWS-1252 to UTF-8 to KOI8-R
 "�"
-U+0449 to WINDOWS-1252 in conversion from UTF-8 to WINDOWS-1252
+U+0449 from UTF-8 to WINDOWS-1252
 "\xE9\x81ab"
 "éab"

@@ -58,7 +58,7 @@ s3 = +"a"
 s3.send(:initialize_copy, "zz")
 p s3
 
-# ---- Set (merges; skips the frozen check)
+# ---- Set (merges)
 st = Set[1, 2]
 st.send(:initialize, [7, 8])
 p st
@@ -66,7 +66,7 @@ st2 = Set[1]
 st2.send(:initialize, [1, 2]) { |x| x * 10 }
 p st2
 fr = Set[1].freeze
-fr.send(:initialize, [2])
+err("set frozen") { fr.send(:initialize, [2]) }
 p fr
 st3 = Set[1]
 st3.send(:initialize_copy, Set[9])
@@ -104,7 +104,8 @@ str frozen: FrozenError: can't modify frozen String: "abc"
 "zz"
 Set[1, 2, 7, 8]
 Set[1, 10, 20]
-Set[1, 2]
+set frozen: FrozenError: can't modify frozen Set: Set[1]
+Set[1]
 Set[9]
 Array Array
 Hash Hash

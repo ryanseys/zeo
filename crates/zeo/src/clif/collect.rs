@@ -403,9 +403,12 @@ pub(super) fn collect_class_bodies(
             const_loc,
             const_added,
             inherited,
-            reveal: ci.runtime_conditional
-                || compiler.class_waits_for_its_unit(site.class)
-                || compiler.class_is_namespace_placeholder(site.class),
+            // Writing a definition is what makes such a constant exist, also
+            // for a library's own module that its `require` has yet to bring.
+            // A file loaded at run time cannot see whether the running
+            // program hides that module, so it reveals one regardless.
+            reveal: compiler.constant_is_positional(site.class)
+                || zeo_abi::builtin_class(site.class).is_some_and(|b| b.feature.is_some()),
             freeze_guard,
             tail,
             guard,

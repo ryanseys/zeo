@@ -58,7 +58,7 @@ pub use transcode::{
 };
 pub(crate) use walk::{char_iter, encode_codepoint};
 pub(crate) mod mb_encode_delta;
-pub(crate) use transcode::{Unit, decode};
+pub(crate) use transcode::{Unit, decode, transcoder_name};
 
 #[cfg(test)]
 mod tests;

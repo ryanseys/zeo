@@ -409,6 +409,7 @@ fn a_program_that_never_names_rubyvm_drops_the_parser_tables() {
         "zeo_ctable_RUBYVM_AST_LOCATION_CLASS",
         "zeo_ctable_RUBYVM_ISEQ_CLASS",
         "zeo_ctable_RUBYVM_YJIT_MODULE",
+        "zeo_ctable_RUBYVM_ZJIT_MODULE",
     ] {
         assert!(
             !plain_tables.contains(gone),

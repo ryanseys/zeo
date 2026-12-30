@@ -58,3 +58,6 @@ true
 true
 false
 false
+#@ stderr
+core/string/string_nil_float_batch.rb:19: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead
+core/string/string_nil_float_batch.rb:20: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead

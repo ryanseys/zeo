@@ -33,7 +33,7 @@ Four kinds of page, and the kind tells you what to expect from it.
 | [Crates](reference/crates.md) | the workspace map |
 | [Feature flags](reference/feature-flags.md) | what a build can turn off |
 | [The C API and FFI surface](reference/ffi.md) | what an extension sees, and the whole `ffi` API |
-| [Compatibility](reference/compatibility.md) | library by library, against ruby 4.0.6 |
+| [Compatibility](reference/compatibility.md) | library by library, against ruby 4.1.0 |
 | [Limitations](reference/limitations.md) | what zeo does not do |
 | [Glossary](reference/glossary.md) | the words this documentation uses in a sense of its own |
 

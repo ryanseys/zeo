@@ -586,9 +586,6 @@ impl RegexpSite {
             return Ok(RubyValue::Regexp(re.clone()));
         }
         let re = regexp_new_enc(source, ignore_case, extended, multiline, encoding)?;
-        // Frozen at birth, real Ruby since 3.0 -- and set BEFORE publishing,
-        // so no reader can observe the literal unfrozen.
-        re.set_frozen();
         Ok(RubyValue::Regexp(self.0.get_or_init(|| re).clone()))
     }
 }
@@ -758,8 +755,7 @@ pub fn regexp_new_enc(
         multiline,
         encoding,
         fixed_binary,
-        prepared_enc: std::sync::atomic::AtomicU8::new(u8::MAX),
-        frozen: std::sync::atomic::AtomicBool::new(false),
+        frozen: std::sync::atomic::AtomicBool::new(true),
     }))
 }
 

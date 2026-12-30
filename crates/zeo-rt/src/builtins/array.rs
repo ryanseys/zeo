@@ -2194,7 +2194,7 @@ fn splice_elems(value: &RubyValue) -> Result<Vec<RubyValue>, crate::Signal> {
             RubyValue::Nil => {}
             other => {
                 return Err(type_error!(
-                    "can't convert {} to Array ({}#to_ary gives {})",
+                    "can't convert {} into Array ({}#to_ary gives {})",
                     crate::builtins::class_name_of(value),
                     crate::builtins::class_name_of(value),
                     crate::builtins::class_name_of(&other)
@@ -2220,51 +2220,21 @@ pub(crate) fn sort_items(
     items: &mut [RubyValue],
     block: &Option<RubyValue>,
 ) -> Result<(), crate::Signal> {
-    let mut failure: Option<crate::Signal> = None;
-    if let Some(RubyValue::Proc(p)) = block {
-        super::sort::ruby_qsort(items, |a, b| {
-            if failure.is_some() {
-                return std::cmp::Ordering::Equal;
-            }
-            match p.call(&[a.clone(), b.clone()]) {
-                // The block's answer is validated like a `<=>` result (a
-                // Float orders by sign; `nil` fails on the two elements; a
-                // non-numeric fails as `comparison of <class> with 0`).
-                Ok(r) => match crate::value::cmp_int(&r) {
-                    Ok(Some(c)) => c.cmp(&0),
-                    Ok(None) => {
-                        failure = Some(crate::value::cmp_error(a, b));
-                        std::cmp::Ordering::Equal
-                    }
-                    Err(e) => {
-                        failure = Some(e);
-                        std::cmp::Ordering::Equal
-                    }
-                },
-                Err(e) => {
-                    failure = Some(e);
-                    std::cmp::Ordering::Equal
-                }
-            }
+    let Some(RubyValue::Proc(p)) = block else {
+        return super::sort::merge_sort(items, |a, b| {
+            crate::value::cmp_or_raise(a, b).map(|c| c.cmp(&0))
         });
-    } else {
-        super::sort::ruby_qsort(items, |a, b| {
-            if failure.is_some() {
-                return std::cmp::Ordering::Equal;
-            }
-            match crate::value::cmp_or_raise(a, b) {
-                Ok(c) => c.cmp(&0),
-                Err(e) => {
-                    failure = Some(e);
-                    std::cmp::Ordering::Equal
-                }
-            }
-        });
-    }
-    match failure {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    };
+    // The block's answer is validated like a `<=>` result (a Float orders by
+    // sign; `nil` fails on the two elements; a non-numeric fails as
+    // `comparison of <class> with 0`).
+    super::sort::merge_sort(items, |a, b| {
+        let r = p.call(&[a.clone(), b.clone()])?;
+        match crate::value::cmp_int(&r)? {
+            Some(c) => Ok(c.cmp(&0)),
+            None => Err(crate::value::cmp_error(a, b)),
+        }
+    })
 }
 
 /// `select!`/`reject!`/`keep_if`/`delete_if`'s core: keeps elements whose

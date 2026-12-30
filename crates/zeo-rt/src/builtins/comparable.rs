@@ -38,20 +38,32 @@ fn cmp_or_fail(recv: &RubyValue, other: &RubyValue) -> Result<i64, Signal> {
     }
 }
 
+/// [`cmp_or_fail`] for the four operators. Integer and Float compare through
+/// `coerce`, so what failed for one of those is the coercion.
+fn relop(recv: &RubyValue, other: &RubyValue) -> Result<i64, Signal> {
+    match (cmp(recv, other)?, recv) {
+        (Some(ord), _) => Ok(ord),
+        (None, RubyValue::Int(_) | RubyValue::BigInt(_) | RubyValue::Float(_)) => {
+            Err(crate::value::coerce_error(recv, other))
+        }
+        (None, _) => Err(crate::value::cmp_error(recv, other)),
+    }
+}
+
 ruby_module! {
     Comparable = zeo_abi::COMPARABLE_CLASS;
 
     def "<" (recv, other) {
-        Ok(RubyValue::Bool(cmp_or_fail(recv, other)? < 0))
+        Ok(RubyValue::Bool(relop(recv, other)? < 0))
     }
     def "<=" (recv, other) {
-        Ok(RubyValue::Bool(cmp_or_fail(recv, other)? <= 0))
+        Ok(RubyValue::Bool(relop(recv, other)? <= 0))
     }
     def ">" (recv, other) {
-        Ok(RubyValue::Bool(cmp_or_fail(recv, other)? > 0))
+        Ok(RubyValue::Bool(relop(recv, other)? > 0))
     }
     def ">=" (recv, other) {
-        Ok(RubyValue::Bool(cmp_or_fail(recv, other)? >= 0))
+        Ok(RubyValue::Bool(relop(recv, other)? >= 0))
     }
     // Identity wins first (CRuby's `x == y` short-circuit); otherwise equal
     // iff `<=>` is 0. `Comparable#==` deliberately treats an incomparable

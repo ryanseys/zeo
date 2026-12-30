@@ -52,10 +52,10 @@ p mx.send(:initialize)
 p Mutex.new.freeze.send(:initialize)
 q = Queue.new
 q << 1
-q.send(:initialize)
+err("queue reinit") { q.send(:initialize) }
 p q.size
 sq = SizedQueue.new(3)
-sq.send(:initialize, 5)
+err("sized queue reinit") { sq.send(:initialize, 5) }
 p sq.max
 p ConditionVariable.new.send(:initialize)
 
@@ -75,8 +75,8 @@ regexp reinit: FrozenError: can't modify frozen Regexp: /x/
 regexp icopy: FrozenError: can't modify frozen Regexp: /x/
 time reinit: TypeError: already initialized Time
 time icopy: TypeError: already initialized Time
-class reinit: TypeError: already initialized class
-class anon: TypeError: already initialized class
+class reinit: no error
+class anon: no error
 conv reinit: TypeError: already initialized
 fiber reinit: RuntimeError: cannot initialize twice
 md icopy type: TypeError: initialize_copy should take same class object
@@ -91,10 +91,12 @@ nil
 Module
 nil
 nil
-0
-5
+queue reinit: RuntimeError: cannot initialize twice
+1
+sized queue reinit: RuntimeError: cannot initialize twice
+3
 nil
 true
-[Range, Regexp, Time, Class, Module]
+[Range, Regexp, Time, Module, Module]
 [Range, Regexp, Time, MatchData, Struct, Data]
 Module

@@ -113,6 +113,8 @@ stat/inspect_spec.rb
   File::Stat#inspect produces a nicely formatted description of a File::Stat object
 stat/sticky_spec.rb
   File::Stat#sticky? returns true if the named file has the sticky bit, otherwise false
+stat_spec.rb
+  File.stat returns an error when given missing non-ASCII path
 sticky_spec.rb
   File.sticky? returns true if the named file has the sticky bit, otherwise false
 to_path_spec.rb
@@ -120,3 +122,7 @@ to_path_spec.rb
 truncate_spec.rb
   File#truncate raises an Errno::EINVAL if the length argument is not valid
   File.truncate raises an Errno::EINVAL if the length argument is not valid
+unlink_spec.rb
+  File.unlink with recursive: true does not follow symbolic links
+  File.unlink with recursive: true removes a directory and its contents
+  File.unlink with recursive: true returns the number of arguments, regardless of the tree size

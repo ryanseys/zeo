@@ -54,8 +54,8 @@ __END__
 "xé"
 "qde"
 "nd"
-"comparison of String with 1 failed"
-"comparison of String with nil failed"
+"comparison of String with 1 failed: comparator returned nil"
+"comparison of String with nil failed: comparator returned nil"
 ArgumentError
 nil
 true

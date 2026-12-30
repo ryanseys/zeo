@@ -417,10 +417,9 @@ ruby_class! {
         Ok(recv.clone())
     }
     // ruby's `Set#initialize` MERGES into whatever is already there (no
-    // clear) -- and, a 4.0 CoreSet quirk pinned against the oracle, it
-    // skips the frozen check a plain `#add` performs. The block maps each
-    // incoming element.
+    // clear). The block maps each incoming element.
     private def "initialize"(recv, arg?, &block) {
+        check_frozen(recv)?;
         if let Some(source) = arg
             && !source.is_nil()
         {

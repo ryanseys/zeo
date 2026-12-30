@@ -2,104 +2,112 @@
 //! does.
 //!
 //! Ruby documents `sort`'s order for equal elements as indeterminate, but a
-//! golden records the answer all the same, so "indeterminate" is not a thing
-//! zeo can choose for itself. CRuby reaches that answer two ways and zeo has
-//! to reach it the same two ways:
+//! golden records the answer all the same, and a comparator that prints shows
+//! which pairs were asked about, so "indeterminate" is not a thing zeo can
+//! choose for itself. CRuby reaches that answer two ways and zeo has to reach
+//! it the same two ways:
 //!
-//! * `ruby_qsort` -- the SYSTEM `qsort_r`, on every platform zeo ships. The
-//!   tie order is the C library's, so calling the same routine is the only
-//!   way to land on it.
-//! * `rb_uniform_intro_sort_2` -- ruby's OWN introsort, which `sort_by` uses
-//!   in place of `qsort` when every key is a fixnum or a Float. It is a
-//!   different permutation entirely, so `uniform_bits` below decides which of
-//!   the two runs, exactly as `sort_by_i` does.
+//! * `merge_sort` -- `rb_ary_merge_sort`, the same on every platform.
+//! * `rb_uniform_intro_sort_2` -- the introsort `sort_by` uses in its place
+//!   when every key is a fixnum or a Float. It is a different permutation
+//!   entirely, so `uniform_bits` below decides which of the two runs, exactly
+//!   as `sort_by_i` does.
 
 use crate::RubyValue;
 use crate::Signal;
+use std::cmp::Ordering;
 
-/// The comparator, erased so one trampoline serves every call site.
-type SortCmp<'a, T> = &'a mut dyn FnMut(&T, &T) -> std::cmp::Ordering;
+/// A range up to this long is sorted by insertion (`ARY_SORT_INSERTION_MAX`).
+const INSERTION_MAX: usize = 4;
 
-/// `ruby_qsort`: the system `qsort_r`. libc moves elements by raw bytes,
-/// which is what a Rust move is, and runs no destructor, so a `RubyValue`
-/// survives the shuffle untouched.
-pub(crate) fn ruby_qsort<T>(items: &mut [T], mut cmp: impl FnMut(&T, &T) -> std::cmp::Ordering) {
-    if items.len() < 2 {
-        return;
-    }
-    let mut erased: SortCmp<T> = &mut cmp;
-    let arg: *mut std::ffi::c_void = std::ptr::from_mut(&mut erased).cast();
-    let (base, num) = (items.as_mut_ptr().cast(), items.len());
-    let size = size_of::<T>();
-    // SAFETY: `base`/`num`/`size` describe `items` exactly, and `arg` outlives
-    // the call. The trampoline is `extern "C"`, so a panic inside the
-    // comparator aborts rather than unwinding through C.
-    unsafe {
-        #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
-        libc::qsort_r(base, num, size, arg, Some(sort_trampoline::<T>));
-        #[cfg(not(any(target_vendor = "apple", target_os = "freebsd")))]
-        libc::qsort_r(base, num, size, Some(sort_trampoline::<T>), arg);
-    }
-}
-
-/// libc's comparator, whose argument order differs between the BSD and the
-/// glibc `qsort_r`.
-///
-/// # Safety
-///
-/// Called by `qsort_r` with the `arg` [`ruby_qsort`] handed it and two
-/// pointers into the slice being sorted, so all three point at live values of
-/// the right type.
-#[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
-unsafe extern "C" fn sort_trampoline<T>(
-    arg: *mut std::ffi::c_void,
-    a: *const std::ffi::c_void,
-    b: *const std::ffi::c_void,
-) -> std::ffi::c_int {
-    unsafe { sort_call::<T>(arg, a, b) }
-}
-
-/// libc's comparator, whose argument order differs between the BSD and the
-/// glibc `qsort_r`.
-///
-/// # Safety
-///
-/// Called by `qsort_r` with the `arg` [`ruby_qsort`] handed it and two
-/// pointers into the slice being sorted, so all three point at live values of
-/// the right type.
-#[cfg(not(any(target_vendor = "apple", target_os = "freebsd")))]
-unsafe extern "C" fn sort_trampoline<T>(
-    a: *const std::ffi::c_void,
-    b: *const std::ffi::c_void,
-    arg: *mut std::ffi::c_void,
-) -> std::ffi::c_int {
-    unsafe { sort_call::<T>(arg, a, b) }
-}
-
-/// The comparator body both trampolines share.
-///
-/// # Safety
-///
-/// `arg` is the `*mut SortCmp<T>` [`ruby_qsort`] handed libc, and `a`/`b`
-/// point at live `T`s in the slice being sorted.
-unsafe fn sort_call<T>(
-    arg: *mut std::ffi::c_void,
-    a: *const std::ffi::c_void,
-    b: *const std::ffi::c_void,
-) -> std::ffi::c_int {
-    // SAFETY: `ruby_qsort` handed libc a `*mut SortCmp<T>` and two pointers
-    // into the slice it is sorting; libc hands all three back unchanged.
-    let (cmp, a, b) = unsafe {
-        (
-            &mut *arg.cast::<SortCmp<T>>(),
-            &*a.cast::<T>(),
-            &*b.cast::<T>(),
-        )
+/// `rb_ary_merge_sort`: a stable top-down mergesort, making the comparisons
+/// CRuby makes in the order CRuby makes them. The first failure ends the sort
+/// and leaves `items` a permutation of what it was.
+pub(crate) fn merge_sort<T, E>(
+    items: &mut [T],
+    mut cmp: impl FnMut(&T, &T) -> Result<Ordering, E>,
+) -> Result<(), E> {
+    let mut buf = match items.len() > INSERTION_MAX {
+        // The left half and what is merged ahead of it never exceed the whole.
+        true => Vec::with_capacity(items.len()),
+        false => Vec::new(),
     };
-    match cmp(a, b) {
-        std::cmp::Ordering::Less => -1,
-        std::cmp::Ordering::Equal => 0,
-        std::cmp::Ordering::Greater => 1,
+    merge_range(items, buf.spare_capacity_mut(), &mut cmp)
+}
+
+fn merge_range<T, E>(
+    items: &mut [T],
+    buf: &mut [std::mem::MaybeUninit<T>],
+    cmp: &mut impl FnMut(&T, &T) -> Result<Ordering, E>,
+) -> Result<(), E> {
+    let n = items.len();
+    if n <= INSERTION_MAX {
+        for i in 1..n {
+            let mut j = i;
+            while j > 0 && cmp(&items[j - 1], &items[j])?.is_gt() {
+                items.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        return Ok(());
+    }
+    let mid = n / 2;
+    merge_range(&mut items[..mid], buf, cmp)?;
+    merge_range(&mut items[mid..], buf, cmp)?;
+    if cmp(&items[mid - 1], &items[mid])?.is_le() {
+        return Ok(());
+    }
+    let mut m = Merge {
+        items,
+        buf,
+        left: 0,
+        mid,
+        right: mid,
+    };
+    while m.left < mid && m.right < n {
+        let take_left = cmp(&m.items[m.left], &m.items[m.right])?.is_le();
+        m.take(take_left);
+    }
+    Ok(())
+}
+
+/// A merge under way. `items[..left]` and `items[mid..right]` have moved to
+/// the front of `buf`, and dropping this moves everything back, so a failing
+/// comparison (or a panicking one) leaves every element in place exactly once.
+struct Merge<'a, T> {
+    items: &'a mut [T],
+    buf: &'a mut [std::mem::MaybeUninit<T>],
+    left: usize,
+    mid: usize,
+    right: usize,
+}
+
+impl<T> Merge<'_, T> {
+    fn merged(&self) -> usize {
+        self.left + (self.right - self.mid)
+    }
+
+    fn take(&mut self, from_left: bool) {
+        let out = self.merged();
+        let side = if from_left { &mut self.left } else { &mut self.right };
+        // SAFETY: the element at `side` has not moved yet, and stepping past
+        // it is what records that it now lives in `buf`.
+        self.buf[out].write(unsafe { std::ptr::read(&self.items[*side]) });
+        *side += 1;
+    }
+}
+
+impl<T> Drop for Merge<'_, T> {
+    fn drop(&mut self) {
+        let (merged, rest) = (self.merged(), self.mid - self.left);
+        let base = self.items.as_mut_ptr();
+        // SAFETY: `items[left..mid]` is what is left of the left side, and the
+        // slots up to `right` are the `merged + rest` ones this fills. The
+        // first `merged` of `buf` are initialized and move out of it here.
+        unsafe {
+            std::ptr::copy(base.add(self.left), base.add(self.right - rest), rest);
+            std::ptr::copy_nonoverlapping(self.buf.as_ptr().cast(), base, merged);
+        }
     }
 }
 
@@ -159,23 +167,8 @@ impl<F: FnMut(&RubyValue, &RubyValue) -> Result<i32, Signal>> Nmin<F> {
     /// The survivors, in CRuby's order: sorted, then reversed for `max`.
     pub(crate) fn finish(mut self) -> Result<Vec<RubyValue>, Signal> {
         self.filter()?;
-        let mut failure: Option<Signal> = None;
         let (cmp, rev) = (&mut self.cmp, self.rev);
-        ruby_qsort(&mut self.buf, |a, b| {
-            if failure.is_some() {
-                return std::cmp::Ordering::Equal;
-            }
-            match cmp(&a.0, &b.0) {
-                Ok(c) => c.cmp(&0),
-                Err(e) => {
-                    failure = Some(e);
-                    std::cmp::Ordering::Equal
-                }
-            }
-        });
-        if let Some(e) = failure {
-            return Err(e);
-        }
+        merge_sort(&mut self.buf, |a, b| cmp(&a.0, &b.0).map(|c| c.cmp(&0)))?;
         let mut out: Vec<RubyValue> = self.buf.into_iter().map(|(_, e)| e).collect();
         if rev {
             out.reverse();
@@ -256,7 +249,7 @@ impl<F: FnMut(&RubyValue, &RubyValue) -> Result<i32, Signal>> Nmin<F> {
 /// sort runs when anything survives.
 pub(crate) fn uniform_bits(v: &RubyValue) -> u8 {
     // CRuby's FIXNUM is 63-bit, so an `Int` past that is a Bignum to ruby and
-    // takes the `qsort` path with everything else that is not a raw number.
+    // takes the mergesort with everything else that is not a raw number.
     let fix = matches!(v, RubyValue::Int(i) if (-(1 << 62)..1 << 62).contains(i));
     let flo = matches!(v, RubyValue::Float(_));
     (u8::from(fix || flo) << 2) | (u8::from(flo) << 1) | u8::from(fix)
@@ -454,5 +447,51 @@ fn quicksort_intro(items: &mut [Decorated], d: usize, u: &mut Uniform) {
     }
     if i > 1 {
         quicksort_intro(&mut items[..i], d - 1, u);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pairs `merge_sort` asks about, as `a:b`.
+    fn trace(items: &[i32]) -> (Vec<i32>, String) {
+        let mut asked = Vec::new();
+        let mut sorted = items.to_vec();
+        merge_sort(&mut sorted, |a, b| {
+            asked.push(format!("{a}:{b}"));
+            Ok::<_, ()>(a.cmp(b))
+        })
+        .unwrap();
+        (sorted, asked.join(" "))
+    }
+
+    /// Recorded from ruby 4.1.0 with a `<=>` that prints its operands.
+    #[test]
+    fn the_comparisons_are_rubys() {
+        assert_eq!(trace(&[2, 3, 1]).1, "2:3 3:1 2:1");
+        assert_eq!(trace(&[2, 1, 4, 3]).1, "2:1 2:4 4:3 2:3");
+        assert_eq!(trace(&[5, 1, 4, 2, 3]).1, "5:1 4:2 4:3 2:3 5:2 1:2 5:2 5:3 5:4");
+        let (sorted, asked) = trace(&[3, 1, 4, 1, 5, 9, 2, 6]);
+        assert_eq!(sorted, [1, 1, 2, 3, 4, 5, 6, 9]);
+        assert_eq!(asked, "3:1 3:4 4:1 3:1 1:1 5:9 9:2 5:2 9:6 5:6 4:2 1:2 1:2 3:2 3:5 4:5");
+    }
+
+    #[test]
+    fn a_failing_comparison_loses_no_element() {
+        let whole: Vec<String> = (0..40).map(|i| format!("{:02}", i * 7 % 40)).collect();
+        for stop in 0..160 {
+            let mut items = whole.clone();
+            let mut left: i32 = stop;
+            let r = merge_sort(&mut items, |a, b| {
+                left -= 1;
+                if left < 0 { Err(()) } else { Ok(a.cmp(b)) }
+            });
+            if r.is_ok() {
+                assert!(items.is_sorted());
+            }
+            items.sort();
+            assert!(items.iter().enumerate().all(|(i, s)| *s == format!("{i:02}")));
+        }
     }
 }

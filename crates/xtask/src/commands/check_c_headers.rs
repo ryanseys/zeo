@@ -218,12 +218,13 @@ fn scan_api() -> Result<Vec<Decl>, Error> {
 /// marker is the whole difference between a macro-shaped helper the gem
 /// compiles itself and a symbol it expects zeo to provide.
 ///
-/// `rbimpl_zeo_*` is in the set because the PATCH introduces those, and the
-/// promise is that every DECLARED symbol resolves -- not every one upstream
-/// declares. `RTYPEDDATA_DATA` expands to `rbimpl_zeo_data_slot`, which was
-/// invisible here and defined nowhere, so msgpack linked and failed at load.
+/// `rbimpl_*` is in the set because the promise is that every DECLARED symbol
+/// resolves. The patch introduces some (`RTYPEDDATA_DATA` expands to
+/// `rbimpl_zeo_data_slot`), and ruby's own inline functions call others:
+/// `rb_enc_str_coderange` reaches `rbimpl_enc_str_coderange_scan` since 4.1.
+/// One that is missing here links and then fails when the extension loads.
 fn parse_ast(text: &str) -> Result<Vec<Decl>, Error> {
-    let name = r"((?:rb|ruby|rbimpl_zeo)_\w+)";
+    let name = r"((?:rb|ruby|rbimpl)_\w+)";
     let head = r"0x[0-9a-f]+ (?:prev 0x[0-9a-f]+ )?<[^>]*> (?:line|col):\S+ (?:used |referenced )?";
     let fn_re =
         Regex::new(&format!(r"FunctionDecl {head}{name} '([^']*)'\s*$")).expect("a valid pattern");
@@ -288,11 +289,11 @@ fn implemented() -> Result<Vec<String>, Error> {
     )
     .expect("a valid pattern");
     let wrapped =
-        Regex::new(r"(?m)^\s*fn (rb_\w+|ruby_\w+|rbimpl_zeo_\w+)\s*\(").expect("a valid pattern");
+        Regex::new(r"(?m)^\s*fn (rb_\w+|ruby_\w+|rbimpl_\w+)\s*\(").expect("a valid pattern");
     // The variadic entries live in `csrc/*.c`, because Rust cannot read a
     // `va_list`. A definition there is as real as one in Rust, and missing it
     // would leave a duplicate symbol at link time.
-    let in_c = Regex::new(r"(?m)^(?:\w[\w *]*?)\b((?:rb|ruby|st|rbimpl_zeo)_\w+)\s*\([^;]*$")
+    let in_c = Regex::new(r"(?m)^(?:\w[\w *]*?)\b((?:rb|ruby|st|rbimpl)_\w+)\s*\([^;]*$")
         .expect("a valid pattern");
 
     let mut out = Vec::new();
@@ -421,7 +422,7 @@ fn refused(name: &str) -> Option<&'static str> {
         "rb_big_new" | "rb_big_resize" | "rb_big_pack" | "rb_big_unpack" | "rb_big_2comp" => {
             BIGNUM_LAYOUT
         }
-        "rb_hash_tbl" | "rb_hash_bulk_insert_into_st_table" => HASH_TABLE,
+        "rb_hash_tbl" => HASH_TABLE,
         "rb_load_file" | "rb_load_file_str" => PARSE_TREE,
         "rb_add_event_hook" => {
             "the C-level TracePoint; zeo's TracePoint is Ruby-level and its event set does not \

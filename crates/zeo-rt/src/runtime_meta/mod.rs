@@ -76,13 +76,13 @@ pub use resolver::{
     singleton_prepends_of,
 };
 pub use watermark::{
-    any_pending, call_value_body, class_is_uninitialized, fire_const_added, global_def_hook_owner,
+    any_pending, call_value_body, fire_const_added, global_def_hook_owner,
     intern_native_class, module_owner_class, module_subclass_construct,
     name_runtime_class_if_anonymous, not_yet_defined, overlay_class_method_is_extended,
     overlay_class_method_names, overlay_instance_method_names, overlay_refinement_of,
     overlay_refinements_of, overlay_value_body, pending_defs_begin, pending_defs_end,
     pending_defs_for, pending_here, refinement_import_methods, register_module_subclass,
-    runtime_class_allocate, runtime_class_dup, runtime_class_new, runtime_class_new_with,
+    runtime_class_dup, runtime_class_new, runtime_class_new_with,
     runtime_module_dup, runtime_module_new, runtime_module_new_owned, runtime_refine,
     runtime_singleton_class, set_temporary_class_name, with_pending_defs,
 };
@@ -236,10 +236,6 @@ struct OverlayEntry {
     /// every other object's. Not `ancestors.as_ptr()`: `include`/`prepend`
     /// re-leak that slice.
     addr: usize,
-    /// `Class.allocate` handed this one out and no `initialize` has run, so it
-    /// has no superclass AT ALL -- distinct from "its superclass is
-    /// `BasicObject`", and the difference is what `#superclass` reports.
-    uninitialized: bool,
     /// `(refining module, refined target)` when this entry is a holder a
     /// RUNTIME `refine` minted -- the overlay twin of
     /// `ClassEntry::refinement_of`. Definition only: nothing installs these
@@ -282,7 +278,6 @@ impl Default for OverlayEntry {
             class_deferred: FSet::default(),
             class_undefs: FSet::default(),
             addr: Box::leak(Box::new(0u8)) as *const u8 as usize,
-            uninitialized: false,
             refinement_of: None,
             owner_class: None,
         }

@@ -17,14 +17,13 @@
 //! So every struct body stays upstream's, and the whole delta is a handful
 //! of macro definitions plus one include line per file. Three groups:
 //!
-//! 1. **The eight cast macros** call the view entries `zeo.h` declares.
-//!    `RData` and `RTypedData` alias the object's own cell, so
+//! 1. **The seven cast macros** call the view entries `zeo.h` declares.
+//!    `RTypedData` (and `RDATA`, now its synonym) aliases the object's own cell, so
 //!    `RTYPEDDATA(o)->data = p` writes the slot and cannot go stale (what
-//!    date's `d_lite_marshal_load` needs); the other six refill. Three
-//!    macros change beyond the cast: `RARRAY_ASET` calls in, because the
+//!    date's `d_lite_marshal_load` needs); the other six refill. Two
+//!    accessors change beyond the cast: `RARRAY_ASET` calls in, because the
 //!    pointer `RARRAY_PTR_USE` hands out is a projection and a store through
-//!    it would stay there; `RMATCH_EXT` walks off the view rather than off
-//!    the `VALUE`; `RREGEXP_PTR` raises, because the compiled pattern is
+//!    it would stay there, and `RREGEXP_PTR` raises, because the compiled pattern is
 //!    zeo's engine's and may be recompiled.
 //! 2. **The encoding index and coderange** are calls. Both read the flags
 //!    word upstream, and a zeo String keeps its encoding in the object and
@@ -108,9 +107,8 @@ pub const HUNKS: &[Hunk] = &[
         file: "ruby/internal/core/robject.h",
         old: "#define ROBJECT(obj)          RBIMPL_CAST((struct RObject *)(obj))\n",
         new: "/* zeo: a call, not a cast -- a refilled view. zeo has no `VALUE` ivar array\n\
-              \x20* to point at, so `as.heap.fields` names one materialized beside the object,\n\
-              \x20* and zeo sets ::ROBJECT_HEAP so the arm below takes it. A store through it\n\
-              \x20* does not reach the object. See `ruby/internal/zeo.h`. */\n\
+              \x20* to point at, so `as.ary` is one materialized beside the object. A store\n\
+              \x20* through it does not reach the object. See `ruby/internal/zeo.h`. */\n\
               #define ROBJECT(obj)          rb_zeo_robject(RBIMPL_CAST((VALUE)(obj)))\n",
     },
     include_after!(
@@ -120,20 +118,19 @@ pub const HUNKS: &[Hunk] = &[
     Hunk {
         file: "ruby/internal/core/rregexp.h",
         old: "#define RREGEXP(obj)     RBIMPL_CAST((struct RRegexp *)(obj))\n",
-        new: "/* zeo: a call, not a cast -- a refilled view. `src` and `usecnt` are real;\n\
-              \x20* `ptr` is zero, and ::RREGEXP_PTR raises rather than hand it out. See\n\
+        new: "/* zeo: a call, not a cast -- a refilled view. `src` is real; the\n\
+              \x20* variants and the pattern behind the struct are not handed out. See\n\
               \x20* `ruby/internal/zeo.h`. */\n\
               #define RREGEXP(obj)     rb_zeo_rregexp(RBIMPL_CAST((VALUE)(obj)))\n",
     },
     Hunk {
         file: "ruby/internal/core/rregexp.h",
-        old: "#define RREGEXP_PTR(obj) (RREGEXP(obj)->ptr)\n",
-        new: "/* zeo: raises. The compiled pattern belongs to zeo's own regexp engine,\n\
-              \x20* which may recompile it, so handing the pointer out would let an extension\n\
-              \x20* call onig against a buffer zeo owns. `rb_reg_prepare_re` -- MRI's\n\
-              \x20* supported way to get one -- refuses for the same reason. */\n\
-              #define RREGEXP_PTR(obj) \\\n\
-              \x20   RBIMPL_CAST((struct re_pattern_buffer *)rb_zeo_no_field(\"RREGEXP_PTR\"))\n",
+        old: "    return (struct re_pattern_buffer *)(((struct RRegexp *)rexp) + 1);\n",
+        new: "    /* zeo: raises. The compiled pattern belongs to zeo's own regexp engine,\n\
+              \x20    * which may recompile it, so handing the pointer out would let an\n\
+              \x20    * extension call onig against a buffer zeo owns. `rb_reg_prepare_re` --\n\
+              \x20    * MRI's supported way to get one -- refuses for the same reason. */\n\
+              \x20   return RBIMPL_CAST((struct re_pattern_buffer *)rb_zeo_no_field(\"RREGEXP_PTR\"));\n",
     },
     include_after!(
         "ruby/internal/core/rmatch.h",
@@ -142,20 +139,10 @@ pub const HUNKS: &[Hunk] = &[
     Hunk {
         file: "ruby/internal/core/rmatch.h",
         old: "#define RMATCH(obj) RBIMPL_CAST((struct RMatch *)(obj))\n",
-        new: "/* zeo: a call, not a cast -- a refilled view. The block it answers carries a\n\
-              \x20* `struct RMatch` followed by the `rb_matchext_t` ::RMATCH_EXT reaches by\n\
-              \x20* pointer arithmetic, and the registers come from the MatchData's own group\n\
-              \x20* offsets. See `ruby/internal/zeo.h`. */\n\
+        new: "/* zeo: a call, not a cast -- a refilled view. `as.onig` holds the registers,\n\
+              \x20* filled from the MatchData's own group offsets, and `num_regs` says they\n\
+              \x20* are not the embedded shape. See `ruby/internal/zeo.h`. */\n\
               #define RMATCH(obj) rb_zeo_rmatch(RBIMPL_CAST((VALUE)(obj)))\n",
-    },
-    Hunk {
-        file: "ruby/internal/core/rmatch.h",
-        old: "#define RMATCH_EXT(m) ((rb_matchext_t *)((char *)(m) + sizeof(struct RMatch)))\n",
-        new: "/* zeo: from the view rather than from the VALUE. Upstream's `m` IS the\n\
-              \x20* `struct RMatch`; zeo's is a handle, and the block ::RMATCH answers carries\n\
-              \x20* the `rb_matchext_t` right behind the struct, which is what this walks\n\
-              \x20* onto. */\n\
-              #define RMATCH_EXT(m) ((rb_matchext_t *)((char *)RMATCH(m) + sizeof(struct RMatch)))\n",
     },
     include_after!(
         "ruby/internal/core/rfile.h",
@@ -171,18 +158,6 @@ pub const HUNKS: &[Hunk] = &[
               \x20* and a store to the view does not reach the IO. See\n\
               \x20* `ruby/internal/zeo.h`. */\n\
               #define RFILE(obj) rb_zeo_rfile(RBIMPL_CAST((VALUE)(obj)))\n",
-    },
-    include_after!(
-        "ruby/internal/core/rdata.h",
-        "#include \"ruby/internal/value_type.h\""
-    ),
-    Hunk {
-        file: "ruby/internal/core/rdata.h",
-        old: "#define RDATA(obj)                RBIMPL_CAST((struct RData *)(obj))\n",
-        new: "/* zeo: a call, not a cast. The cell it answers lives inside the object, so\n\
-              \x20* `RDATA(o)->data = p` writes the object's own slot. See\n\
-              \x20* `ruby/internal/zeo.h`. */\n\
-              #define RDATA(obj)                rb_zeo_rdata(RBIMPL_CAST((VALUE)(obj)))\n",
     },
     include_after!(
         "ruby/internal/core/rtypeddata.h",
@@ -352,7 +327,6 @@ mod tests {
             ("RRegexp", "rregexp"),
             ("RMatch", "rmatch"),
             ("RFile", "rfile"),
-            ("RData", "rdata"),
             ("RTypedData", "rtypeddata"),
         ] {
             let file = format!("ruby/internal/core/{}.h", name.to_lowercase());

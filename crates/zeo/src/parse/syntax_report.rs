@@ -12,6 +12,7 @@
 //! same failure, a different reader. See `diagnostics::LowerDiagnostic`.
 
 use ruby_prism::ParseResult;
+use zeo_rt::prism_ext::{LocationExt, diagnostic_text};
 
 /// How far past an error prism keeps the line before it elides.
 const TRUNCATE: usize = 30;
@@ -237,7 +238,11 @@ pub(crate) fn report(
 ) -> Option<String> {
     let offsets = line_offsets(source);
     let mut errors: Vec<Rich> = Vec::new();
-    for (idx, d) in result.errors().filter(|e| !skip(e.message())).enumerate() {
+    for (idx, (message, d)) in result
+        .errors()
+        .map(|d| (diagnostic_text(&d), d))
+        .filter(|(message, _)| !skip(message))
+        .enumerate() {
         let loc = d.location();
         let (line, column_start) = line_column(&offsets, loc.start_offset(), start_line);
         let (end_line, end_column) = line_column(&offsets, loc.end_offset(), start_line);
@@ -251,7 +256,7 @@ pub(crate) fn report(
             column_end += 1;
         }
         errors.push(Rich {
-            message: d.message().to_string(),
+            message,
             line,
             column_start,
             column_end,

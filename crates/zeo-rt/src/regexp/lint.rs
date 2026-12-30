@@ -61,6 +61,7 @@ pub(super) fn warnings(source: &str, extended: bool, binary: bool) -> Vec<String
     let mut at = 0;
     for &(from, to) in &lint.comments {
         shown.extend_from_slice(&lint.b[at..from]);
+        shown.extend_from_slice(b"(?#)");
         at = to;
     }
     shown.extend_from_slice(&lint.b[at..]);
@@ -107,7 +108,7 @@ fn display(pattern: &str, binary: bool) -> String {
 struct Lint<'a> {
     b: &'a [u8],
     i: usize,
-    /// `(?#...)` and extended-mode `#` comments, which ruby drops before
+    /// `(?#...)` and extended-mode `#` comments, which ruby empties before
     /// Onigmo sees the pattern.
     comments: Vec<(usize, usize)>,
     notes: Vec<String>,
@@ -504,7 +505,7 @@ mod tests {
         ] {
             assert!(one(quiet).is_empty(), "{quiet}");
         }
-        assert_eq!(one("(?:a*(?#c))*"), vec![redundant("*", "(?:a*)*")]);
+        assert_eq!(one("(?:a*(?#c))*"), vec![redundant("*", "(?:a*(?#))*")]);
     }
 
     #[test]
@@ -527,9 +528,7 @@ mod tests {
     fn the_pattern_is_shown_as_onigmo_prints_it() {
         assert_eq!(
             warnings("a* # c\n *", true, false),
-            vec![
-                "regular expression has redundant nested repeat operator '*': /a*  */".to_string()
-            ]
+            vec!["regular expression has redundant nested repeat operator '*': /a* (?#) */".to_string()]
         );
         assert!(one("a/\t**")[0].ends_with(": /a\\/\\x09**/"));
         assert!(one(&format!("{}**", "a".repeat(46)))[0].ends_with("**/"));

@@ -608,7 +608,6 @@ pub fn ractor_new(
     name: Option<RubyValue>,
     loc: Option<String>,
 ) -> Result<RubyValue, Signal> {
-    crate::builtins::warning::warn_ractor_experimental();
     let name = match name {
         None => None,
         Some(RubyValue::Str(s)) => Some(s.lock().to_utf8_lossy().into_owned()),
@@ -1528,7 +1527,7 @@ zeo_macros::ruby_class! {
     }
 
     class Port = zeo_abi::RACTOR_PORT_CLASS < zeo_abi::OBJECT_CLASS {
-        def self."new" cfunc inherits (_recv) {
+        def self."new" cfunc (_recv) {
             Ok(port_value(create_port(&current_ractor())))
         }
         def "receive"(recv) {

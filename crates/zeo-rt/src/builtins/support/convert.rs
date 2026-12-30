@@ -8,7 +8,7 @@
 //!   (`nil`/`true`/`false` spell their value, not their class -- see
 //!   [`crate::builtins::convert_name_of`]);
 //! - method present but answering the wrong type:
-//!   `can't convert X to Y (X#meth gives Z)`.
+//!   `can't convert X into Y (X#meth gives Z)`.
 //!
 //! The `check_*` variants are `rb_check_convert_type`: an absent method (or a
 //! `nil` answer) is `Ok(None)` instead of a raise -- the caller's "duck or
@@ -129,7 +129,7 @@ fn try_convert_raw(v: &RubyValue, target: &str, meth: &str) -> Result<Option<Rub
     }
     if !is_already(&answer, target) {
         return Err(type_error!(
-            "can't convert {0} to {target} ({0}#{meth} gives {1})",
+            "can't convert {0} into {target} ({0}#{meth} gives {1})",
             convert_name_of(v),
             crate::builtins::class_name_of(&answer)
         ));
@@ -236,9 +236,7 @@ pub fn check_to_a(v: &RubyValue) -> Result<Option<RubyValue>, Signal> {
 /// - `Int` passes through; `Float` TRUNCATES (`"x" * 2.9 == "xx"`), with
 ///   out-of-`i64`-range/NaN/Inf raising `RangeError: float <%g> out of
 ///   range of integer`;
-/// - `nil` has its own special TypeError: `no implicit conversion from nil
-///   to integer` (lowercase -- a different shape than the generic one);
-/// - anything else goes through `to_int`, ducks accepted, absent method
+/// - anything else, `nil` included, goes through `to_int`, ducks accepted, absent method
 ///   raising the generic `no implicit conversion of X into Integer`;
 /// - bignum-range answers raise `RangeError: bignum too big to convert
 ///   into 'long'`.
@@ -247,7 +245,6 @@ pub fn to_index(v: &RubyValue) -> Result<i64, Signal> {
         RubyValue::Int(i) => Ok(*i),
         RubyValue::Float(f) => float_to_long(*f),
         RubyValue::BigInt(_) => Err(bignum_range_error()),
-        RubyValue::Nil => Err(type_error!("no implicit conversion from nil to integer")),
         other => match to_int(other)? {
             RubyValue::Int(i) => Ok(i),
             RubyValue::BigInt(_) => Err(bignum_range_error()),

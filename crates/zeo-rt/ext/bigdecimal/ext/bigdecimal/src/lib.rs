@@ -410,7 +410,7 @@ fn with_restored<G: Fn() -> i64, S: Fn(i64)>(
 ruby_class! {
     BigDecimal = zeo_abi::BIGDECIMAL_CLASS < zeo_abi::NUMERIC_CLASS;
 
-    const VERSION = str_value("4.1.2");
+    const VERSION = str_value("4.1.4");
     const BASE = RubyValue::Int(1_000_000_000);
     const INFINITY = wrap(BD::Inf(1));
     const NAN = wrap(BD::NaN);
@@ -882,10 +882,7 @@ fn compare(
 ) -> Result<RubyValue, Signal> {
     let a = recv_bd(recv);
     let b = operand_bd(other, coerce_prec(a, 0))?.ok_or_else(|| {
-        crate::builtins::arg_error!(
-            "comparison of BigDecimal with {} failed",
-            crate::class_name_of_value(other)
-        )
+        crate::value::coerce_error(recv, other)
     })?;
     match arith::cmp(a, &b) {
         Some(o) => Ok(RubyValue::Bool(ok(o))),

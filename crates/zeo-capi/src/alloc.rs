@@ -137,6 +137,29 @@ alloc_fn! {
         // SAFETY: as above.
         unsafe { xfree(p) };
     }
+
+    // The `_sized` forms tell MRI's accounting how big the old block was.
+    // `malloc` keeps that itself, so each is its plain form.
+
+    fn ruby_xrealloc_sized(p: *mut c_void, size: usize, _old: usize) -> *mut c_void {
+        // SAFETY: as above.
+        unsafe { xrealloc(p, size) }
+    }
+
+    fn ruby_xrealloc2_sized(
+        p: *mut c_void,
+        count: usize,
+        size: usize,
+        _old_count: usize,
+    ) -> *mut c_void {
+        // SAFETY: as above.
+        unsafe { xrealloc(p, checked(count, size)) }
+    }
+
+    fn ruby_xfree_sized(p: *mut c_void, _size: usize) -> () {
+        // SAFETY: as above.
+        unsafe { xfree(p) };
+    }
 }
 
 /// `count * size`, or the raise MRI makes. A wrapped product is a buffer

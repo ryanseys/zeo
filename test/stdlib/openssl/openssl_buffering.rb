@@ -154,8 +154,8 @@ true
 [:closed?, OpenSSL::SSL::SocketForwarder]
 [:getsockopt, OpenSSL::SSL::SocketForwarder]
 -- an unconnected socket carries the buffering ivars --
-[:@context, :@eof, :@io, :@rbuffer, :@sync]
-true
+[:@context, :@eof, :@rbuffer, :@sync]
+false
 true
 -- reading --
 "one\n"

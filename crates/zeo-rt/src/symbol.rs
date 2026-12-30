@@ -19,7 +19,7 @@
 //! and holds nothing but `'static` data, so a reader needs only to observe a
 //! finished entry.
 
-use crate::FMap;
+use crate::{FMap, RubyValue};
 use crate::encoding::EncodingId;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -37,6 +37,8 @@ struct SymEntry {
     lossy: &'static str,
     bytes: &'static [u8],
     enc: EncodingId,
+    /// `Symbol#to_s`'s one frozen String, made at the first call.
+    text: OnceLock<RubyValue>,
 }
 
 /// The PUBLISHED table, read with no lock at all.
@@ -117,6 +119,7 @@ impl Symbol {
                 lossy: name,
                 bytes: name.as_bytes(),
                 enc,
+                text: OnceLock::new(),
             },
         );
         i.by_lossy.insert(name, id);
@@ -161,6 +164,7 @@ impl Symbol {
                 lossy,
                 bytes: bytes_static,
                 enc,
+                text: OnceLock::new(),
             },
         );
         i.by_key.insert((enc, bytes.to_vec()), id);
@@ -191,6 +195,20 @@ impl Symbol {
 
     pub fn encoding(self) -> EncodingId {
         entry_of(self.0).enc
+    }
+
+    /// `Symbol#to_s` and `#name`: the exact interned bytes and encoding, as
+    /// the one frozen String every call answers.
+    pub fn to_frozen_str(self) -> RubyValue {
+        let entry = entry_of(self.0);
+        entry
+            .text
+            .get_or_init(|| {
+                let s = crate::string_from_bytes(entry.bytes.to_vec(), entry.enc);
+                s.set_frozen();
+                RubyValue::Str(s)
+            })
+            .clone()
     }
 
     /// How many distinct symbols exist. Nothing is ever removed from the

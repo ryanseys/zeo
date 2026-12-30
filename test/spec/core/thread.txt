@@ -31,18 +31,142 @@ backtrace/location/label_spec.rb
   Thread::Backtrace::Location#label is correct for unknown_def_singleton_method
   Thread::Backtrace::Location#label is correct for unknown_sdef_singleton_method
   Thread::Backtrace::Location#label sets the location label for a top-level block differently depending on it being in the main file or a required file
+  Thread::Backtrace::Location#label shows the defining class for a method aliased in a subclass
   Thread::Backtrace::Location#label shows the original method name for an aliased method
+  Thread::Backtrace::Location#label shows the source module for define_method with an UnboundMethod installed on a singleton class
 backtrace/location/path_spec.rb
   Thread::Backtrace::Location#path canonicalization returns a non-canonical path with symlinks, the same as __FILE__
+backtrace/location/source_range_spec.rb
+  Thread::Backtrace::Location#source_range does not open an eval path even when it names an existing absolute file
+  Thread::Backtrace::Location#source_range does not treat a method from eval named -e as command-line source
+  Thread::Backtrace::Location#source_range does not treat an eval path named -e as command-line source
+  Thread::Backtrace::Location#source_range preserves the starting line for blocks in retained eval source
+  Thread::Backtrace::Location#source_range propagates an error when the absolute source file no longer exists
+  Thread::Backtrace::Location#source_range raises when changed source has invalid syntax
+  Thread::Backtrace::Location#source_range raises when changed source has the same node ID layout
+  Thread::Backtrace::Location#source_range returns a Ruby::SourceRange with the location paths
+  Thread::Backtrace::Location#source_range returns a multiline method definition for a method arity error
+  Thread::Backtrace::Location#source_range returns a singleton method definition with spacing for a keyword arity error
+  Thread::Backtrace::Location#source_range returns a stabby lambda for an arity error
+  Thread::Backtrace::Location#source_range returns only the block for a keyword arity error in a proc captured with &block
+  Thread::Backtrace::Location#source_range returns only the block for an arity error in a Kernel#lambda
+  Thread::Backtrace::Location#source_range returns only the block for an arity error in a define_method
+  Thread::Backtrace::Location#source_range returns only the block for an arity error in a define_method(name, &proc)
+  Thread::Backtrace::Location#source_range returns the call for the caller frame of a method arity error
+  Thread::Backtrace::Location#source_range returns the method definition for a method arity error
+  Thread::Backtrace::Location#source_range returns the precise range for -> { it } called with no arguments
+  Thread::Backtrace::Location#source_range returns the precise range for .() call syntax
+  Thread::Backtrace::Location#source_range returns the precise range for __END__ inside a heredoc
+  Thread::Backtrace::Location#source_range returns the precise range for a missing final newline
+  Thread::Backtrace::Location#source_range returns the precise range for array pattern with splat
+  Thread::Backtrace::Location#source_range returns the precise range for array with splat
+  Thread::Backtrace::Location#source_range returns the precise range for attribute &&= assignments failing while reading
+  Thread::Backtrace::Location#source_range returns the precise range for attribute &&= assignments failing while writing
+  Thread::Backtrace::Location#source_range returns the precise range for attribute operator assignments failing in the operator
+  Thread::Backtrace::Location#source_range returns the precise range for attribute operator assignments failing on the value
+  Thread::Backtrace::Location#source_range returns the precise range for attribute operator assignments failing while reading
+  Thread::Backtrace::Location#source_range returns the precise range for attribute operator assignments failing while writing
+  Thread::Backtrace::Location#source_range returns the precise range for attribute writes
+  Thread::Backtrace::Location#source_range returns the precise range for attribute ||= assignments failing while reading
+  Thread::Backtrace::Location#source_range returns the precise range for attribute ||= assignments failing while writing
+  Thread::Backtrace::Location#source_range returns the precise range for bare constants
+  Thread::Backtrace::Location#source_range returns the precise range for binary operator calls split by a comment
+  Thread::Backtrace::Location#source_range returns the precise range for block with it parameters
+  Thread::Backtrace::Location#source_range returns the precise range for block with numbered parameters
+  Thread::Backtrace::Location#source_range returns the precise range for calls failing while converting arguments
+  Thread::Backtrace::Location#source_range returns the precise range for calls to send
+  Thread::Backtrace::Location#source_range returns the precise range for calls with brace blocks
+  Thread::Backtrace::Location#source_range returns the precise range for calls with do-end blocks
+  Thread::Backtrace::Location#source_range returns the precise range for calls with heredoc arguments
+  Thread::Backtrace::Location#source_range returns the precise range for class variable operator assignments failing in the operator
+  Thread::Backtrace::Location#source_range returns the precise range for class variable operator assignments failing while reading
+  Thread::Backtrace::Location#source_range returns the precise range for class with rescue
+  Thread::Backtrace::Location#source_range returns the precise range for constant &&= assignments failing on the namespace
+  Thread::Backtrace::Location#source_range returns the precise range for constant &&= assignments failing while reading
+  Thread::Backtrace::Location#source_range returns the precise range for constant operator assignments
+  Thread::Backtrace::Location#source_range returns the precise range for constant operator assignments failing on the namespace
+  Thread::Backtrace::Location#source_range returns the precise range for constant operator assignments failing while reading
+  Thread::Backtrace::Location#source_range returns the precise range for constant writes failing on the namespace
+  Thread::Backtrace::Location#source_range returns the precise range for constant writes failing while reading the namespace
+  Thread::Backtrace::Location#source_range returns the precise range for constant ||= assignments failing on the namespace
+  Thread::Backtrace::Location#source_range returns the precise range for def with rescue
+  Thread::Backtrace::Location#source_range returns the precise range for destructuring block parameters
+  Thread::Backtrace::Location#source_range returns the precise range for explicit #raise
+  Thread::Backtrace::Location#source_range returns the precise range for explicit index write calls
+  Thread::Backtrace::Location#source_range returns the precise range for for loops with an attribute target
+  Thread::Backtrace::Location#source_range returns the precise range for function calls
+  Thread::Backtrace::Location#source_range returns the precise range for function calls without ()
+  Thread::Backtrace::Location#source_range returns the precise range for hard tabs
+  Thread::Backtrace::Location#source_range returns the precise range for hash pattern rejecting extra keys
+  Thread::Backtrace::Location#source_range returns the precise range for hash pattern with implicit key
+  Thread::Backtrace::Location#source_range returns the precise range for hash pattern with rest
+  Thread::Backtrace::Location#source_range returns the precise range for hash pattern with value
+  Thread::Backtrace::Location#source_range returns the precise range for index &&= assignments failing while reading
+  Thread::Backtrace::Location#source_range returns the precise range for index &&= assignments failing while writing
+  Thread::Backtrace::Location#source_range returns the precise range for index operator assignments failing in the operator
+  Thread::Backtrace::Location#source_range returns the precise range for index operator assignments failing on an argument
+  Thread::Backtrace::Location#source_range returns the precise range for index operator assignments failing while reading
+  Thread::Backtrace::Location#source_range returns the precise range for index operator assignments failing while writing
+  Thread::Backtrace::Location#source_range returns the precise range for index reads
+  Thread::Backtrace::Location#source_range returns the precise range for index writes
+  Thread::Backtrace::Location#source_range returns the precise range for index ||= assignments failing while reading
+  Thread::Backtrace::Location#source_range returns the precise range for index ||= assignments failing while writing
+  Thread::Backtrace::Location#source_range returns the precise range for instance variable operator assignments
+  Thread::Backtrace::Location#source_range returns the precise range for interpolated symbol
+  Thread::Backtrace::Location#source_range returns the precise range for keyword argument omission call
+  Thread::Backtrace::Location#source_range returns the precise range for keyword hash with association
+  Thread::Backtrace::Location#source_range returns the precise range for keyword hash with splat
+  Thread::Backtrace::Location#source_range returns the precise range for lambda with numbered parameters
+  Thread::Backtrace::Location#source_range returns the precise range for lambda with rescue
+  Thread::Backtrace::Location#source_range returns the precise range for local variable operator assignments
+  Thread::Backtrace::Location#source_range returns the precise range for module with rescue
+  Thread::Backtrace::Location#source_range returns the precise range for multibyte identifiers with byte columns
+  Thread::Backtrace::Location#source_range returns the precise range for multiple assignments converting the value
+  Thread::Backtrace::Location#source_range returns the precise range for multiple assignments splatting the value
+  Thread::Backtrace::Location#source_range returns the precise range for multiple assignments with a constant path target
+  Thread::Backtrace::Location#source_range returns the precise range for multiple assignments with a splat attribute target
+  Thread::Backtrace::Location#source_range returns the precise range for multiple assignments with an attribute target
+  Thread::Backtrace::Location#source_range returns the precise range for multiple assignments with an index target
+  Thread::Backtrace::Location#source_range returns the precise range for nested multiple assignments
+  Thread::Backtrace::Location#source_range returns the precise range for qualified constants
+  Thread::Backtrace::Location#source_range returns the precise range for qualified constants split across lines
+  Thread::Backtrace::Location#source_range returns the precise range for receiver calls split across lines
+  Thread::Backtrace::Location#source_range returns the precise range for receiver calls with arguments
+  Thread::Backtrace::Location#source_range returns the precise range for rescue with an attribute target
+  Thread::Backtrace::Location#source_range returns the precise range for safe navigation attribute operator assignments
+  Thread::Backtrace::Location#source_range returns the precise range for safe navigation calls
+  Thread::Backtrace::Location#source_range returns the precise range for singleton class with rescue
+  Thread::Backtrace::Location#source_range returns the precise range for source with a data section
+  Thread::Backtrace::Location#source_range returns the precise range for splat converted for a when clause
+  Thread::Backtrace::Location#source_range returns the precise range for splat returned from a method
+  Thread::Backtrace::Location#source_range returns the precise range for symbol used for case equality
+  Thread::Backtrace::Location#source_range returns the precise range for symbol used for pattern matching
+  Thread::Backtrace::Location#source_range returns the precise range for top-level ::constant &&= assignments failing while reading
+  Thread::Backtrace::Location#source_range returns the precise range for top-level ::constant operator assignments
+  Thread::Backtrace::Location#source_range returns the precise range for top-level constant &&= assignments failing while reading
+  Thread::Backtrace::Location#source_range returns the precise range for top-level constant operator assignments
+  Thread::Backtrace::Location#source_range returns the precise range for top-level constant operator assignments failing in the operator
+  Thread::Backtrace::Location#source_range returns the precise range for top-level constant operator assignments failing on the value
+  Thread::Backtrace::Location#source_range returns the precise range for top-level constants
+  Thread::Backtrace::Location#source_range returns the precise range for unary operator calls
+  Thread::Backtrace::Location#source_range returns the precise range for variable calls
+  Thread::Backtrace::Location#source_range returns the precise range for very long source lines
+  Thread::Backtrace::Location#source_range uses retained eval source and preserves its starting line
+  Thread::Backtrace::Location#source_range validates changed source before looking up the node ID
+  Thread::Backtrace::Location#source_range works for -e source
+backtrace/location/syntax_tree_spec.rb
+  Thread::Backtrace::Location#syntax_tree returns a CallNode for the first location from caller_locations
 backtrace_locations_spec.rb
   Thread#backtrace_locations [1..-1] is the same as #caller_locations(0..-1) for Thread.current
 each_caller_location_spec.rb
   Thread.each_caller_location doesn't accept keyword arguments
 group_spec.rb
   Thread#group returns the thread group explicitly set for this thread
+handle_interrupt_spec.rb
+  Thread.handle_interrupt defers the default SIGINT Interrupt until exiting the handle_interrupt block
+  Thread.handle_interrupt defers the default SIGTERM SignalException until exiting the handle_interrupt block
 join_spec.rb
   Thread#join with Fiber scheduler blocks the fiber through the scheduler until the thread finishes
-  Thread#join with Fiber scheduler passes the time left of the timeout to the scheduler
 report_on_exception_spec.rb
   Thread#report_on_exception= when set to true prints a backtrace on $stderr in the regular backtrace order
   Thread#report_on_exception= when set to true prints the backtrace even if the thread was killed just after Thread#raise

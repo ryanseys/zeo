@@ -627,7 +627,7 @@ pub(crate) fn fallback_ancestors(id: ClassId) -> &'static [ClassId] {
 
 /// The Ruby class name of `v` for error messages -- registry name for user
 /// objects, ABI name for everything else.
-pub(crate) fn class_name_of(v: &RubyValue) -> String {
+pub fn class_name_of(v: &RubyValue) -> String {
     crate::dispatch::class_name(v.class_id())
         .or_else(|| zeo_abi::builtin_name(v.class_id()).map(str::to_string))
         .unwrap_or_else(|| format!("#<Class:{}>", v.class_id().0))

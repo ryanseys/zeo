@@ -5,6 +5,7 @@
 
 use super::consts::{box_rooted_path, constant_path_name};
 use super::defs::{self, const_is_assigned, lower_params};
+use zeo_rt::prism_ext::LocationExt;
 use super::eval_splice::{lower_box_eval, single_literal_string_arg};
 use super::{
     PResult, assign, autoload_feature, computed_relative_demand_dir, context, current_dir_str,

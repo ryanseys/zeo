@@ -198,9 +198,9 @@ __END__
 ancestors: [Pathname, Object, Kernel, BasicObject]
 own singleton: [:getwd, :glob, :mktmpdir, :pwd]
 own instance count: 98
-constants: [:SEPARATOR_PAT, :VERSION]
+constants: [:VERSION]
 VERSION: "0.4.0"
-SEPARATOR_PAT: /\//
+SEPARATOR_PAT: NameError: uninitialized constant Pathname::SEPARATOR_PAT
 Kernel#Pathname is private: true
 new: "/a/b"
 new from Pathname: "a"

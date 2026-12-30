@@ -31,5 +31,3 @@ before
 true
 false
 4
-#@ stderr
-core/thread/ractor_experimental_warning.rb:9: warning: Ractor API is experimental and may change in future versions of Ruby.

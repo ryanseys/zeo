@@ -12,4 +12,4 @@ puts Prism::VERSION
 __END__
 true
 Prism::ProgramNode
-1.9.0
+2.3.0

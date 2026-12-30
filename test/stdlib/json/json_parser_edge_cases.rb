@@ -167,9 +167,9 @@ truncated "fal"	JSON::ParserError: unexpected token 'fal' at line 1 column 1
 truncated "nul"	JSON::ParserError: unexpected token 'nul' at line 1 column 1
 empty	JSON::ParserError: unexpected end of input at line 1 column 1
 space only	JSON::ParserError: unexpected end of input at line 2 column 3
-comment only	JSON::ParserError: unexpected end of input at line 2 column 1
-block comment only	JSON::ParserError: unexpected end of input at line 1 column 14
-unterminated block comment	JSON::ParserError: unterminated comment, expected closing '*/' at line 1 column 5
+comment only	JSON::ParserError: unexpected token '//' at line 1 column 1
+block comment only	JSON::ParserError: unexpected token '/*' at line 1 column 1
+unterminated block comment	JSON::ParserError: unexpected token '/*' at line 1 column 5
 nul byte	JSON::ParserError: unexpected token at end of stream  at line 1 column 4
 bom	JSON::ParserError: unexpected character: '﻿[1]' at line 1 column 1
 huge exponent	Infinity
@@ -199,8 +199,8 @@ bad escape	JSON::ParserError: invalid escape character in string: '\q"' at line 
 short unicode escape	JSON::ParserError: incomplete unicode character escape sequence at '\u12"' at line 1 column 2
 non-hex unicode escape	JSON::ParserError: incomplete unicode character escape sequence at '\uZZZZ"' at line 1 column 2
 lone high surrogate	JSON::ParserError: incomplete surrogate pair at '\ud800"' at line 1 column 2
-lone low surrogate	"\xED\xB0\x80"
-reversed surrogates	JSON::ParserError: incomplete surrogate pair at '\ud800"' at line 1 column 8
+lone low surrogate	JSON::ParserError: unpaired trailing surrogate at '\udc00"' at line 1 column 2
+reversed surrogates	JSON::ParserError: unpaired trailing surrogate at '\udc00\ud800"' at line 1 column 2
 valid surrogate pair	"😀"
 high surrogate then escape	JSON::ParserError: incomplete surrogate pair at '\ud800\n"' at line 1 column 2
 escaped nul	[0]
@@ -213,7 +213,7 @@ quote stops at tab	JSON::ParserError: unexpected character: 'x' at line 2 column
 quote caps at 32	JSON::ParserError: unexpected character: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' at line 2 column 1
 long string	100000
 deep escapes	10000
-duplicate keys	{"a" => 2}
+duplicate keys	JSON::ParserError: duplicate key "a" at line 1 column 1
 non-string key	JSON::ParserError: expected object key, got '1:2}' at line 1 column 2
 missing colon	JSON::ParserError: expected ':' after object key at line 1 column 6
 missing value	JSON::ParserError: unexpected character: '}' at line 1 column 6
@@ -231,7 +231,7 @@ deep but legal	0
 one past the default	[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
 max_nesting 0	Array
 max_nesting nil	Array
-max_nesting negative	JSON::NestingError: nesting of 1 is too deep
+max_nesting negative	ArgumentError: max_nesting must be >= 0 (got -1)
 symbolize deep	{a: {b: 1}}
 freeze deep	[true, true, true, true]
 object_class refusing	NoMethodError: undefined method 'new' for class Integer

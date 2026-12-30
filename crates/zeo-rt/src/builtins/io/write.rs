@@ -339,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "no implicit conversion from nil to integer")]
+    #[should_panic(expected = "no implicit conversion of nil into Integer")]
     fn putc_bytes_rejects_a_non_character_argument() {
         // NUM2CHR raises CRuby's TypeError; with no registry installed the
         // unit context surfaces it through `raise_error`'s panic fallback,

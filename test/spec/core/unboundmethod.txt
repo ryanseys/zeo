@@ -31,6 +31,27 @@ equal_value_spec.rb
   UnboundMethod#== considers methods through aliasing equal
 owner_spec.rb
   UnboundMethod#owner returns the new owner for aliased methods on singleton classes
+source_range_spec.rb
+  UnboundMethod#source_range considers eval's start line
+  UnboundMethod#source_range does not cover a heredoc spanning beyond a regular method
+  UnboundMethod#source_range does not cover a heredoc spanning beyond an inline method
+  UnboundMethod#source_range returns nil for core methods
+  UnboundMethod#source_range returns nil if the method is not defined in Ruby
+  UnboundMethod#source_range returns the same range for an unbound method as the method reports
+  UnboundMethod#source_range sets #absolute_path to nil even if an absolute path is given to eval
+  UnboundMethod#source_range sets absolute_path to the real path of the source file
+  UnboundMethod#source_range sets path to the source location path
+  UnboundMethod#source_range sets path when absolute_path is nil
+  UnboundMethod#source_range works for UTF-8 method names and returns byte columns
+  UnboundMethod#source_range works for inline methods
+  UnboundMethod#source_range works for methods defined with define_method
+  UnboundMethod#source_range works for multi-line methods
+  UnboundMethod#source_range works for singleton methods
 super_method_spec.rb
   UnboundMethod#super_method after aliasing an inherited method returns the expected super_method
   UnboundMethod#super_method after changing an inherited methods visibility returns the expected super_method
+syntax_tree_spec.rb
+  UnboundMethod#syntax_tree returns a BlockNode for a define_method method
+  UnboundMethod#syntax_tree returns a BlockNode for a define_method(name, &proc) method
+  UnboundMethod#syntax_tree returns a DefNode for a def method
+  UnboundMethod#syntax_tree returns a node at the same location as #source_range

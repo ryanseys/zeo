@@ -926,7 +926,10 @@ fn exc_encoding(recv: &RObj, key: &str, as_name: bool) -> Result<RubyValue, Sign
     }
     match v {
         RubyValue::Nil => Ok(RubyValue::Nil),
-        enc => crate::dispatch::send_value(&enc, Symbol::intern("name"), &[], None),
+        enc => {
+            let id = crate::builtins::encoding::arg_encoding(&enc)?;
+            Ok(RubyValue::Str(string_new(crate::enc::transcoder_name(id))))
+        }
     }
 }
 

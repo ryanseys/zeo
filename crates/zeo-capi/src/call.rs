@@ -436,7 +436,7 @@ pub(super) fn current_block() -> Option<RubyValue> {
 // `rb_call_super` names no receiver: MRI reads the one the running frame was
 // called on. A C body's frame is the trampoline in `cext::method`, so it parks
 // its receiver here for the length of the call. Separate from `BLOCKS` because
-// `rb_iterate` pushes a block frame without being a method call.
+// `rb_block_call` pushes a block frame without being a method call.
 thread_local! {
     static RECEIVERS: std::cell::RefCell<Vec<RubyValue>> =
         const { std::cell::RefCell::new(Vec::new()) };

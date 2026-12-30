@@ -91,24 +91,38 @@ pub(crate) fn integer_impl(args: &[RubyValue]) -> Result<RubyValue, Signal> {
                 arg_error!("invalid value for Integer(): {}", args[0].inspect_string())
             })
         }
-        // A `to_int` duck converts, and a `to_i` one behind it -- CRuby's
-        // `rb_Integer` tries both in that order (`Integer(Time.at(5))` is 5,
-        // and rubygems' tar writer formats an mtime TIME with `%o`). nil is
-        // refused BEFORE the `to_i` rung: it has a `to_i`, and ruby still
-        // raises. The rest keep Kernel#Integer's own "can't convert" shape.
-        other => {
-            let ducked = match crate::builtins::convert::check_to_int(other)? {
-                Some(n) => Some(n),
-                None if matches!(other, RubyValue::Nil) => None,
-                None => crate::builtins::convert::check_convert(other, "Integer", "to_i")?,
-            };
-            ducked.ok_or_else(|| {
-                type_error!(
-                    "can't convert {} into Integer",
-                    crate::builtins::convert_name_of(other)
-                )
-            })
-        }
+        // nil is refused before any rung: it has a `to_i`, and ruby still
+        // raises.
+        RubyValue::Nil => Err(type_error!("can't convert nil into Integer")),
+        other => duck_to_integer(other),
+    }
+}
+
+/// The ladder `rb_convert_to_integer` climbs for an object of no numeric
+/// class: `to_int`, `to_str`, then `to_i` (`Integer(Time.at(5))` is 5, and
+/// rubygems' tar writer formats an mtime TIME with `%o`). A `to_int` that
+/// raises or lies only sends it to the next rung; the last one must answer.
+fn duck_to_integer(v: &RubyValue) -> Result<RubyValue, Signal> {
+    use crate::builtins::convert::{check_to_int, check_to_str};
+    match check_to_int(v) {
+        Ok(Some(n)) => return Ok(n),
+        Ok(None) | Err(Signal::Raise(_)) => {}
+        Err(other) => return Err(other),
+    }
+    if let Some(text) = check_to_str(v)? {
+        return integer_impl(&[text]);
+    }
+    let name = crate::builtins::convert_name_of(v);
+    let to_i = crate::Symbol::intern("to_i");
+    if !crate::dispatch::responds_to_or_missing(v, to_i, true)? {
+        return Err(type_error!("can't convert {name} into Integer"));
+    }
+    match crate::dispatch::send_value(v, to_i, &[], None)? {
+        n @ (RubyValue::Int(_) | RubyValue::BigInt(_)) => Ok(n),
+        wrong => Err(type_error!(
+            "can't convert {name} into Integer ({name}#to_i gives {})",
+            crate::builtins::convert_name_of(&wrong)
+        )),
     }
 }
 

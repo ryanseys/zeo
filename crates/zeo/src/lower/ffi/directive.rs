@@ -11,6 +11,7 @@ use super::types::{
     ffi_type_node, ffi_type_of,
 };
 use crate::hir::{Hir, HirNode, NodeId, Params, Visibility};
+use zeo_rt::prism_ext::LocationExt;
 use crate::lower::PResult;
 use crate::lower::literals::assemble_i64;
 use ruby_prism::{Node, ParseResult};

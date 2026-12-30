@@ -42,7 +42,7 @@ literal              nil
 negative             ArgumentError: invalid timeout: -1
 zero                 ArgumentError: invalid timeout: 0
 negative float       ArgumentError: invalid timeout: -1.5
-string               TypeError: no implicit conversion to float from string
+string               TypeError: no implicit conversion of String into Float
 object               TypeError: can't convert Object into Float
 integer              2.0
 rational             0.5
@@ -52,7 +52,7 @@ per pattern nil      nil
 with flags           "/a/i"
 from a regexp        2.0
 per pattern neg      ArgumentError: invalid timeout: -1
-per pattern str      TypeError: no implicit conversion to float from string
+per pattern str      TypeError: no implicit conversion of String into Float
 unknown keyword      ArgumentError: unknown keyword: :foo
 dup keeps            3.0
 quick match          1

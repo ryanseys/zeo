@@ -29,14 +29,10 @@ Float_spec.rb
   Kernel#Float converts String subclasses to floats without calling #to_f
   Kernel#Float raises an ArgumentError if exception: is not true or false
 Integer_spec.rb
-  Kernel#Integer raises a TypeError when to_int returns not-an-Integer object and to_i returns nil
   Kernel#Integer raises an ArgumentError for a base of 1
   Kernel#Integer raises an ArgumentError for a base of 37
   Kernel#Integer raises an ArgumentError if exception: is not true or false
-  Kernel#Integer return a result of to_i when to_int does not return an Integer
   Kernel#Integer returns a Bignum for a Bignum
-  Kernel#Integer returns a result of to_str
-  Kernel#Integer returns a result of to_str when both to_str and to_i are defined
 Rational_spec.rb
   Kernel#Rational raises an ArgumentError if exception: is not true or false
   Kernel#Rational when passed a Complex [Complex] raises a RangeError if the imaginary part is not 0
@@ -45,6 +41,7 @@ Rational_spec.rb
   Kernel#Rational when passed a Complex [Numeric, Complex] uses the real part if the imaginary part is 0
   Kernel#Rational when passed a Numeric calls #to_r to convert the first argument to a Rational
   Kernel#Rational when passed neither a Numeric nor a String converts to Rational with #to_r method
+  Kernel#Rational when passed neither a Numeric nor a String raises TypeError if #to_r does not return Rational
   Kernel#Rational when passed neither a Numeric nor a String tries to convert to Integer with #to_int method if it does not respond to #to_r
 String_spec.rb
   Kernel#String calls #to_s if #respond_to?(:to_s) returns true
@@ -64,6 +61,20 @@ __method___spec.rb
   Kernel#__method__ returns the caller from define_method too
 at_exit_spec.rb
   Kernel#at_exit runs handlers even if the main script fails to parse
+autoload_relative_spec.rb
+  Kernel#autoload_relative accepts both string and symbol for constant name
+  Kernel#autoload_relative can autoload in instance_eval with a file context
+  Kernel#autoload_relative ignores $LOAD_PATH and uses only relative path resolution
+  Kernel#autoload_relative is a private method
+  Kernel#autoload_relative loads the file when the constant is accessed
+  Kernel#autoload_relative raises LoadError if called from eval without file context
+  Kernel#autoload_relative registers a file to load relative to the current file
+  Kernel#autoload_relative resolves nested directory paths correctly
+  Kernel#autoload_relative resolves paths starting with ./
+  Kernel#autoload_relative returns nil
+  Kernel#autoload_relative sets the autoload constant in the constant table
+  Kernel#autoload_relative when Object is frozen raises a FrozenError before defining the constant
+  Kernel.autoload_relative is a public method
 autoload_spec.rb
   Kernel#autoload calls main.require(path) to load the file
   Kernel#autoload inside a Class.new method body should define on the new anonymous class
@@ -173,11 +184,8 @@ load_spec.rb
   Kernel#load (path resolution) calls #to_path on a String
   Kernel#load (path resolution) calls #to_path on non-String objects
   Kernel#load (path resolution) calls #to_str on non-String objects returned by #to_path
-  Kernel#load (path resolution) does not require file twice after $LOAD_PATH change
   Kernel#load (path resolution) loads from the current working directory
   Kernel#load (shell expansion) expands a tilde to the HOME environment variable as the path to load
-  Kernel#load does not cause #require with the same path to fail
-  Kernel#load loads a file that has been loaded by #require
   Kernel#load loads a file that recursively requires itself
   Kernel#load raises a LoadError if passed a non-extensioned path that does not exist but a .rb extensioned path does exist
   Kernel#load when passed a module for 'wrap' makes constants and instance methods in the source file reachable with the supplied module
@@ -272,34 +280,21 @@ rand_spec.rb
 readline_spec.rb
   Kernel#readline calls ARGF.readline
 require_relative_spec.rb
-  Kernel#require_relative with a relative path ($LOADED_FEATURES) adds the suffix of the resolved filename
-  Kernel#require_relative with a relative path ($LOADED_FEATURES) loads a path for a file already loaded with a relative path
-  Kernel#require_relative with a relative path ($LOADED_FEATURES) stores an absolute path
   Kernel#require_relative with a relative path ($LOADED_FEATURES) with symlinks does not canonicalize the path and stores a path with symlinks
-  Kernel#require_relative with a relative path (file extensions) loads a .rb extensioned file when a C-extension file of the same name is loaded
   Kernel#require_relative with a relative path (file extensions) loads a .rb extensioned file when a complex-extensioned C-extension file of the same name is loaded
   Kernel#require_relative with a relative path (file extensions) loads a .rb extensioned file when passed a non-.rb extensioned path
-  Kernel#require_relative with a relative path (file extensions) loads a .rb extensioned file when passed a non-extensioned path
   Kernel#require_relative with a relative path calls #to_path on non-String objects
-  Kernel#require_relative with a relative path calls #to_str on non-String objects
   Kernel#require_relative with a relative path calls #to_str on non-String objects returned by #to_path
   Kernel#require_relative with a relative path in an #instance_eval with a absolute file path loads a path relative to the absolute path
   Kernel#require_relative with a relative path in an #instance_eval with a absolute file path loads a path relative to the root directory
   Kernel#require_relative with a relative path in an #instance_eval with a synthetic file base name loads a file base name relative to the working directory
   Kernel#require_relative with a relative path in an #instance_eval with a synthetic file path loads a relative path relative to the working directory plus the directory of the synthetic path
   Kernel#require_relative with a relative path in an #instance_eval with a synthetic relative file path with a Windows path separator specified loads a relative path relative to the working directory
-  Kernel#require_relative with an absolute path ($LOAD_FEATURES) adds the suffix of the resolved filename
-  Kernel#require_relative with an absolute path ($LOAD_FEATURES) loads a path for a file already loaded with a relative path
-  Kernel#require_relative with an absolute path ($LOAD_FEATURES) stores an absolute path
-  Kernel#require_relative with an absolute path (file extensions) loads a .rb extensioned file when a C-extension file of the same name is loaded
   Kernel#require_relative with an absolute path (file extensions) loads a .rb extensioned file when a complex-extensioned C-extension file of the same name is loaded
   Kernel#require_relative with an absolute path (file extensions) loads a .rb extensioned file when passed a non-.rb extensioned path
-  Kernel#require_relative with an absolute path (file extensions) loads a .rb extensioned file when passed a non-extensioned path
   Kernel#require_relative with an absolute path calls #to_path on non-String objects
   Kernel#require_relative with an absolute path calls #to_str on non-String objects
   Kernel#require_relative with an absolute path calls #to_str on non-String objects returned by #to_path
-  Kernel#require_relative with an absolute path loads a file defining many methods
-  Kernel#require_relative with an absolute path loads a path relative to the current file
 require_spec.rb
   ~! does not finish
   Kernel#require ($LOADED_FEATURES) adds the suffix of the resolved filename
@@ -353,10 +348,6 @@ singleton_methods_spec.rb
   Kernel#singleton_methods when passed false returns an empty Array for an object extended with a module including a module
   Kernel#singleton_methods when passed false returns an empty Array for an object extended with two modules
   Kernel#singleton_methods when passed true returns the names of singleton methods for an object extended with a module including a module
-sleep_spec.rb
-  Kernel#sleep Kernel#sleep with Fiber scheduler calls the scheduler with the given duration
-  Kernel#sleep Kernel#sleep with Fiber scheduler calls the scheduler without arguments when no duration is given
-  Kernel#sleep Kernel#sleep with Fiber scheduler does not call the scheduler if the fiber is blocking
 sprintf_spec.rb
   Kernel#sprintf other formats c raises TypeError if converting to Integer with to_int returns non-Integer
   Kernel#sprintf other formats c raises TypeError if converting to String with to_str returns non-String

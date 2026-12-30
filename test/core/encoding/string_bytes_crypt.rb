@@ -46,3 +46,9 @@ wrong argument type Symbol (expected String or Integer)
 salt too short (need >=2 bytes)
 salt too short (need >=2 bytes)
 string contains null byte
+#@ stderr
+core/encoding/string_bytes_crypt.rb:30: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead
+core/encoding/string_bytes_crypt.rb:31: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead
+core/encoding/string_bytes_crypt.rb:34: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead
+core/encoding/string_bytes_crypt.rb:35: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead
+core/encoding/string_bytes_crypt.rb:36: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead

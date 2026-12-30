@@ -26,7 +26,6 @@
 fn entry_point(dir: &str) -> &str {
     match dir {
         "net-http" => "net/http",
-        "net-ftp" => "net/ftp",
         "net-smtp" => "net/smtp",
         "net-protocol" => "net/protocol",
         // ruby's own `lib/English.gemspec` names the gem `english`; the file

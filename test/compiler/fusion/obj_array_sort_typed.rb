@@ -65,4 +65,4 @@ __END__
 3
 false
 [1, 3, 0, 2, 4]
-comparison of NoCmp with NoCmp failed
+comparison of NoCmp with NoCmp failed: comparator returned nil

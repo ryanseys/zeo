@@ -486,7 +486,7 @@ impl Loader {
             return Err(LowerError::syntax(format!(
                 "{}: parse error: {}",
                 canonical.display(),
-                err.message()
+                diagnostic_text(&err)
             )));
         }
         let program = result

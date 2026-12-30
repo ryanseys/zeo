@@ -12,5 +12,5 @@ rescue ArgumentError => e
   puts e.message
 end
 __END__
-comparison of Float with NaN failed
-comparison of String with 1 failed
+comparison of Float with NaN failed: comparator returned nil
+comparison of String with 1 failed: comparator returned nil

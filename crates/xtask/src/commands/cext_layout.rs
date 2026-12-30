@@ -47,18 +47,23 @@ const STRUCTS: &[(&str, &[&str])] = &[
             "as.ary",
         ],
     ),
-    ("struct RObject", &["basic", "as.heap.fields", "as.ary"]),
-    ("struct RRegexp", &["basic", "ptr", "src", "usecnt"]),
-    ("struct RMatch", &["basic", "str", "regexp"]),
+    ("struct RObject", &["basic", "as.ary", "as.extended"]),
+    ("struct RRegexp", &["basic", "src", "variants"]),
     (
-        "rb_matchext_t",
+        "struct RMatch",
         &[
-            "regs.allocated",
-            "regs.num_regs",
-            "regs.beg",
-            "regs.end",
-            "char_offset",
+            "basic",
+            "str",
+            "regexp",
             "char_offset_num_allocated",
+            "char_offset",
+            "num_regs",
+            "capa",
+            "as.embed",
+            "as.onig.allocated",
+            "as.onig.num_regs",
+            "as.onig.beg",
+            "as.onig.end",
         ],
     ),
     ("struct rmatch_offset", &["beg", "end"]),
@@ -97,7 +102,7 @@ const STRUCTS: &[(&str, &[&str])] = &[
             "timeout",
         ],
     ),
-    ("struct RData", &["basic", "dmark", "dfree", "data"]),
+    ("struct RData", &["basic", "fields_obj", "_reserved", "data", "dmark", "dfree"]),
     (
         "struct RTypedData",
         &["basic", "fields_obj", "type", "data"],
@@ -110,6 +115,7 @@ const STRUCTS: &[(&str, &[&str])] = &[
             "function.dfree",
             "function.dsize",
             "function.dcompact",
+            "function.handle_weak_references",
             "function.reserved",
             "parent",
             "data",
@@ -125,7 +131,6 @@ const STRUCTS: &[(&str, &[&str])] = &[
             "rebuilds_num",
             "type",
             "num_entries",
-            "bins",
             "entries_start",
             "entries_bound",
             "entries",
@@ -164,9 +169,7 @@ const CONSTS: &[&str] = &[
     "RUBY_FL_USER8",
     "RUBY_FL_USER9",
     "RSTRING_NOEMBED",
-    "ROBJECT_HEAP",
     "RARRAY_EMBED_FLAG",
-    "RUBY_TYPED_FL_IS_TYPED_DATA",
     "RBASIC_SHAPE_ID_FIELD",
 ];
 
@@ -175,8 +178,7 @@ const CONSTS: &[&str] = &[
 /// has to.
 fn measuring_probe() -> String {
     let mut c = String::from(
-        "#define RUBY_UNTYPED_DATA_WARNING 0\n\
-         #include <ruby.h>\n\
+        "#include <ruby.h>\n\
          #include <ruby/re.h>\n\
          #include <ruby/io.h>\n\
          #include <ruby/encoding.h>\n\
@@ -211,7 +213,6 @@ fn measuring_probe() -> String {
 /// really writes: a payload struct keeps upstream's layout, so a field read
 /// off a view compiles.
 const EXTENSION_PROBE: &str = r#"
-#define RUBY_UNTYPED_DATA_WARNING 0
 #include <ruby.h>
 #include <ruby/encoding.h>
 
@@ -226,9 +227,9 @@ static void box_free(void *p) { ruby_xfree(p); }
 static size_t box_size(const void *p) { (void)p; return sizeof(struct box); }
 
 static const rb_data_type_t box_type = {
-    "zeo/probe/box",
-    { box_mark, box_free, box_size, NULL, { NULL } },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY,
+    .wrap_struct_name = "zeo/probe/box",
+    .function = { box_mark, box_free, box_size },
+    .flags = RUBY_TYPED_FREE_IMMEDIATELY,
 };
 
 static VALUE box_alloc(VALUE klass)
@@ -246,7 +247,7 @@ static VALUE box_held(VALUE self)
 
 static VALUE box_slots(VALUE self)
 {
-    VALUE o = rb_data_object_wrap(rb_cObject, 0, 0, 0);
+    VALUE o = box_alloc(CLASS_OF(self));
     DATA_PTR(o) = ruby_xmalloc(8);
     RTYPEDDATA_DATA(self) = DATA_PTR(o);
     (void)RTYPEDDATA_TYPE(self);
@@ -277,15 +278,13 @@ static VALUE box_walk(VALUE self, VALUE a, VALUE s, VALUE re, VALUE st)
     return LONG2NUM(total);
 }
 
-/* date: RTYPEDDATA(self)->data = dat; io-console: RFILE(io)->fptr;
- * strscan: RREGEXP(re)->usecnt++. `RREGEXP(re)->ptr` is absent on purpose:
- * RREGEXP_PTR raises. */
+/* date: RTYPEDDATA(self)->data = dat; io-console: RFILE(io)->fptr.
+ * RREGEXP_PTR is absent on purpose: it raises. */
 static void direct_field_reads(VALUE o, VALUE io, VALUE re, VALUE s, VALUE a)
 {
     RTYPEDDATA(o)->data = NULL;
-    (void)RDATA(o)->dfree;
+    (void)RDATA(o)->data;
     (void)RFILE(io)->fptr;
-    RREGEXP(re)->usecnt++;
     (void)RREGEXP(re)->src;
     (void)RSTRING(s)->len;
     (void)RARRAY(a)->basic;

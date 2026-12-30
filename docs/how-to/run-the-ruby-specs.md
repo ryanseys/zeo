@@ -55,7 +55,7 @@ $ cargo xtask spec --write --from shard-1.log
 ## Is it zeo, or the suite?
 
 ```console
-$ cargo xtask spec core/array --ruby /opt/ruby-4.0.6/bin/ruby
+$ cargo xtask spec core/array --ruby /opt/ruby-4.1.0/bin/ruby
 ```
 
 runs a real ruby in zeo's place and prints what it fails. The suite is written

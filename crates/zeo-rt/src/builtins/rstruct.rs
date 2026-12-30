@@ -488,18 +488,9 @@ pub(crate) fn build_inspect(recv: &RubyValue) -> Result<RubyValue, Signal> {
         INSPECTING.with(|s| s.borrow_mut().pop());
     }
     rendered?;
-    // CRuby writes `#<struct ` and then the NAME, so the separator belongs
-    // to the name's position: a named memberless struct is `#<struct
-    // Empty>` and an ANONYMOUS one keeps the space it would have gone in
-    // (`#<struct >`, oracle-verified). Members follow one more space.
-    let body = if parts.is_empty() {
-        if named.is_empty() {
-            " ".to_string()
-        } else {
-            String::new()
-        }
-    } else {
-        format!(" {}", parts.join(", "))
+    let body = match parts.is_empty() {
+        true => String::new(),
+        false => format!(" {}", parts.join(", ")),
     };
     Ok(RubyValue::Str(string_new(format!(
         "#<{kind}{named}{body}>"

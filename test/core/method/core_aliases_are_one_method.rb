@@ -1,9 +1,11 @@
 # Every group of core methods ruby calls one method, and every name it reports
 # as an alias of another. `core_aliases.rs` is written from this answer.
 mods = []
+# What RubyGems, Bundler and the gems they load bring along is not core.
+NOT_CORE = %i[Gem Bundler Monitor MonitorMixin DidYouMean ErrorHighlight SyntaxSuggest RubyVM Buffer Ruby Zeo]
 def walk(m, mods)
   m.constants(false).each do |c|
-    next if m.autoload?(c) || c == :DidYouMean || c==:RubyVM || c==:Gem || c==:Buffer || c==:Ruby||c==:Zeo
+    next if m.autoload?(c) || NOT_CORE.include?(c)
     v = m.const_get(c) rescue next
     next if !(Module === v) || mods.include?(v)
     mods << v
@@ -16,7 +18,7 @@ mods.sort_by(&:name).each do |c|
   next if c == Process::Sys || c == Process::Tms || c == SignalException
 
   [[c, ""], [c.singleton_class, "."]].each do |k, s|
-    ms = (k.instance_methods(false) + k.private_instance_methods(false)).sort
+    ms = (k.instance_methods(false) + k.private_instance_methods(false)).sort - %i[gem_original_require no_warning_require]
     um = ms.to_h { |n| [n, (k.instance_method(n) rescue nil)] }.compact
     ms = um.keys
     seen = []
@@ -62,6 +64,8 @@ same Dir path to_path
 same Dir pos tell
 same Dir. delete rmdir unlink
 same Dir. getwd pwd
+alias Dir. delete <- rmdir
+alias Dir. unlink <- rmdir
 same Encoding name to_s
 alias Encoding to_s <- name
 same Enumerable collect map
@@ -85,6 +89,7 @@ alias Enumerator::Lazy _enumerable_collect <- collect
 alias Enumerator::Lazy _enumerable_collect_concat <- collect_concat
 alias Enumerator::Lazy _enumerable_drop <- drop
 alias Enumerator::Lazy _enumerable_drop_while <- drop_while
+alias Enumerator::Lazy _enumerable_each_with_index <- each_with_index
 alias Enumerator::Lazy _enumerable_filter <- filter
 alias Enumerator::Lazy _enumerable_filter_map <- filter_map
 alias Enumerator::Lazy _enumerable_find_all <- find_all
@@ -97,6 +102,7 @@ alias Enumerator::Lazy _enumerable_select <- select
 alias Enumerator::Lazy _enumerable_take <- take
 alias Enumerator::Lazy _enumerable_take_while <- take_while
 alias Enumerator::Lazy _enumerable_uniq <- uniq
+alias Enumerator::Lazy _enumerable_with_index <- with_index
 alias Enumerator::Lazy _enumerable_zip <- zip
 alias Enumerator::Lazy force <- to_a
 same FalseClass ^ |
@@ -265,12 +271,13 @@ same Struct length size
 alias Struct to_s <- inspect
 same Symbol == ===
 same Symbol [] slice
-same Symbol id2name to_s
+same Symbol id2name name to_s
 same Symbol intern to_sym
 same Symbol length size
 same Symbol next succ
 alias Symbol id2name <- to_s
 alias Symbol intern <- to_sym
+alias Symbol name <- to_s
 same Thread exit kill terminate
 same Thread inspect to_s
 alias Thread inspect <- to_s

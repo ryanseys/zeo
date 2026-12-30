@@ -14,7 +14,7 @@ puts config["arch"] == "#{config["host_cpu"]}-#{config["host_os"].delete_suffix(
 puts config["arch"] == RUBY_PLATFORM
 puts defined?(RbConfig::CONFIG)
 __END__
-4.0.0
+4.1.0
 true
 ""
 true

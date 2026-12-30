@@ -4,6 +4,6 @@
 # `Base64` is the shape that test belongs to, and it lives beside the
 # positional-require golden.
 
-p Monitor.new.class
+p Monitor.new.class.equal?(Monitor)
 __END__
-Monitor
+true

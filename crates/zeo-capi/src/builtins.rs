@@ -69,11 +69,12 @@ crate::cext_fn! {
             .and_then(|v| name_and_home(v, zeo_abi::OBJECT_CLASS, symbol_of(id).name_str()))
     }
 
+    /// What ruby 4.1's headers turn `rb_define_class` and
+    /// `rb_define_class_under` into.
     fn rb_define_class_id_under(outer: Value, id: Id, superclass: Value) -> Value {
         let home = unsafe { as_class(outer)? };
         let sup = unsafe { value_of(superclass) };
-        to_value(&zeo_rt::runtime_meta::runtime_class_new(Some(sup), None)?)
-            .and_then(|v| name_and_home(v, home, symbol_of(id).name_str()))
+        super::method::new_class(home, symbol_of(id).name_str(), Some(sup))
     }
 
     fn rb_define_module_id(id: Id) -> Value {
@@ -83,8 +84,7 @@ crate::cext_fn! {
 
     fn rb_define_module_id_under(outer: Value, id: Id) -> Value {
         let home = unsafe { as_class(outer)? };
-        to_value(&zeo_rt::runtime_meta::runtime_module_new(None)?)
-            .and_then(|v| name_and_home(v, home, symbol_of(id).name_str()))
+        super::method::new_module(home, symbol_of(id).name_str())
     }
 
     fn rb_define_method_id(klass: Value, id: Id, f: super::method::MethodPtr, argc: c_int) -> () {

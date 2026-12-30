@@ -6,7 +6,7 @@
 # CRuby builds every element list with `arg_append`/`arg_concat` (parse.y),
 # and the accumulator changes SHAPE as the splats land. A run of plain
 # elements is a `LIST`; a splat concatenates onto it (`ARGSCAT`, whose body is
-# the splatted VALUE, not a `SPLAT` node); a plain element after a splat
+# the splatted VALUE, not a `SPLAT` node, except in a `when`); a plain element after a splat
 # pushes onto that (`ARGSPUSH`); and a SECOND plain element folds the push
 # back into an `ARGSCAT` over a two-element `LIST`. zeo emitted a flat `LIST`
 # of everything, which was right only when there was no splat -- for a call's
@@ -150,8 +150,9 @@ SCOPE 1,0-1,30
           INTEGER 1,13-1,14
             1
           nil
-        VCALL 1,17-1,18
-          :y
+        SPLAT 1,16-1,18
+          VCALL 1,17-1,18
+            :y
       INTEGER 1,24-1,25
         1
       nil
@@ -169,8 +170,9 @@ SCOPE 1,0-1,33
             INTEGER 1,13-1,14
               1
             nil
-          VCALL 1,17-1,18
-            :y
+          SPLAT 1,16-1,18
+            VCALL 1,17-1,18
+              :y
         INTEGER 1,20-1,21
           2
       INTEGER 1,27-1,28

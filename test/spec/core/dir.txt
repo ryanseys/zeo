@@ -16,7 +16,11 @@ each_spec.rb
   Dir#each returns the directory which remains open
 element_reference_spec.rb
   Dir.[] :base option passed handles '' as current directory path
+  Dir.[] does not follow directory symlinks with '**/'
+  Dir.[] does not recurse through a symlink to an ancestor directory
+  Dir.[] follows multiple directory symlinks along a path with '***/'
   Dir.[] ignores symlinks
+  Dir.[] matches a cyclic directory symlink itself without descending into it
   Dir.[] matches dot or non-dotfiles with '{,.}*'
   Dir.[] matches dotfiles except .. with '.*'
   Dir.[] matches dotfiles in the current directory except .. with '.**'
@@ -30,6 +34,13 @@ element_reference_spec.rb
   Dir.[] recursively matches directories with '**/<characters>'
   Dir.[] respects the optional nested {} expressions
   Dir.[] respects the order of {} expressions, expanding left most first
+  Dir.[] searches separate symlinks to the same directory independently
+  Dir.[] treats consecutive recursive components containing '***' as '***'
+  Dir.[] with base: follows directory symlinks relative to a Dir opened with a relative path
+  Dir.[] with base: follows directory symlinks relative to a Dir opened with an absolute path
+  Dir.[] with base: follows directory symlinks relative to a relative path and stops at cycles
+  Dir.[] with base: follows directory symlinks relative to an absolute path and stops at cycles
+  Dir.[] with base: uses the current directory when base is '.', '', or nil
 entries_spec.rb
   Dir.entries returns entries encoded with the specified encoding
   Dir.entries returns entries transcoded to the default internal encoding
@@ -42,6 +53,9 @@ foreach_spec.rb
 glob_spec.rb
   Dir.glob :base option passed handles '' as current directory path
   Dir.glob accepts the flags keyword argument as an alternative to the positional argument
+  Dir.glob does not follow directory symlinks with '**/'
+  Dir.glob does not recurse through a symlink to an ancestor directory
+  Dir.glob follows multiple directory symlinks along a path with '***/'
   Dir.glob handles **/ with base keyword argument
   Dir.glob handles **/** with base keyword argument
   Dir.glob handles **/** with base keyword argument and FNM_DOTMATCH
@@ -51,6 +65,7 @@ glob_spec.rb
   Dir.glob handles **/nondotfile with base keyword argument
   Dir.glob handles **/nondotfile with base keyword argument and FNM_DOTMATCH
   Dir.glob ignores symlinks
+  Dir.glob matches a cyclic directory symlink itself without descending into it
   Dir.glob matches a list of paths by concatenating their individual results
   Dir.glob matches any files in the current directory with '**' and option File::FNM_DOTMATCH
   Dir.glob matches dot or non-dotfiles with '{,.}*'
@@ -72,20 +87,60 @@ glob_spec.rb
   Dir.glob recursively matches files and directories in nested dot subdirectory except . with 'nested/**/*' from the current directory and option File::FNM_DOTMATCH
   Dir.glob respects the optional nested {} expressions
   Dir.glob respects the order of {} expressions, expanding left most first
+  Dir.glob searches separate symlinks to the same directory independently
+  Dir.glob treats consecutive recursive components containing '***' as '***'
   Dir.glob will not follow symlinks when recursively traversing directories
+  Dir.glob with base: follows directory symlinks relative to a Dir opened with a relative path
+  Dir.glob with base: follows directory symlinks relative to a Dir opened with an absolute path
+  Dir.glob with base: follows directory symlinks relative to a relative path and stops at cycles
+  Dir.glob with base: follows directory symlinks relative to an absolute path and stops at cycles
+  Dir.glob with base: uses the current directory when base is '.', '', or nil
 home_spec.rb
   Dir.home raises an ArgumentError if the named user doesn't exist
   Dir.home when called with the current user name returns the named user's home directory, from the user database
 mkdir_spec.rb
+  Dir.mkdir accepts permissions with the perm keyword
   Dir.mkdir calls #to_int on non-Integer permissions argument
+  Dir.mkdir creates parent directories
   Dir.mkdir creates the named directory with the given permissions
   Dir.mkdir raises TypeError if non-Integer permissions argument does not have #to_int method
   Dir.mkdir raises a SystemCallError when lacking adequate permissions in the parent dir
+  Dir.mkdir uses perm in preference to positional permissions
 open_spec.rb
   Dir.open sets the close-on-exec flag for the directory file descriptor
 pwd_spec.rb
   Dir.pwd correctly handles dirs with unicode characters in them
 read_spec.rb
   Dir#read returns all directory entries even when encoding conversion will fail
+rmdir_spec.rb
+  Dir.rmdir does not ignore a missing target with ignore_non_empty: true
+  Dir.rmdir does not ignore a nonempty target with ignore_non_empty: :parents
+  Dir.rmdir does not remove parents when only ignore_non_empty: :parents is given
+  Dir.rmdir ignores a nonempty parent with ignore_non_empty: :parents
+  Dir.rmdir ignores a nonempty target with ignore_non_empty: true
+  Dir.rmdir leaves parent directories with parents: false
+  Dir.rmdir raises when a parent directory is not empty
+  Dir.rmdir raises when the directory itself is not empty with parents: true
+  Dir.rmdir removes successive empty parent directories with parents: true
+  Dir.rmdir stops successfully at a nonempty parent with ignore_non_empty: true
+scan_spec.rb
+  Dir#scan returns an Array of filenames in an existing directory including dotfiles
+  Dir#scan returns children names encoded with the filesystem encoding by default
+  Dir#scan returns children names encoded with the specified encoding
+  Dir#scan returns children names transcoded to the default internal encoding
+  Dir#scan yields filename and type in an existing directory including dotfiles
+  Dir.scan accepts an options Hash
+  Dir.scan calls #to_path on non-String arguments
+  Dir.scan handles FIFO
+  Dir.scan handles block devices
+  Dir.scan handles character devices
+  Dir.scan handles socket
+  Dir.scan handles symlink
+  Dir.scan raises a SystemCallError if called with a nonexistent directory
+  Dir.scan returns an Array of filename and type pairs in an existing directory including dotfiles
+  Dir.scan returns children names encoded with the filesystem encoding by default
+  Dir.scan returns children names encoded with the specified encoding
+  Dir.scan returns children names transcoded to the default internal encoding
+  Dir.scan yields filename and type in an existing directory including dotfiles
 to_path_spec.rb
   Dir#to_path returns a String with the same encoding as the argument to .open

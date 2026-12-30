@@ -14,7 +14,7 @@
 # actually read (version, platform, install layout).
 #
 module RbConfig
-  ruby_version = "4.0.0"
+  ruby_version = "4.1.0"
 
   # THE PLATFORM FACTS ARE THE RUNNING PROGRAM'S OWN. `RUBY_PLATFORM` is
   # `<cpu>-<os>` and every road bakes it from the same build target, so
@@ -67,11 +67,11 @@ module RbConfig
 
   CONFIG = {
     "MAJOR" => "4",
-    "MINOR" => "0",
+    "MINOR" => "1",
     "TEENY" => "0",
-    "PATCHLEVEL" => "5",
+    "PATCHLEVEL" => "0",
     "ruby_version" => ruby_version,
-    "RUBY_SO_NAME" => "ruby.4.0",
+    "RUBY_SO_NAME" => "ruby.4.1",
     "ruby_install_name" => zeo_ruby_name,
     "RUBY_INSTALL_NAME" => zeo_ruby_name,
     "RUBY_BASE_NAME" => "ruby",

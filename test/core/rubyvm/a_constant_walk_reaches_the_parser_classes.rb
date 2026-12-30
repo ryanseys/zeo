@@ -11,3 +11,4 @@ __END__
 RubyVM::AbstractSyntaxTree: [:node_id_for_backtrace_location, :of, :parse]
 RubyVM::InstructionSequence: [:compile, :compile_file, :compile_file_prism]
 RubyVM::YJIT: [:code_gc, :disasm, :dump_exit_locations]
+RubyVM::ZJIT: [:assert_compiles, :enable, :enabled?]

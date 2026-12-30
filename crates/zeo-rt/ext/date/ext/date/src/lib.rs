@@ -554,10 +554,8 @@ fn start_arg(args: &[RubyValue], i: usize) -> Result<f64, Signal> {
         Some(RubyValue::Int(v)) => Ok(*v as f64),
         Some(RubyValue::Float(f)) => Ok(*f),
         Some(other) => Err(type_error!(
-            "no implicit conversion to float from {}",
-            crate::dispatch::class_name(other.class_id())
-                .unwrap_or_default()
-                .to_lowercase()
+            "no implicit conversion of {} into Float",
+            crate::builtins::convert_name_of(other)
         )),
     }
 }
@@ -781,7 +779,7 @@ ruby_class! {
     const ENGLAND = RubyValue::Int(2361222);
     const JULIAN = RubyValue::Float(f64::INFINITY);
     const GREGORIAN = RubyValue::Float(f64::NEG_INFINITY);
-    const VERSION = RubyValue::Str(string_new("3.5.1".into()));
+    const VERSION = RubyValue::Str(string_new("3.7.1".into()));
     const DAYNAMES = RubyValue::Array(crate::array_new(
         DAY_NAMES.iter().map(|n| RubyValue::Str(string_new((*n).into()))).collect()));
     const ABBR_DAYNAMES = RubyValue::Array(crate::array_new(

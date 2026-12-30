@@ -2,6 +2,12 @@
 # `cargo xtask spec --write core/matchdata` writes this file.
 equal_value_spec.rb
   MatchData#== returns false if the operands have different patterns
+integer_at_spec.rb
+  MatchData#integer_at converts the corresponding match to an Integer and returns it when given an Integer
+  MatchData#integer_at converts the match to an Integer in the given base
+  MatchData#integer_at converts the match to an Integer in the prefix when given base is zero
+  MatchData#integer_at returns 0 on matches without leading digits, like String#to_i
+  MatchData#integer_at returns nil on non-matching index matches
 regexp_spec.rb
   MatchData#regexp returns a Regexp for the result of gsub(String)
 string_spec.rb

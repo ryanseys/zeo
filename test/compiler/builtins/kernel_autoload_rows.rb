@@ -3,8 +3,8 @@
 # zeo answered `Kernel.autoload` off `Module`, so the call worked but every
 # reflection question named the wrong owner.
 
-p Kernel.singleton_methods(false).grep(/autoload/).sort
-p Kernel.private_instance_methods(false).grep(/autoload/).sort
+p Kernel.singleton_methods(false).grep(/autoload\??\z/).sort
+p Kernel.private_instance_methods(false).grep(/autoload\??\z/).sort
 p Kernel.instance_methods(false).grep(/autoload/)
 p [Kernel.method(:autoload).arity, Kernel.method(:autoload?).arity]
 

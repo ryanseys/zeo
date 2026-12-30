@@ -9,7 +9,7 @@ class BigDecimal
     EXTRA_PREC = 16
 
     # Coerce x to BigDecimal with the specified precision.
-    # TODO: some methods (example: BigMath.exp) require more precision than specified to coerce.
+    # TODO: some methods (example: BigMath.log) require more precision than specified to coerce.
     def self.coerce_to_bigdecimal(x, prec, method_name) # :nodoc:
       case x
       when BigDecimal
@@ -139,7 +139,13 @@ class BigDecimal
   def power(y, prec = 0)
     prec = Internal.coerce_validate_prec(prec, :power, accept_zero: true)
     x = self
-    y = Internal.coerce_to_bigdecimal(y, prec.nonzero? || n_significant_digits, :power)
+    y_prec = prec.nonzero? || n_significant_digits
+    if Rational === y && prec.nonzero? && x.finite? && x > 0
+      # The absolute error of y*log(x) becomes the relative error of x**y
+      ylogx_exponent = BigDecimal(y, 1).mult(Internal.float_log(x), 1).exponent
+      y_prec += Internal::EXTRA_PREC + [ylogx_exponent, 0].max
+    end
+    y = Internal.coerce_to_bigdecimal(y, y_prec, :power)
 
     return Internal.nan_computation_result if x.nan? || y.nan?
     return BigDecimal(1) if y.zero?
@@ -176,7 +182,14 @@ class BigDecimal
       if y.frac.zero?
         if y % 2 == 0
           return (-x).power(y, prec)
-        else
+        end
+
+        # (-x)**y is rounded before it is negated, so :floor and :ceiling must swap.
+        mode = BigDecimal.mode(BigDecimal::ROUND_MODE)
+        BigDecimal.save_rounding_mode do
+          if mode == BigDecimal::ROUND_FLOOR || mode == BigDecimal::ROUND_CEILING
+            BigDecimal.mode(BigDecimal::ROUND_MODE, mode == BigDecimal::ROUND_FLOOR ? BigDecimal::ROUND_CEILING : BigDecimal::ROUND_FLOOR)
+          end
           return -(-x).power(y, prec)
         end
       else
@@ -296,7 +309,14 @@ module BigMath
     prec = BigDecimal::Internal.coerce_validate_prec(prec, :log)
     raise Math::DomainError, 'Complex argument for BigMath.log' if Complex === x
 
-    x = BigDecimal::Internal.coerce_to_bigdecimal(x, prec, :log)
+    if Rational === x && x.between?(1/2r, 2r)
+      # Preserve the significant digits of the difference from one.
+      input_prec = [prec + BigDecimal::Internal::EXTRA_PREC, 2 * BigDecimal.double_fig].max
+      difference = BigDecimal(x - 1, input_prec)
+      x = difference.add(1, input_prec + [1 - difference.exponent, 0].max)
+    else
+      x = BigDecimal::Internal.coerce_to_bigdecimal(x, prec + BigDecimal::Internal::EXTRA_PREC, :log)
+    end
     return BigDecimal::Internal.nan_computation_result if x.nan?
     raise Math::DomainError, 'Negative argument for log' if x < 0
     return -BigDecimal::Internal.infinity_computation_result if x.zero?
@@ -347,6 +367,12 @@ module BigMath
   #
   def exp(x, prec)
     prec = BigDecimal::Internal.coerce_validate_prec(prec, :exp)
+    if Rational === x
+      # The relative error of x is amplified into an absolute error of the result,
+      # so x needs as many more digits as its integer part has.
+      # More than 21 digits are never needed because exp overflows or underflows there.
+      x = BigDecimal(x, prec + BigDecimal::Internal::EXTRA_PREC + BigDecimal(x, 1).exponent.clamp(0, 21))
+    end
     x = BigDecimal::Internal.coerce_to_bigdecimal(x, prec, :exp)
     return BigDecimal::Internal.nan_computation_result if x.nan?
     if x.infinite? || x.exponent >= 21 # exp(10**20) and exp(-10**20) overflows/underflows 64-bit exponent

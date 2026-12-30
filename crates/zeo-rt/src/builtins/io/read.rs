@@ -415,29 +415,15 @@ pub(super) fn read_one_char(io: &RIo, f: &mut std::fs::File) -> std::io::Result<
 }
 
 /// An integer argument (`pread`/`pwrite` counts, `fcntl`/`chmod` operands)
-/// through the `to_int` protocol -- unlike the offset sites, a nil here is
-/// the generic "of nil into Integer" (oracle-verified).
+/// through the `to_int` protocol.
 pub(crate) fn int_of(v: &RubyValue) -> Result<i64, Signal> {
-    match v {
-        RubyValue::Nil => Err(type_error!("no implicit conversion of nil into Integer")),
-        v => convert::to_index(v),
-    }
+    convert::to_index(v)
 }
 
-/// A byte-offset argument (`seek`/`sysseek`/`pos=`/`truncate`, `pread`'s
-/// offset): CRuby's NUM2OFFT, whose nil TypeError is the bare
-/// "no implicit conversion from nil" (no "to integer" -- oracle-verified).
+/// A byte-offset argument (`seek`/`sysseek`/`pos=`, `pread`'s offset):
+/// CRuby's NUM2OFFT.
 pub(crate) fn offset_of(v: &RubyValue) -> Result<i64, Signal> {
-    match v {
-        RubyValue::Nil => Err(type_error!("no implicit conversion from nil")),
-        // A String gets the same bare shape, lowercased -- `seek("5")`,
-        // `pread(2, "1")` and `copy_stream(a, b, "5")` all say "no implicit
-        // conversion from string" where a Symbol gets the ordinary "of
-        // Symbol into Integer". Oracle-verified; it is `rb_num2off`'s own
-        // split, not a per-method message.
-        RubyValue::Str(_) => Err(type_error!("no implicit conversion from string")),
-        v => convert::to_index(v),
-    }
+    convert::to_index(v)
 }
 
 /// `seek`/`sysseek`'s whence: the SET/CUR/END symbols map to their

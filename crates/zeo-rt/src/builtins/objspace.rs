@@ -13,7 +13,7 @@
 //! - **Real** -- `memsize_of` (computed from the value's own representation),
 //!   `reachable_objects_from` (walks the value's direct references),
 //!   `count_symbols` (the interner's own count).
-//! - **Genuinely empty** -- `count_nodes`/`count_tdata_objects`/
+//! - **Genuinely empty** -- `count_tdata_objects`/
 //!   `count_imemo_objects` census VM object kinds zeo simply doesn't have, so
 //!   an empty Hash is the true answer rather than a missing one.
 //! - **`NotImplementedError`** -- anything needing heap enumeration, a GC root
@@ -288,12 +288,8 @@ ruby_module! {
             (RubyValue::Symbol(Symbol::intern("immortal_symbol")), total),
         ])))
     }
-    // Truly empty rather than unanswerable: an AST node, a T_DATA wrapper and
-    // an imemo are CRuby heap shapes with no zeo equivalent, so zero of each
-    // is live by construction.
-    module_function def "count_nodes" gated "objspace" (_recv, *_args, &_block) {
-        Ok(empty_census())
-    }
+    // Truly empty rather than unanswerable: a T_DATA wrapper and an imemo are
+    // CRuby heap shapes with no zeo equivalent, so zero of each is live by construction.
     module_function def "count_tdata_objects" gated "objspace" (_recv, *_args, &_block) {
         Ok(empty_census())
     }

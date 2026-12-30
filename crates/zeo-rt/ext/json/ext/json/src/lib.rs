@@ -4,17 +4,16 @@
 //! Both halves are zeo's own: [`parser`] is a recursive descent straight into
 //! `RubyValue` and [`generator`] carries the option state. serde_json cannot
 //! express what the gem does -- comments, a trailing comma, `NaN`, `-0` as
-//! an Integer, an integer past `u64`, `max_nesting`, `object_class:`
-//! construction -- and it has no event layer low enough to fix that from.
+//! an Integer, an integer past `u64`, `max_nesting`, an `on_load:` hook -- and it has no event layer low enough to fix that from.
 //! Owning the parse also means owning CRuby's own error texts.
 //!
-//! Semantics probed against ruby 4.0.6 (json 2.21.2): objects -> `Hash` with
+//! Semantics probed against ruby 4.1.0 (json 3.3.2): objects -> `Hash` with
 //! String keys (Symbols with `symbolize_names: true`), arrays -> `Array`,
 //! `null` -> `nil`, an integer literal -> `Integer` exactly however long, a
 //! real -> `Float` (or `decimal_class:`).
 //!
 //! The exception classes live in this gem's RUBY half
-//! (`ext/json/lib/json.rb`): a feature-gated NATIVE class cannot register a
+//! (`ext/json/lib/json.rb`), as does the whole public surface: a feature-gated NATIVE class cannot register a
 //! constructible exception, so `JSONError`, `ParserError`, `NestingError`
 //! and `GeneratorError` are Ruby there and raised by name from here.
 
@@ -24,281 +23,221 @@ mod parser;
 use crate::{RubyValue, Signal, string_new};
 use zeo_macros::ruby_module;
 
-/// Freezes a parsed tree in place, for `JSON.parse(text, freeze: true)`:
-/// every String, Array and Hash it built, keys included.
-fn freeze_tree(v: &RubyValue) {
+/// `freeze: true` for one container; its contents were frozen as they were
+/// finished.
+fn freeze_container(v: &RubyValue) {
     match v {
-        RubyValue::Str(s) => s.set_frozen(),
-        RubyValue::Array(a) => {
-            for e in a.lock().iter() {
-                freeze_tree(e);
-            }
-            a.set_frozen();
-        }
-        RubyValue::Hash(h) => {
-            for (_, (k, val)) in h.lock().iter() {
-                freeze_tree(k);
-                freeze_tree(val);
-            }
-            h.set_frozen();
-        }
+        RubyValue::Array(a) => a.set_frozen(),
+        RubyValue::Hash(h) => h.set_frozen(),
         _ => {}
     }
 }
 
-fn opt(opts: Option<&RubyValue>, name: &str) -> Option<RubyValue> {
-    let RubyValue::Hash(h) = opts? else {
-        return None;
-    };
-    let key = RubyValue::Symbol(crate::Symbol::intern(name));
-    match crate::collections::hash_get(h, &key) {
-        RubyValue::Nil => None,
-        v => Some(v),
+/// The options Hash as name/value pairs. `nil` and nothing at all are both no
+/// options.
+fn option_pairs(opts: &RubyValue) -> Result<Vec<(RubyValue, RubyValue)>, Signal> {
+    match opts {
+        RubyValue::Nil => Ok(Vec::new()),
+        RubyValue::Hash(h) => Ok(crate::hash_pairs(h)),
+        other => Err(crate::builtins::type_error!(
+            "wrong argument type {} (expected Hash)",
+            crate::builtins::class_name_of(other)
+        )),
     }
 }
 
-fn bool_opt(opts: Option<&RubyValue>, name: &str) -> bool {
-    opt(opts, name).is_some_and(|v| v.truthy())
-}
-
-fn str_opt(opts: Option<&RubyValue>, name: &str) -> Option<String> {
-    match opt(opts, name)? {
-        RubyValue::Str(s) => Some(s.lock().to_utf8_lossy().into_owned()),
+/// The option an entry names, or `None` for a key that is not a Symbol.
+fn option_name(key: &RubyValue) -> Option<String> {
+    match key {
+        RubyValue::Symbol(s) => Some(s.name().to_string()),
         _ => None,
     }
 }
 
-/// `max_nesting:` -- `false` or `0` means unbounded, absent means the
-/// default, and anything else is the limit.
-fn nesting_opt(opts: Option<&RubyValue>, default: i64) -> Option<i64> {
-    // ABSENT means the default, not unbounded. Reading `opts?` straight
-    // through made a bare `JSON.parse(text)` unbounded -- so a 200-deep
-    // document parsed where ruby raises, and a self-referential array
-    // recursed until the stack ended the process.
-    let Some(RubyValue::Hash(h)) = opts else {
-        return Some(default);
-    };
-    let key = RubyValue::Symbol(crate::Symbol::intern("max_nesting"));
-    match crate::collections::hash_get(h, &key) {
-        RubyValue::Nil => Some(default),
-        RubyValue::Bool(false) => None,
-        RubyValue::Int(0) => None,
-        // SIGNED and taken as written: ruby refuses at depth 1 for
-        // `max_nesting: -1`, and truncates a Float toward zero.
-        RubyValue::Int(n) => Some(n),
-        RubyValue::Float(f) => Some(f as i64),
-        _ => Some(default),
+fn unknown_keywords(unknown: &[String]) -> Result<(), Signal> {
+    match unknown {
+        [] => Ok(()),
+        [one] => Err(crate::builtins::arg_error!("unknown keyword: {one}")),
+        many => Err(crate::builtins::arg_error!(
+            "unknown keywords: {}",
+            many.join(", ")
+        )),
     }
 }
 
-fn parse_opts(opts: Option<&RubyValue>) -> parser::Opts {
-    parser::Opts {
-        symbolize: bool_opt(opts, "symbolize_names"),
-        freeze: bool_opt(opts, "freeze"),
-        allow_nan: bool_opt(opts, "allow_nan"),
-        allow_trailing_comma: bool_opt(opts, "allow_trailing_comma"),
-        max_nesting: nesting_opt(opts, 100),
-        object_class: opt(opts, "object_class"),
-        array_class: opt(opts, "array_class"),
-        decimal_class: opt(opts, "decimal_class"),
+/// `max_nesting:` and `depth:` -- false or nil is zero, a negative is refused.
+fn size_opt(v: &RubyValue, name: &str) -> Result<i64, Signal> {
+    if !v.truthy() {
+        return Ok(0);
+    }
+    let n = crate::builtins::convert::to_index(v)?;
+    match n < 0 {
+        true => Err(crate::builtins::arg_error!("{name} must be >= 0 (got {n})")),
+        false => Ok(n),
     }
 }
 
-fn gen_state(opts: Option<&RubyValue>, base: generator::State) -> generator::State {
-    generator::State {
-        indent: str_opt(opts, "indent").unwrap_or(base.indent),
-        space: str_opt(opts, "space").unwrap_or(base.space),
-        space_before: str_opt(opts, "space_before").unwrap_or(base.space_before),
-        object_nl: str_opt(opts, "object_nl").unwrap_or(base.object_nl),
-        array_nl: str_opt(opts, "array_nl").unwrap_or(base.array_nl),
-        allow_nan: bool_opt(opts, "allow_nan") || base.allow_nan,
-        ascii_only: bool_opt(opts, "ascii_only") || base.ascii_only,
-        script_safe: bool_opt(opts, "script_safe")
-            || bool_opt(opts, "escape_slash")
-            || base.script_safe,
-        max_nesting: nesting_opt(opts, 100),
-        sort_keys: opt(opts, "sort_keys").filter(|v| v.truthy()),
-        ..generator::State::default()
+/// `max_nesting:` as the limit it sets, zero being none.
+fn nesting_opt(v: &RubyValue) -> Result<Option<i64>, Signal> {
+    Ok(Some(size_opt(v, "max_nesting")?).filter(|n| *n != 0))
+}
+
+/// A value that has to be a Proc, or convert to one.
+fn proc_opt(v: &RubyValue, name: &str) -> Result<RubyValue, Signal> {
+    if matches!(v, RubyValue::Proc(_)) {
+        return Ok(v.clone());
+    }
+    let to_proc = crate::Symbol::intern("to_proc");
+    if crate::dispatch::responds_to(v.class_id(), to_proc, true) {
+        let made = crate::dispatch::send_value(v, to_proc, &[], None)?;
+        if matches!(made, RubyValue::Proc(_)) {
+            return Ok(made);
+        }
+    }
+    Err(crate::builtins::type_error!("{name} must be a Proc"))
+}
+
+fn parse_opts(opts: &RubyValue) -> Result<parser::Opts, Signal> {
+    let mut o = parser::Opts::default();
+    let mut unknown = Vec::new();
+    for (key, v) in option_pairs(opts)? {
+        let on = v.truthy();
+        match option_name(&key).as_deref() {
+            Some("max_nesting") => o.max_nesting = nesting_opt(&v)?,
+            Some("allow_nan") => o.allow_nan = on,
+            Some("allow_trailing_comma") => o.allow_trailing_comma = on,
+            Some("allow_comments") => o.allow_comments = on,
+            Some("allow_control_characters") => o.allow_control_characters = on,
+            Some("allow_invalid_escape") => o.allow_invalid_escape = on,
+            Some("allow_duplicate_key") => o.allow_duplicate_key = on,
+            Some("symbolize_names") => o.symbolize = on,
+            Some("freeze") => o.freeze = on,
+            Some("on_load") => {
+                o.on_load = on.then(|| proc_opt(&v, "on_load")).transpose()?;
+            }
+            Some("decimal_class") => o.decimal_class = on.then(|| v.clone()),
+            _ => unknown.push(key.to_display_string()),
+        }
+    }
+    unknown_keywords(&unknown)?;
+    Ok(o)
+}
+
+/// A layout option: a String, or nothing.
+fn text_opt(v: &RubyValue) -> Result<String, Signal> {
+    match v {
+        v if !v.truthy() => Ok(String::new()),
+        RubyValue::Str(s) => Ok(s.lock().to_utf8_lossy().into_owned()),
+        other => Err(crate::builtins::type_error!(
+            "wrong argument type {} (expected String)",
+            crate::builtins::class_name_of(other)
+        )),
     }
 }
 
-/// The options as a HASH, whatever shape they arrived in.
-///
-/// `obj.to_json(state)` hands a `JSON::State` back to `JSON.generate`, and
-/// every option reader here wants a Hash -- so the one conversion lives at
-/// the door rather than in each reader.
-fn opts_hash(opts: Option<&RubyValue>) -> Option<RubyValue> {
-    match opts? {
-        h @ RubyValue::Hash(_) => Some(h.clone()),
-        other => match crate::dispatch::send_value(
-            other,
-            crate::Symbol::intern("to_h"),
-            &[],
-            None,
-        ) {
-            Ok(h @ RubyValue::Hash(_)) => Some(h),
-            _ => None,
-        },
+fn gen_state(opts: &RubyValue) -> Result<generator::State, Signal> {
+    let mut st = generator::State::default();
+    let mut unknown = Vec::new();
+    for (key, v) in option_pairs(opts)? {
+        let on = v.truthy();
+        match option_name(&key).as_deref() {
+            Some("indent") => st.indent = text_opt(&v)?,
+            Some("space") => st.space = text_opt(&v)?,
+            Some("space_before") => st.space_before = text_opt(&v)?,
+            Some("object_nl") => st.object_nl = text_opt(&v)?,
+            Some("array_nl") => st.array_nl = text_opt(&v)?,
+            Some("max_nesting") => st.max_nesting = nesting_opt(&v)?,
+            Some("allow_nan") => st.allow_nan = on,
+            Some("ascii_only") => st.ascii_only = on,
+            Some("depth") => st.depth = size_opt(&v, "depth")?,
+            Some("buffer_initial_length") => {}
+            Some("script_safe") => st.script_safe = on,
+            Some("strict") => st.strict = on,
+            Some("allow_duplicate_key") => st.allow_duplicate_key = on,
+            Some("rfc8785") => st.rfc8785 = on,
+            Some("as_json") => {
+                st.as_json = on.then(|| proc_opt(&v, "as_json")).transpose()?;
+            }
+            Some("sort_keys") => {
+                st.sort_keys = match &v {
+                    RubyValue::Proc(_) => Some(v.clone()),
+                    RubyValue::Bool(true) => Some(generator::default_sort()?),
+                    v if !v.truthy() => None,
+                    _ => {
+                        return Err(crate::builtins::type_error!(
+                            "The `sort_keys` argument must be a boolean or a Proc"
+                        ));
+                    }
+                };
+            }
+            _ => unknown.push(key.to_display_string()),
+        }
     }
+    unknown_keywords(&unknown)?;
+    st.check_rfc8785()?;
+    Ok(st)
 }
 
+/// The document's bytes. A binary String is read as UTF-8, and any other
+/// encoding is transcoded to it.
 fn parse_text(v: &RubyValue) -> Result<Vec<u8>, Signal> {
-    Ok(crate::builtins::convert::to_rstr(v)?.lock().bytes().to_vec())
-}
-
-fn parse_with(text: &RubyValue, opts: Option<&RubyValue>) -> Result<RubyValue, Signal> {
-    let bytes = parse_text(text)?;
-    let o = parse_opts(opts);
-    let additions = bool_opt(opts, "create_additions");
-    if additions && o.symbolize {
-        return Err(crate::builtins::arg_error!(
-            "options :symbolize_names and :create_additions cannot be  used in conjunction"
-        ));
-    }
-    let parsed = parser::Parser::new(&bytes, &o).parse_document()?;
-    match additions {
-        true => revive_additions(parsed),
-        false => Ok(parsed),
-    }
-}
-
-/// `create_additions`: a parsed object naming a class under `JSON.create_id`
-/// becomes that class's `json_create` of itself.
-///
-/// Innermost first, so an addition's `json_create` receives children that are
-/// already revived -- which is the order CRuby reaches by converting inside
-/// the parse rather than after it. A name that resolves to no constant is an
-/// ArgumentError; one whose class has no `json_create` is left alone, because
-/// `json_class` is an ordinary key until some class claims it.
-fn revive_additions(v: RubyValue) -> Result<RubyValue, Signal> {
-    match &v {
-        RubyValue::Array(a) => {
-            let items = a.lock().to_vec();
-            for (i, e) in items.into_iter().enumerate() {
-                let e = revive_additions(e)?;
-                a.lock()[i] = e;
-            }
+    let text = crate::builtins::convert::to_rstr(v)?;
+    {
+        let g = text.lock();
+        let enc = g.encoding();
+        if enc == crate::encoding::UTF_8 || enc == crate::encoding::ASCII_8BIT {
+            return Ok(g.bytes().to_vec());
         }
-        RubyValue::Hash(h) => {
-            for (k, val) in crate::hash_pairs(h) {
-                let val = revive_additions(val)?;
-                crate::hash_set(h, k, val);
-            }
-            let id = crate::dispatch::send_value(
-                &RubyValue::Class(zeo_abi::JSON_MODULE),
-                crate::Symbol::intern("create_id"),
-                &[],
-                None,
-            )?;
-            if let RubyValue::Str(name) = crate::hash_get(h, &id) {
-                let name = name.lock().to_utf8_lossy().into_owned();
-                let class = addition_class(&name)?;
-                let create = crate::Symbol::intern("json_create");
-                // Asked through `respond_to?` on the CLASS OBJECT, which walks
-                // its singleton chain. `responds_to(class.class_id(), ..)`
-                // would ask what a Class responds to, and every addition
-                // defines `json_create` on the class itself.
-                let has = crate::dispatch::send_value(
-                    &class,
-                    crate::Symbol::intern("respond_to?"),
-                    &[RubyValue::Symbol(create)],
-                    None,
-                )?;
-                if has.truthy() {
-                    return crate::dispatch::send_value(&class, create, std::slice::from_ref(&v), None);
-                }
-            }
-        }
-        _ => {}
     }
-    Ok(v)
-}
-
-/// The class an addition names. CRuby reads it through `Object.const_get`,
-/// which walks `A::B::C` and runs an autoload on the way, and wraps the miss
-/// in an ArgumentError carrying the NameError's own words.
-fn addition_class(name: &str) -> Result<RubyValue, Signal> {
-    let object = RubyValue::Class(zeo_abi::OBJECT_CLASS);
-    let arg = RubyValue::Str(string_new(name.to_string()));
-    crate::dispatch::send_value(&object, crate::Symbol::intern("const_get"), &[arg], None).map_err(
-        |e| {
-            let Signal::Raise(exc) = &e else { return e };
-            let m = crate::dispatch::send_value(exc, crate::Symbol::intern("message"), &[], None);
-            match m {
-                Ok(RubyValue::Str(s)) => {
-                    let m = s.lock().to_utf8_lossy().into_owned();
-                    crate::builtins::arg_error!("can't get const {name}: {m}")
-                }
-                _ => e,
-            }
-        },
-    )
-}
-
-fn generate_with(
-    v: &RubyValue,
-    opts: Option<&RubyValue>,
-    base: generator::State,
-) -> Result<RubyValue, Signal> {
-    let opts = opts_hash(opts);
-    let mut st = gen_state(opts.as_ref(), base);
-    // A nested `to_json(state)` continues at the depth the state carries,
-    // or its indentation would restart at zero inside a `pretty_generate`.
-    st.depth = opt(opts.as_ref(), "depth")
-        .and_then(|d| match d {
-            RubyValue::Int(n) => Some(n),
-            _ => None,
-        })
-        .unwrap_or(0);
-    let mut out = String::new();
-    generator::generate_into(v, &mut st, &mut out)?;
-    Ok(RubyValue::Str(string_new(out)))
+    let converted = generator::encode_utf8(&RubyValue::Str(text))?;
+    Ok(crate::builtins::convert::to_rstr(&converted)?.lock().bytes().to_vec())
 }
 
 ruby_module! {
     JSON = zeo_abi::JSON_MODULE;
 
-    // CRuby's json/common.rb declares these `module_function`, so each is both a
-    // public `JSON.parse` and a private instance method reachable via `include
-    // JSON`. `load`/`dump` are NOT aliases of these -- they have their own
-    // argument shapes and live in the Ruby half.
-    module_function def "parse" (_recv, arg1, arg2?) {
-        parse_with(arg1, arg2)
+    // The two halves the Ruby file builds everything else out of. They are
+    // private, so a program listing what `JSON` answers does not see them.
+    //
+    // `__parse(source, options)`; the options are checked first, as they are
+    // where the gem builds its config before it looks at the source.
+    private def self."__parse" (_recv, source, options) {
+        let opts = parse_opts(options)?;
+        let bytes = parse_text(source)?;
+        parser::Parser::new(&bytes, &opts).parse_document()
     }
-    // `parse!` is `parse` with `allow_nan:` and no nesting limit.
-    module_function def "parse!" (_recv, arg1, arg2?) {
-        let bytes = parse_text(arg1)?;
-        let mut o = parse_opts(arg2);
-        o.allow_nan = true;
-        o.max_nesting = nesting_opt(arg2, i64::MAX);
-        parser::Parser::new(&bytes, &o).parse_document()
+    // `__parse_options(options)` raises what `__parse` would for them.
+    private def self."__parse_options" (_recv, options) {
+        parse_opts(options)?;
+        Ok(RubyValue::Nil)
     }
-    module_function def "generate" (_recv, obj, opts?) {
-        generate_with(obj, opts, generator::State::default())
+    // `__generate(obj, options, fallback)`. Without `fallback` the outermost
+    // value is written by its core type even when its class is a subclass,
+    // which is how `to_json` on one does not call itself.
+    private def self."__generate" (_recv, obj, options, fallback) {
+        let mut st = gen_state(options)?;
+        let mut out = String::new();
+        generator::generate_into(obj, &mut st, fallback.truthy(), &mut out)?;
+        Ok(RubyValue::Str(string_new(out)))
     }
-    // `pretty_generate` is `generate` with the four known options, which any
-    // explicit option still overrides.
-    module_function def "pretty_generate" (_recv, obj, opts?) {
-        generate_with(obj, opts, generator::State::pretty())
+    private def self."__generate_options" (_recv, options) {
+        gen_state(options)?;
+        Ok(RubyValue::Nil)
     }
-    // `JSON[x]` -- parse when `x` is a String (or converts to one via
-    // `to_str`), generate otherwise. CRuby spells this in `json/common.rb`;
-    // the dispatch is on the ARGUMENT, which is why one name serves both
-    // directions. Singleton-only, not `module_function`: CRuby writes this
-    // one inside `class << self`, so there is no `JSON#[]` instance half.
-    def self."[]" (_recv, object, opts?) {
-        let stringy = match object {
-            RubyValue::Str(_) => true,
-            other => crate::dispatch::responds_to(
-                other.class_id(),
-                crate::Symbol::intern("to_str"),
-                false,
-            ),
-        };
-        match stringy {
-            true => parse_with(object, opts),
-            false => generate_with(object, opts, generator::State::default()),
-        }
+
+    // A `require` whose name is computed activates this half alone, because no
+    // Ruby source is carried for it. These two answer then; `json.rb` replaces
+    // them whenever it is compiled in.
+    module_function def "parse" (_recv, source, options?) {
+        let opts = parse_opts(options.unwrap_or(&RubyValue::Nil))?;
+        let bytes = parse_text(source)?;
+        parser::Parser::new(&bytes, &opts).parse_document()
+    }
+    module_function def "generate" (_recv, obj, options?) {
+        let mut st = gen_state(options.unwrap_or(&RubyValue::Nil))?;
+        let mut out = String::new();
+        generator::generate_into(obj, &mut st, true, &mut out)?;
+        Ok(RubyValue::Str(string_new(out)))
     }
 }
 
@@ -328,6 +267,22 @@ mod tests {
         (tbl.lookup)(name).unwrap_or_else(|| panic!("JSON.{name} is defined"))
     }
 
+    fn opts(pairs: &[(&str, &str)]) -> RubyValue {
+        RubyValue::Hash(hash_new(
+            pairs
+                .iter()
+                .map(|(k, v)| (RubyValue::Symbol(crate::Symbol::intern(k)), s(v)))
+                .collect(),
+        ))
+    }
+    fn generate(v: RubyValue, options: RubyValue) -> String {
+        let args = [v, options, RubyValue::Bool(true)];
+        t(f("__generate")(&RubyValue::Nil, &args, None))
+    }
+    fn parse(text: &str) -> RubyValue {
+        f("__parse")(&RubyValue::Nil, &[s(text), RubyValue::Nil], None).unwrap()
+    }
+
     #[test]
     fn generate_matches_ruby() {
         let inner = RubyValue::Array(array_new(vec![
@@ -338,13 +293,13 @@ mod tests {
         ]));
         let h = RubyValue::Hash(hash_new(vec![(s("a"), RubyValue::Int(1)), (s("b"), inner)]));
         assert_eq!(
-            t(f("generate")(&RubyValue::Nil, &[h], None)),
+            generate(h, RubyValue::Nil),
             "{\"a\":1,\"b\":[2,3.5,null,true]}"
         );
     }
 
     #[test]
-    fn pretty_generate_matches_ruby() {
+    fn a_pretty_layout_matches_ruby() {
         let h = RubyValue::Hash(hash_new(vec![
             (s("a"), RubyValue::Int(1)),
             (
@@ -352,20 +307,21 @@ mod tests {
                 RubyValue::Array(array_new(vec![RubyValue::Int(2), RubyValue::Int(3)])),
             ),
         ]));
+        let layout = opts(&[
+            ("indent", "  "),
+            ("space", " "),
+            ("object_nl", "\n"),
+            ("array_nl", "\n"),
+        ]);
         assert_eq!(
-            t(f("pretty_generate")(&RubyValue::Nil, &[h], None)),
+            generate(h, layout),
             "{\n  \"a\": 1,\n  \"b\": [\n    2,\n    3\n  ]\n}"
         );
     }
 
     #[test]
     fn parse_roundtrips_types() {
-        let v = f("parse")(
-            &RubyValue::Nil,
-            &[s(r#"{"a":1,"b":[2,3.5,null,true],"c":"x"}"#)],
-            None,
-        )
-        .unwrap();
+        let v = parse(r#"{"a":1,"b":[2,3.5,null,true],"c":"x"}"#);
         let RubyValue::Hash(h) = &v else {
             panic!("expected Hash")
         };
@@ -373,13 +329,7 @@ mod tests {
             crate::collections::hash_get(h, &s("a")),
             RubyValue::Int(1)
         ));
-        assert!(matches!(
-            f("parse")(&RubyValue::Nil, &[s("42")], None).unwrap(),
-            RubyValue::Int(42)
-        ));
-        assert!(matches!(
-            f("parse")(&RubyValue::Nil, &[s("3.14")], None).unwrap(),
-            RubyValue::Float(_)
-        ));
+        assert!(matches!(parse("42"), RubyValue::Int(42)));
+        assert!(matches!(parse("3.14"), RubyValue::Float(_)));
     }
 }

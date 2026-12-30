@@ -145,7 +145,7 @@ puts "still running\ttrue"
 __END__
 outcomes
   nesting	2
-  parser	25328
-  value	920
+  parser	25340
+  value	908
 round trips	21
 still running	true

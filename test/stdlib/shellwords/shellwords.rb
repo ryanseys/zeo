@@ -22,7 +22,7 @@ puts Shellwords.join(["echo", "a b", "c"])
 p "one two three".shellsplit
 puts "a b".shellescape
 __END__
-0.2.2
+0.3.0
 ["here", "are", "two words"]
 ["ruby", "prog.rb", "|", "less"]
 a\ b\'c

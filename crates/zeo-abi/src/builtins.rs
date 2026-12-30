@@ -1659,4 +1659,12 @@ pub const BUILTINS: &[BuiltinClass] = &[
         includes: &[],
         feature: Some("io/console"),
     },
+    BuiltinClass {
+        id: RUBYVM_ZJIT_MODULE,
+        name: "RubyVM::ZJIT",
+        is_module: true,
+        superclass: None,
+        includes: &[],
+        feature: None,
+    },
 ];

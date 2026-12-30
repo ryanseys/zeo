@@ -137,7 +137,7 @@ ruby_module! {
     // `VERSION` is the bundled gem's, as CRuby's is. `ZLIB_VERSION` names the
     // zlib API level this implements, not a linked libz -- there isn't one
     // (see docs/reference/compatibility.md).
-    const VERSION = RubyValue::Str(crate::string_new("3.2.3".to_string()));
+    const VERSION = RubyValue::Str(crate::string_new("3.3.3".to_string()));
     const ZLIB_VERSION = RubyValue::Str(crate::string_new("1.3.1".to_string()));
 
     // `crc32`/`adler32` are CRuby module_functions (usable via `include Zlib`);

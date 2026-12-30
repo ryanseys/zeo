@@ -19,9 +19,9 @@ puts File::PATH_SEPARATOR
 puts RUBY_PLATFORM.include?("-")
 puts RUBY_REVISION.length >= 10
 __END__
-4.0.6
+4.1.0
 0
-2026-07-14
+2026-12-25
 /
 nil
 :

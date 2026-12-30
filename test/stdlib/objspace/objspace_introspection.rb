@@ -35,7 +35,7 @@ p ObjectSpace.reachable_objects_from(Widget.new)
 # Every symbol is immortal (nothing ever leaves the table), so the total is
 # the one census figure that can be answered.
 p ObjectSpace.count_symbols[:immortal_symbol].is_a?(Integer)
-p [ObjectSpace.count_nodes, ObjectSpace.count_tdata_objects].map(&:class)
+p [ObjectSpace.respond_to?(:count_nodes), ObjectSpace.count_tdata_objects.class]
 
 # Untraced objects have no allocation record -- nil, in CRuby as well.
 p ObjectSpace.allocation_sourcefile("x")
@@ -56,7 +56,7 @@ nil
 []
 [Widget, "gear"]
 true
-[Hash, Hash]
+[false, Hash]
 nil
 nil
 nil

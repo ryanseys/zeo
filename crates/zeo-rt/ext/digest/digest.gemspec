@@ -4,7 +4,7 @@
 # archdir (.so).
 Gem::Specification.new do |s|
   s.name = "digest"
-  s.version = "3.2.1"
+  s.version = "3.3.1"
   s.summary = "The Digest framework's Ruby half."
   s.require_paths = ["lib"]
 end

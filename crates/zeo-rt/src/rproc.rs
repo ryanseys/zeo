@@ -834,7 +834,7 @@ pub fn block_arg_to_proc(v: crate::RubyValue) -> Result<Option<crate::RubyValue>
                 return match answer {
                     p @ crate::RubyValue::Proc(_) => Ok(Some(p)),
                     bad => Err(type_error!(
-                        "can't convert {} to Proc ({}#to_proc gives {})",
+                        "can't convert {} into Proc ({}#to_proc gives {})",
                         crate::builtins::class_name_of(&other),
                         crate::builtins::class_name_of(&other),
                         crate::builtins::class_name_of(&bad)

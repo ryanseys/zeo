@@ -14,5 +14,3 @@ puts echo.value
 __END__
 100
 200
-#@ stderr
-lang/exceptions/an_unshareable_message_is_deep_copied_across_the_boundary.rb:7: warning: Ractor API is experimental and may change in future versions of Ruby.

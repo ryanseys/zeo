@@ -212,9 +212,7 @@ pub(crate) fn try_lower(
                 extended: re.is_extended(),
                 multiline: re.is_multi_line(),
                 encoding,
-                // Ruby builds a bare condition's pattern every time, `/o`
-                // or not.
-                once: false,
+                once: re.is_once(),
             },
         ));
         return Ok(Some(match_last_line(hir, lit)));

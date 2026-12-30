@@ -124,7 +124,7 @@ pub(crate) fn time_interval(v: &RubyValue) -> Result<Option<Instant>, Signal> {
     let refused = || {
         type_error!(
             "can't convert {} into time interval",
-            crate::builtins::class_name_of(v)
+            crate::builtins::convert_name_of(v)
         )
     };
     let seconds = match v {
@@ -166,7 +166,8 @@ pub(crate) fn time_interval(v: &RubyValue) -> Result<Option<Instant>, Signal> {
 }
 
 /// A timeout as `Thread#join` and `Queue#pop` take it, which is plain
-/// `rb_num2dbl`: a value already past polls once.
+/// `rb_num2dbl`: a value already past polls once, and an object may answer
+/// `to_f`.
 pub(crate) fn float_seconds(v: &RubyValue) -> Result<Option<Instant>, Signal> {
     match v {
         RubyValue::Int(_) | RubyValue::BigInt(_) | RubyValue::Float(_) | RubyValue::Rational(_) => {
@@ -177,10 +178,13 @@ pub(crate) fn float_seconds(v: &RubyValue) -> Result<Option<Instant>, Signal> {
         RubyValue::Str(_) | RubyValue::Symbol(_) | RubyValue::Nil | RubyValue::Bool(_) => {
             Err(crate::builtins::no_implicit(v, "Float"))
         }
-        other => Err(type_error!(
-            "can't convert {} into Float",
-            crate::builtins::class_name_of(other)
-        )),
+        other => match crate::builtins::convert::check_convert(other, "Float", "to_f")? {
+            Some(seconds) => float_seconds(&seconds),
+            None => Err(type_error!(
+                "can't convert {} into Float",
+                crate::builtins::convert_name_of(other)
+            )),
+        },
     }
 }
 

@@ -1,18 +1,19 @@
 # IO::Buffer: typed value access, slices over shared backing, masks, file
 # mapping, and direct IO transfer. Addresses are scrubbed (the one
 # nondeterminism); PAGE_SIZE is platform-dependent so only its shape prints.
+# What 4.1 changed is in `test/gaps/io_buffer_follows_the_4_1_redesign.rb`.
 require "tmpdir"
 ZTMP = Dir.mktmpdir
 
 $stderr.reopen(IO::NULL)
-SCRUB = ->(s) { s.gsub(/0x\h{9,}/, "0xN") }
+SCRUB = ->(s) { s.gsub(/0x\h{9,}/, "0xN").sub(/Buffer::(Storage|Slice)/, "Buffer") }
 
 # ---- constants and the error tree.
 p IO::Buffer::PAGE_SIZE >= 4096
 p IO::Buffer::PAGE_SIZE % 4096 == 0
 p IO::Buffer::DEFAULT_SIZE
 p [IO::Buffer::EXTERNAL, IO::Buffer::INTERNAL, IO::Buffer::MAPPED, IO::Buffer::SHARED,
-   IO::Buffer::LOCKED, IO::Buffer::PRIVATE, IO::Buffer::READONLY]
+   IO::Buffer::PRIVATE, IO::Buffer::READONLY]
 p [IO::Buffer::LITTLE_ENDIAN, IO::Buffer::BIG_ENDIAN, IO::Buffer::NETWORK_ENDIAN]
 p IO::Buffer::HOST_ENDIAN == IO::Buffer::LITTLE_ENDIAN
 p [IO::Buffer::LockedError.superclass, IO::Buffer::AllocationError.superclass,
@@ -111,11 +112,6 @@ p [t2.get_value(:U8, 0), t.null?, t.valid?]
 l = IO::Buffer.new(8)
 p l.locked { |x| [x.equal?(l), l.locked?] }
 p l.locked?
-begin
-  l.locked { l.locked { } }
-rescue IO::Buffer::LockedError => e
-  p [e.class, e.message]
-end
 begin
   l.locked { l.resize(16) }
 rescue IO::Buffer::LockedError => e
@@ -253,19 +249,11 @@ fh = File.open(path)
 rb = IO::Buffer.new(10)
 p rb.read(fh)
 p rb.get_string
-rb2 = IO::Buffer.new(10)
-rb2.clear(0x2e)
-p rb2.pread(fh, 3, 4, 6)
-p rb2.get_string
 wpath = File.join(ZTMP, "zeo_io_buffer_fixture_w.txt")
 File.write(wpath, "")
 wh = File.open(wpath, "r+")
 wsrc = IO::Buffer.for("0123456789").dup
 p wsrc.write(wh)
-p wsrc.write(wh, 3, 7)
-wh.flush
-p File.read(wpath)
-p wsrc.pwrite(wh, 0, 3, 5)
 wh.flush
 p File.read(wpath)
 closed = File.open(path)
@@ -304,7 +292,7 @@ __END__
 true
 true
 65536
-[1, 2, 4, 8, 32, 64, 128]
+[1, 2, 4, 8, 64, 128]
 [4, 8, 8]
 true
 [RuntimeError, RuntimeError, RuntimeError, RuntimeError, ArgumentError]
@@ -342,7 +330,6 @@ true
 [9, true, true]
 [true, true]
 false
-[IO::Buffer::LockedError, "Buffer already locked!"]
 [IO::Buffer::LockedError, "Cannot resize locked buffer!"]
 [IO::Buffer::LockedError, "Buffer is locked!"]
 [12, true]
@@ -403,13 +390,8 @@ Enumerator
 "(and 44 more bytes not printed)"
 10
 "ABCDEFGHIJ"
-4
-"......DEFG"
 10
-3
-"0123456789789"
-5
-"5678956789789"
+"0123456789"
 [IOError, "closed stream"]
 [18, true, true, "ABCD"]
 "#<IO::Buffer 0xN+18 EXTERNAL MAPPED FILE SHARED READONLY>\n"

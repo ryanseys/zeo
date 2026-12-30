@@ -386,6 +386,11 @@ pub fn conditional_class_ref(
         if !class_concealed(id.0) {
             return Ok(RubyValue::Class(id));
         }
+        // A file compiled at run time does not know the hidden class, so its
+        // `module Psych` defined one of its own under the same name.
+        if let Some(defined) = const_get_own(owner.0, leaf) {
+            return Ok(defined);
+        }
         crate::trace::trace!(
             crate::trace::Topic::Class,
             0,
@@ -570,26 +575,26 @@ pub fn const_set_at(
         && const_location(owner_class_id, name, true)
             .is_some_and(|(prev_file, prev_line)| prev_file == file && prev_line == line);
     if already && !shim_rerun {
-        // Line 1 carries the qualified name, line 2 the bare one, exactly as
-        // CRuby prints them; the OLD location is read before the new record
+        // One warning of two lines, so a replaced `Warning.warn` is called
+        // once. Line 1 carries the qualified name, line 2 the bare one, exactly
+        // as CRuby prints them; the OLD location is read before the new record
         // overwrites it. A binding with no recorded location (a builtin) gets
         // line 1 alone -- CRuby's shape there too.
         let qualified = match crate::dispatch::class_name(crate::ClassId(owner_class_id)) {
             Some(owner) if owner_class_id != 0 => format!("{owner}::{name}"),
             _ => name.to_string(),
         };
+        let previous = match const_location(owner_class_id, name, true) {
+            Some((file, line)) => {
+                format!("\n{file}:{line}: warning: previous definition of {name} was here")
+            }
+            None => String::new(),
+        };
         crate::builtins::warning::rb_warn_at(
             file,
             line,
-            &format!("already initialized constant {qualified}"),
+            &format!("already initialized constant {qualified}{previous}"),
         );
-        if let Some((prev_file, prev_line)) = const_location(owner_class_id, name, true) {
-            crate::builtins::warning::rb_warn_at(
-                prev_file,
-                prev_line,
-                &format!("previous definition of {name} was here"),
-            );
-        }
     }
     const_set(owner_class_id, name, value);
     record_const_location(owner_class_id, name, file, line);

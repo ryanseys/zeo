@@ -16,7 +16,6 @@ pub const VIEW_ENTRIES: &[(&str, &str, &str)] = &[
     ("struct RRegexp *", "rb_zeo_rregexp", "VALUE obj"),
     ("struct RMatch *", "rb_zeo_rmatch", "VALUE obj"),
     ("struct RFile *", "rb_zeo_rfile", "VALUE obj"),
-    ("struct RData *", "rb_zeo_rdata", "VALUE obj"),
     ("struct RTypedData *", "rb_zeo_rtypeddata", "VALUE obj"),
     ("void", "rb_zeo_ary_aset", "VALUE ary, long i, VALUE v"),
     ("void *", "rb_zeo_no_field", "const char *what"),
@@ -51,8 +50,8 @@ pub fn render() -> String {
          \x20*   the object on every reach wherever it does not. A field zeo has no answer\n\
          \x20*   for is zero, and the accessor named for it raises.\n\
          \x20*\n\
-         \x20* `rb_zeo_rdata` and `rb_zeo_rtypeddata` are the aliasing pair: the cell they\n\
-         \x20* answer lives inside the object, so `RTYPEDDATA(v)->data = p` writes the\n\
+         \x20* `rb_zeo_rtypeddata` is the one that aliases: the cell it\n\
+         \x20* answers lives inside the object, so `RTYPEDDATA(v)->data = p` writes the\n\
          \x20* object's own slot and cannot go stale. Every other view is a refill, so a\n\
          \x20* pointer held across a call into Ruby reads what the object looked like at\n\
          \x20* the reach -- MRI gives the same warning about its own `RSTRING_PTR`.\n\
@@ -78,7 +77,6 @@ pub fn render() -> String {
          struct RRegexp;\n\
          struct RMatch;\n\
          struct RFile;\n\
-         struct RData;\n\
          struct RTypedData;\n\
          \n\
          RBIMPL_SYMBOL_EXPORT_BEGIN()\n\

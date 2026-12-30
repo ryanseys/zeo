@@ -8,7 +8,6 @@ p klass.class_variables
 __END__
 #@ stderr
 lang/classes/a_class_variable_assigned_inside_a_class_new_block.rb:5:in 'block in <main>': class variable access from toplevel (RuntimeError)
-	from lang/classes/a_class_variable_assigned_inside_a_class_new_block.rb:4:in 'Class#initialize'
-	from lang/classes/a_class_variable_assigned_inside_a_class_new_block.rb:4:in 'Class#new'
+	from lang/classes/a_class_variable_assigned_inside_a_class_new_block.rb:4:in 'Class.new'
 	from lang/classes/a_class_variable_assigned_inside_a_class_new_block.rb:4:in '<main>'
 #@ exit 1

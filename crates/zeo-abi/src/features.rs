@@ -62,12 +62,12 @@ pub const NATIVE_FEATURES: &[&str] = &[
 
 /// Features CRuby has ALREADY loaded before the program's first line, so
 /// requiring one answers `false` even the first time. Verified by running
-/// `p require "<f>"` under ruby 4.0.6 for every feature
+/// `p require "<f>"` under ruby 4.1.0 for every feature
 /// [`is_builtin_feature`] accepts.
 /// `rbconfig` is on the list because rubygems requires it before the program
 /// starts, so its answer is `false` there too.
 pub const PRELOADED_AT_BOOT: &[&str] = &[
-    "set", "monitor", "rational", "complex", "thread", "rbconfig",
+    "set", "monitor", "rational", "complex", "thread", "fiber", "io/wait", "rbconfig",
 ];
 
 /// Features ruby folded into CORE, keeping the name only so old code still
@@ -75,14 +75,15 @@ pub const PRELOADED_AT_BOOT: &[&str] = &[
 /// `$LOAD_PATH.resolve_feature_path` answers nil rather than naming one.
 ///
 /// NOT the same set as [`PRELOADED_AT_BOOT`], which is why it is written out.
-/// MEASURED against ruby 4.0.6 over every [`NATIVE_FEATURES`] name: `monitor`
-/// is preloaded and still HAS `monitor.rb`, and `fiber` is not preloaded and
-/// has no file. Every other native feature names a real file there.
+/// MEASURED against ruby 4.1.0 over every [`NATIVE_FEATURES`] name: `monitor`
+/// is preloaded and still HAS `monitor.rb`. Every other native feature names a
+/// real file there.
 /// `rbconfig` sits here for zeo's own reason: ruby generates rbconfig.rb at
 /// build time, but zeo synthesizes `RbConfig` in the compiler and ships no
 /// file, so `nil` is the honest answer.
-pub const CORE_WITH_NO_FILE: &[&str] =
-    &["set", "fiber", "thread", "rational", "complex", "rbconfig"];
+pub const CORE_WITH_NO_FILE: &[&str] = &[
+    "set", "fiber", "io/wait", "thread", "rational", "complex", "rbconfig",
+];
 
 /// A `require` spelling mapped to its canonical in-tree `ext/` feature name.
 /// Sub-path and alias spellings of one extension collapse to a single

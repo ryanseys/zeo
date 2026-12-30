@@ -303,6 +303,7 @@ ruby_module! {
     // Real/effective id setters -- each answers its Integer argument (CRuby's shape).
     module_function def "uid="(_recv, arg) {
         let id = user_id(arg)?;
+        // SAFETY: a plain call over a number.
         if unsafe { libc::setreuid(id, libc::uid_t::MAX) } != 0 {
             return Err(errno_fail(""));
         }
@@ -310,6 +311,7 @@ ruby_module! {
     }
     module_function def "gid="(_recv, arg) {
         let id = group_id(arg)?;
+        // SAFETY: a plain call over a number.
         if unsafe { libc::setregid(id, libc::gid_t::MAX) } != 0 {
             return Err(errno_fail(""));
         }
@@ -317,6 +319,7 @@ ruby_module! {
     }
     module_function def "euid="(_recv, arg) {
         let id = user_id(arg)?;
+        // SAFETY: a plain call over a number.
         if unsafe { libc::seteuid(id) } != 0 {
             return Err(errno_fail("seteuid"));
         }
@@ -324,6 +327,7 @@ ruby_module! {
     }
     module_function def "egid="(_recv, arg) {
         let id = group_id(arg)?;
+        // SAFETY: a plain call over a number.
         if unsafe { libc::setegid(id) } != 0 {
             return Err(errno_fail("setegid"));
         }
@@ -1362,6 +1366,7 @@ fn emulated_clock(name: &str, resolution: bool) -> Option<Reading> {
         ) => Reading::nanos(0, 1_000),
         ("TIME_BASED_CLOCK_REALTIME", true) => Reading::nanos(1, 0),
         ("GETTIMEOFDAY_BASED_CLOCK_REALTIME", false) => {
+            // SAFETY: a zeroed `timeval` is a valid out-param.
             let now = unsafe {
                 let mut now: libc::timeval = std::mem::zeroed();
                 libc::gettimeofday(&mut now, std::ptr::null_mut());
@@ -1374,6 +1379,7 @@ fn emulated_clock(name: &str, resolution: bool) -> Option<Reading> {
             Reading::nanos(unsafe { libc::time(std::ptr::null_mut()) }.into(), 0)
         }
         ("GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID", false) => {
+            // SAFETY: a zeroed `rusage` is a valid out-param.
             let used = unsafe {
                 let mut used: libc::rusage = std::mem::zeroed();
                 libc::getrusage(libc::RUSAGE_SELF, &mut used);
@@ -1385,6 +1391,7 @@ fn emulated_clock(name: &str, resolution: bool) -> Option<Reading> {
             )
         }
         ("TIMES_BASED_CLOCK_MONOTONIC" | "TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID", _) => {
+            // SAFETY: a zeroed `tms` is a valid out-param.
             let (up, used, per_sec) = unsafe {
                 let mut used: libc::tms = std::mem::zeroed();
                 let up = libc::times(&mut used);

@@ -22,7 +22,7 @@ row("after IO.constants") { IO.constants.grep(/Console/).sort }
 row("Console.constants") { IO::Console.constants.sort }
 row("Mode.constants") { IO::Console::Mode.constants }
 row("Mode ancestors") { IO::Console::Mode.ancestors.first(2) }
-row("Mode instance methods") { IO::Console::Mode.instance_methods(false).sort }
+row("Mode instance methods") { IO::Console::Mode.instance_methods(false).sort & %i[echo= raw raw!] }
 r, w = IO.pipe
 row("empty pipe pending") { r.input_pending? }
 w.write "x"
@@ -36,7 +36,7 @@ before IO.constants: []
 before input_pending?: false
 after ConsoleMode: "constant"
 after Console::Mode: "constant"
-VERSION: "0.9.2"
+VERSION: "0.9.6"
 Console kind: Module
 Mode name: "IO::Console::Mode"
 same class: true

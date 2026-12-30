@@ -26,8 +26,8 @@
 //! prototype mismatch; on both ABIs zeo targets it is safe. The caller passes
 //! arguments in registers and on a stack it cleans up itself, the callee
 //! reads none of them, and it never returns -- so there is no return value to
-//! disagree about and no frame to unwind. Writing 105 correct
-//! signatures would buy nothing: not one of these functions runs. 33
+//! disagree about and no frame to unwind. Writing 112 correct
+//! signatures would buy nothing: not one of these functions runs. 32
 //! of them are refusals rather than gaps.
 //!
 //! # The globals
@@ -548,6 +548,14 @@ pub extern "C-unwind" fn rb_econv_substr_convert() -> ! {
     unimplemented("rb_econv_substr_convert")
 }
 #[unsafe(no_mangle)]
+pub extern "C-unwind" fn rb_gc_update_moved() -> ! {
+    unimplemented("rb_gc_update_moved")
+}
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn rb_int_parse_cstr() -> ! {
+    unimplemented("rb_int_parse_cstr")
+}
+#[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_internal_thread_add_event_hook() -> ! {
     unimplemented("rb_internal_thread_add_event_hook")
 }
@@ -566,6 +574,10 @@ pub extern "C-unwind" fn rb_io_extract_modeenc() -> ! {
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_io_make_open_file() -> ! {
     unimplemented("rb_io_make_open_file")
+}
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn rb_iseq_load_from_binary() -> ! {
+    unimplemented("rb_iseq_load_from_binary")
 }
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_memory_view_available_p() -> ! {
@@ -624,20 +636,20 @@ pub extern "C-unwind" fn rb_memory_view_release() -> ! {
     unimplemented("rb_memory_view_release")
 }
 #[unsafe(no_mangle)]
+pub extern "C-unwind" fn rb_mod_descendants() -> ! {
+    unimplemented("rb_mod_descendants")
+}
+#[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_postponed_job_preregister() -> ! {
     unimplemented("rb_postponed_job_preregister")
 }
 #[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_postponed_job_register() -> ! {
-    unimplemented("rb_postponed_job_register")
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_postponed_job_register_one() -> ! {
-    unimplemented("rb_postponed_job_register_one")
-}
-#[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_postponed_job_trigger() -> ! {
     unimplemented("rb_postponed_job_trigger")
+}
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn rb_process_status_for() -> ! {
+    unimplemented("rb_process_status_for")
 }
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_profile_frame_absolute_path() -> ! {
@@ -726,6 +738,14 @@ pub extern "C-unwind" fn rb_reg_search() -> ! {
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_remove_event_hook_with_data() -> ! {
     unimplemented("rb_remove_event_hook_with_data")
+}
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn rb_str_no_gvl_safe_acquire() -> ! {
+    unimplemented("rb_str_no_gvl_safe_acquire")
+}
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn rb_str_no_gvl_safe_release() -> ! {
+    unimplemented("rb_str_no_gvl_safe_release")
 }
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn rb_thread_add_event_hook() -> ! {
@@ -832,6 +852,14 @@ pub extern "C-unwind" fn ruby_enc_find_extname() -> ! {
     unimplemented("ruby_enc_find_extname")
 }
 #[unsafe(no_mangle)]
+pub extern "C-unwind" fn ruby_format_float() -> ! {
+    unimplemented("ruby_format_float")
+}
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn ruby_scan_float() -> ! {
+    unimplemented("ruby_scan_float")
+}
+#[unsafe(no_mangle)]
 pub extern "C-unwind" fn ruby_vm_destruct() -> ! {
     unimplemented("ruby_vm_destruct")
 }
@@ -875,13 +903,6 @@ pub extern "C-unwind" fn rb_big_unpack() -> ! {
     refused(
         "rb_big_unpack",
         "this exposes MRI's Bignum digit array, which zeo does not have; rb_integer_pack and rb_integer_unpack are the supported way",
-    )
-}
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn rb_hash_bulk_insert_into_st_table() -> ! {
-    refused(
-        "rb_hash_bulk_insert_into_st_table",
-        "this hands out a Ruby Hash's internal st_table, which zeo does not store; rb_hash_foreach and rb_hash_aset reach the same data",
     )
 }
 #[unsafe(no_mangle)]

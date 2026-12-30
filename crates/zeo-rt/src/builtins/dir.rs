@@ -806,12 +806,12 @@ ruby_class! {
         glob_matches(args, block)
     }
 
-    // Re-init reopens the handle over a new path (`d.send(:initialize, "/")`):
-    // a fresh snapshot and descriptor, cursor rewound, the old descriptor
-    // closed. No frozen check -- a frozen Dir re-inits fine (oracle-pinned).
-    // Accepts `(name, encoding: ...)` like `Dir.new`; the kwargs are ignored.
+    // A Dir is opened once: a second `initialize` is refused. Accepts `(name, encoding: ...)` like `Dir.new`; the kwargs are ignored.
     private def "initialize" params "name, encoding: nil" (recv, name, **_opts) {
         let d = recv_dir(recv)?;
+        if d.path.lock().is_some() {
+            return Err(crate::builtins::type_error!("already initialized Dir"));
+        }
         let path = path_arg(name, "open")?;
         let mut entries = read_names(&path)?;
         entries.push(".".to_string());

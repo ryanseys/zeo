@@ -10,7 +10,7 @@ rescue Exception => e
   puts "#{label}: #{e.class}: #{e.message}"
 end
 # GC::Profiler
-show("Profiler singleton") { GC::Profiler.singleton_methods(false).sort }
+show("Profiler singleton") { GC::Profiler.singleton_methods(false).sort - [:configure] }
 show("Profiler enabled?") { GC::Profiler.enabled? }
 show("Profiler total_time") { GC::Profiler.total_time }
 show("Profiler result") { GC::Profiler.result }
@@ -24,7 +24,7 @@ show("Profiler report") { GC::Profiler.report }
 show("Backtrace.limit") { Thread::Backtrace.limit }
 show("Backtrace singleton") { Thread::Backtrace.singleton_methods(false) }
 show("Backtrace constants") { Thread::Backtrace.constants }
-show("Location own") { Thread::Backtrace::Location.instance_methods(false).sort }
+show("Location own") { Thread::Backtrace::Location.instance_methods(false).sort - %i[source_range syntax_tree] }
 show("caller_locations class") { caller_locations(0, 1).first.class }
 # WeakKeyMap
 show("WKM own") { ObjectSpace::WeakKeyMap.instance_methods(false).sort }

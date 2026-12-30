@@ -309,7 +309,7 @@ fn install(owner: ClassId, name: Symbol, body: RProc) -> Result<(), Signal> {
 /// Mint a class and give it a name and a home, the way `rb_define_class_id_under`
 /// does: the constant is what makes it findable, and the name is what
 /// `#inspect` prints.
-fn new_class(outer: ClassId, name: &str, superclass: Option<RubyValue>) -> Result<Value, Signal> {
+pub(super) fn new_class(outer: ClassId, name: &str, superclass: Option<RubyValue>) -> Result<Value, Signal> {
     // MRI REOPENS: `rb_define_class` answers the existing constant when it
     // is already a class. Every gem whose Ruby half and C half share a
     // namespace depends on that -- creating a second class would leave the
@@ -489,7 +489,7 @@ crate::cext_fn! {
     }
 }
 
-fn new_module(outer: ClassId, name: &str) -> Result<Value, Signal> {
+pub(super) fn new_module(outer: ClassId, name: &str) -> Result<Value, Signal> {
     // Reopen, for the reason `new_class` states.
     if let Some(existing) = reopen_target(outer, name) {
         return to_value(&existing);

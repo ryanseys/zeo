@@ -181,7 +181,7 @@ nil
 [:first_column, :first_lineno, :inspect, :last_column, :last_lineno]
 [TypeError, "allocator undefined for RubyVM::AbstractSyntaxTree::Location"]
 [:keep_script_lines, :keep_script_lines=, :stat]
-[:AbstractSyntaxTree, :DEFAULT_PARAMS, :INSTRUCTION_NAMES, :InstructionSequence, :OPTS, :YJIT]
+[:AbstractSyntaxTree, :DEFAULT_PARAMS, :INSTRUCTION_NAMES, :InstructionSequence, :OPTS, :YJIT, :ZJIT]
 false
 true
 [:constant_cache_invalidations, :constant_cache_misses, :global_cvar_state, :next_shape_id, :shape_cache_size]

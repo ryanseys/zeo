@@ -2,9 +2,11 @@
 # `ZEO_RT_GCCHECK=1` leg gates against. A cycle alive at exit is not a
 # defect: it is a ring the program never broke. What the leg gates is a
 # CHANGE to the line below.
-# 
-# ErrorHighlight::Spotter holds an `@fetch` lambda that reads `@node` through self, so the object and its proc own each other. The other seven are the prism node that ring keeps alive.
-#@ gccheck: cycle leak: 9 objects (Prism::Location x3, Array x1, ErrorHighlight::Spotter x1, Prism::ASCIISource x1, Prism::CallNode x1, Prism::NilNode x1, Proc x1)
+#
+# ErrorHighlight::Spotter holds an `@fetch` lambda that reads `@node` through
+# self, so the object and its proc own each other. The rest is what that ring
+# keeps alive: the prism node, and the comments and locations of its source.
+#@ gccheck: cycle leak: 90 objects (Prism::Location x42, Prism::InlineComment x39, Array x4, ErrorHighlight::Spotter x1, Prism::ASCIISource x1, Prism::CallNode x1, Prism::NilNode x1, Proc x1)
 # `error_highlight` works end to end: `detailed_message` answers the code
 # snippet with the caret run under the offending call, which is the thing
 # the library is FOR.

@@ -406,7 +406,7 @@ crate::cext_fn! {
         if out == super::value::Q_NIL {
             let xv = unsafe { value_of(x) };
             let yv = unsafe { value_of(y) };
-            return Err(zeo_rt::builtins::arg_error!("comparison of {} with {} failed",
+            return Err(zeo_rt::builtins::arg_error!("comparison of {} with {} failed: coercion was not possible",
                     zeo_rt::dispatch::class_name(xv.class_id()).unwrap_or("Object".into()),
                     yv.to_display_string()));
         }
@@ -468,12 +468,7 @@ crate::cext_fn! {
         to_value(&send(&c, "-@", &[])?)
     }
 
-    /// `rb_complex_polar(abs, arg)` and `rb_complex_new_polar` are one
-    /// function in MRI too: `Complex.polar`.
-    fn rb_complex_polar(abs: Value, arg: Value) -> Value {
-        complex_polar(abs, arg)
-    }
-
+    /// `Complex.polar`.
     fn rb_complex_new_polar(abs: Value, arg: Value) -> Value {
         complex_polar(abs, arg)
     }

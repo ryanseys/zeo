@@ -134,14 +134,25 @@ impl<'a> Revive<'a> {
     ) -> Result<RubyValue, Signal> {
         // A SEQUENCE gates almost nothing. Psych's sequence visitor reaches
         // the class loader for `!ruby/array:X` and `!seq:X` and for nothing
-        // else: an `!!set`, an `!!omap`, a `!ruby/range` or even a
-        // `!ruby/object:X` written as a sequence falls through to a plain
-        // Array without ever asking. Measured against ruby 4.0.6 -- gating
-        // them here refused four documents `safe_load` accepts.
+        // else: an `!!set`, a `!ruby/range` or even a `!ruby/object:X` written
+        // as a sequence falls through to a plain Array without ever asking.
+        // `!!omap` is the exception, and asks for `Psych::Omap`.
         if let Some(name) = tag
             .and_then(|t| t.strip_prefix("!ruby/array:").or_else(|| t.strip_prefix("!seq:")))
         {
             self.opts.gate(name)?;
+        }
+        let omap = matches!(tag, Some("!omap" | "tag:yaml.org,2002:omap"));
+        if omap {
+            self.opts.gate("Psych::Omap")?;
+            if children.iter().any(|c| match c {
+                Node::Sequence { children, .. } | Node::Mapping { children, .. } => children.len() != 2,
+                _ => true,
+            }) {
+                return Err(crate::builtins::type_error!(
+                    "Invalid !omap entry: expected a single key/value pair"
+                ));
+            }
         }
         let arr = array_new(Vec::new());
         let v = RubyValue::Array(arr.clone());
@@ -153,7 +164,7 @@ impl<'a> Revive<'a> {
         match tag {
             // `!!omap` is written as a sequence of one-pair mappings and
             // loads as ONE ordered map, in that order.
-            Some("!omap" | "tag:yaml.org,2002:omap") => flatten_omap(&v),
+            Some(_) if omap => flatten_omap(&v),
             // `!ruby/array:X` is an Array SUBCLASS, written as a plain
             // sequence. The elements are already right; only the class is
             // not, and a subclass with no `initialize` of its own takes them
@@ -569,13 +580,8 @@ impl<'a> Revive<'a> {
     /// walked, so `safe_load` refuses at the tag rather than after building
     /// what the tag asked for.
     ///
-    /// `!!omap` is the one that is NOT here: psych gates it on a MAPPING and
-    /// not on a SEQUENCE, because its two visitors reach `Psych::Omap` by
-    /// different routes -- one through the class loader the gate lives in and
-    /// one by construction. Measured against ruby 4.0.6, not reasoned:
-    /// `safe_load("--- !!omap\na: 1\n")` refuses and
-    /// `safe_load("--- !!omap\n- a: 1\n")` loads. So the mapping arm gates it
-    /// itself and the sequence arm does not.
+    /// `!!omap` is the one that is NOT here, because a sequence can spell it
+    /// too: each of the two arms gates it itself.
     fn gate_mapping_tag(&self, tag: &str) -> Result<(), Signal> {
         match tag {
             "!set" | "tag:yaml.org,2002:set" => self.opts.gate("Psych::Set"),
@@ -680,8 +686,14 @@ fn flatten_omap(v: &RubyValue) -> Result<RubyValue, Signal> {
     };
     let mut pairs = Vec::new();
     for item in a.lock().iter() {
-        if let RubyValue::Hash(h) = item {
-            pairs.extend(crate::collections::hash_pairs(h));
+        match item {
+            RubyValue::Hash(h) => pairs.extend(crate::collections::hash_pairs(h)),
+            RubyValue::Array(pair) => {
+                if let [k, v] = &pair.lock()[..] {
+                    pairs.push((k.clone(), v.clone()));
+                }
+            }
+            _ => {}
         }
     }
     subclass_container("Psych::Omap", &RubyValue::Hash(hash_new(pairs)))

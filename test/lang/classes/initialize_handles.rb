@@ -18,7 +18,7 @@ err("pathname nul") { Pathname.new("/a").send(:initialize, "b\0c") }
 
 # ---- Dir
 d = Dir.new(".")
-d.send(:initialize, "/")
+err("dir reinit") { d.send(:initialize, "/") }
 p d.path
 p d.entries.include?("..")
 
@@ -78,7 +78,8 @@ __END__
 "/c"
 pathname frozen: FrozenError: can't modify frozen Pathname: #<Pathname:/a>
 pathname nul: ArgumentError: path name contains null byte
-"/"
+dir reinit: TypeError: already initialized Dir
+"."
 true
 true
 [5]

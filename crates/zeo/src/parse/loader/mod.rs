@@ -43,6 +43,7 @@
 
 use crate::diagnostics::lower::LowerError;
 use crate::hir::{Hir, HirNode, LoadedFile, NodeId};
+use zeo_rt::prism_ext::{LocationExt, diagnostic_text};
 use crate::lower::context::{BindingsFrame, SourceFileFrame, current_box_binding};
 use crate::lower::features::{canonical_ext_feature, is_builtin_feature, zeo_provides};
 use crate::lower::{PResult, lower_node};
@@ -333,7 +334,7 @@ pub fn read_source(path: &Path) -> Result<String, String> {
         return Err(format!(
             "{}: parse error: {}",
             path.display(),
-            err.message()
+            diagnostic_text(&err)
         ));
     }
     let mut out = String::with_capacity(bytes.len());
@@ -666,9 +667,9 @@ pub(super) fn lower_main_file(
     // other jump keyword stays refused: CRuby refuses those in an `eval`
     // too.
     let ignore = |m: &str| opts.mode.is_eval() && m == "Invalid yield";
-    if let Some(err) = result.errors().find(|e| !ignore(e.message())) {
+    if let Some(err) = result.errors().find(|e| !ignore(&diagnostic_text(e))) {
         return Err(LowerError::syntax_reported(
-            format!("parse error: {}", err.message()),
+            format!("parse error: {}", diagnostic_text(&err)),
             crate::parse::syntax_report::report(
                 source,
                 &result,
@@ -1043,7 +1044,12 @@ impl Loader {
                 continue;
             };
             let relative = call.name().as_slice() == b"require_relative";
-            if !relative && self.builtin_wins(&feature) {
+            // A DUAL-HOMED one still needs its Ruby half: `prism`, which
+            // error_highlight requires under `if defined?(Ruby::Prism)`.
+            if !relative
+                && self.builtin_wins(&feature)
+                && !hir.loader.dual_homed_requires.contains(&feature)
+            {
                 continue;
             }
             let resolved = if relative {

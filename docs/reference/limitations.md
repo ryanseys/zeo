@@ -49,7 +49,7 @@ under `crates/zeo-capi/csrc/` carry the variadic C API entry points
    [`test/divergences/`](../../test/divergences) whose `__END__` trailer
    records ZEO's answer on purpose.
 2. **The real thing is the oracle.** Every golden's recorded output comes
-   from ruby 4.0.6 resolving the same `Gemfile.lock`, and the pure-Ruby
+   from ruby 4.1.0 resolving the same `Gemfile.lock`, and the pure-Ruby
    ports additionally run their gems' own upstream test suites
    (`crates/zeo/tests/suite/api/pure_gems.rs`).
 3. **Failure is loud.** Outside the contract, zeo refuses at compile time
@@ -142,9 +142,7 @@ Deliberate answers, each with its reasoning recorded where it lives.
   (`test/divergences/yaml_a_narrow_line_width_folds_differently.rb`);
   the parsed VALUES round-trip identically.
 - **JSON error messages are lossy about invalid bytes**
-  (`test/divergences/json_message_bytes_are_lossy.rb`), and parser
-  nesting is bounded by an explicit limit rather than the machine stack
-  (`test/divergences/json_nesting_is_bounded_by_the_stack.rb`).
+  (`test/divergences/json_message_bytes_are_lossy.rb`).
 - **The native StringIO copies its buffer** (a `Vec`, not the caller's
   String), so mutating the original after `StringIO.new(s)` is invisible
   to it; the pure-Ruby port (`crates/zeo-rt/gems/stringio/`) shares the

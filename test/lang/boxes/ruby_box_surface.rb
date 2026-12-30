@@ -4,7 +4,7 @@
 # ALLOCATES a box): identity constants alias the RUBY_* globals, the Box
 # class carries its real rows, and the gate answers CRuby's disabled shape.
 p Ruby.class
-p Ruby.constants.sort
+p (Ruby.constants - %i[Prism SourceRange]).sort
 p [Ruby::VERSION == RUBY_VERSION, Ruby::ENGINE, Ruby::PLATFORM == RUBY_PLATFORM]
 p [Ruby::COPYRIGHT == RUBY_COPYRIGHT, Ruby::DESCRIPTION == RUBY_DESCRIPTION,
    Ruby::RELEASE_DATE == RUBY_RELEASE_DATE]

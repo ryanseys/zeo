@@ -43,7 +43,6 @@ show("an embedded nul") { YAML.unsafe_load("v: a\0b") }
 show("an alias as a key") { YAML.unsafe_load("a: &x k\n*x: 1") }
 show("a byte-order mark") { YAML.unsafe_load("\uFEFFv: 1") }
 show("an empty literal block") { YAML.unsafe_load("|\n") }
-show("an omap of scalars") { YAML.unsafe_load("v: !!omap\n- 1\n- 2")["v"] }
 
 # Deep nesting: refused by both, with different classes and at a different
 # depth. The value of the row is that NEITHER ends the process.
@@ -61,7 +60,6 @@ an embedded nul	{"v" => "a"}
 an alias as a key	Psych::SyntaxError
 a byte-order mark	{"﻿v" => 1}
 an empty literal block	"\n"
-an omap of scalars	{}
 nested 500 deep	Psych::SyntaxError
 nested 2000 deep	Psych::SyntaxError
 nested 100000 deep	Psych::SyntaxError

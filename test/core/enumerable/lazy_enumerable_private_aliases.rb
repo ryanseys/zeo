@@ -27,7 +27,7 @@ rescue NoMethodError => e
   puts e.message.split("'").first + "'_enumerable_map'"
 end
 __END__
-18
+19
 false
 true
 [2, 4, 6, 8, 10]
@@ -38,5 +38,5 @@ true
 [1, 2, 3, 4, 5]
 [[1, 9], [2, 8], [3, 7], [4, 6], [5, 5]]
 [10, 30, 50]
-[[1, 10], [2, 11]]
+[]
 private method '_enumerable_map'

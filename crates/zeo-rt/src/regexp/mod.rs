@@ -48,14 +48,9 @@ pub struct RegexpData {
     /// A `/n` or binary-String pattern holding a byte past 0x7f: pinned to
     /// ASCII-8BIT, so `#encoding`, `#options` and every match follow it.
     pub fixed_binary: bool,
-    /// The encoding a `/n` pattern was last prepared for (`u8::MAX`: its
-    /// own). Ruby recompiles such a pattern for each new subject encoding and
-    /// keeps the result, and warns only when that changes to a non-binary one.
-    pub prepared_enc: std::sync::atomic::AtomicU8,
-    /// `.frozen?` state. A regexp LITERAL is frozen at birth (real Ruby
-    /// since 3.0 -- `/a/.frozen?` is true; codegen's literal emission sets
-    /// this), `Regexp.new` starts unfrozen. Freezing changes nothing beyond
-    /// the flag: no mutating methods exist on Regexp.
+    /// `.frozen?` state. A compiled Regexp is frozen at birth, however it is
+    /// spelled; only a blank from `Regexp.allocate` is not. Freezing changes
+    /// nothing beyond the flag, since a Regexp has no mutating methods.
     pub frozen: std::sync::atomic::AtomicBool,
 }
 
@@ -142,8 +137,7 @@ impl RegexpData {
             multiline: self.multiline,
             encoding: self.encoding,
             fixed_binary: self.fixed_binary,
-            prepared_enc: std::sync::atomic::AtomicU8::new(u8::MAX),
-            frozen: std::sync::atomic::AtomicBool::new(frozen),
+            frozen: std::sync::atomic::AtomicBool::new(frozen || !self.uninitialized),
         })
     }
 
@@ -238,7 +232,7 @@ pub fn timeout_seconds(v: &RubyValue) -> Result<Option<f64>, Signal> {
         }
         RubyValue::Str(_) => {
             return Err(crate::builtins::type_error!(
-                "no implicit conversion to float from string"
+                "no implicit conversion of String into Float"
             ));
         }
         other => {
@@ -1125,11 +1119,75 @@ fn escape_forward_slashes(source: &str) -> String {
     out
 }
 
+/// The options a pattern sets for the whole of itself, folded into its own:
+/// `/(?i)a/` and `/(?i:a)/` both print as `(?i-mx:a)`.
+struct LeadingOptions<'a> {
+    ignore_case: bool,
+    extended: bool,
+    multiline: bool,
+    /// The `a`, `d` or `u` that came last.
+    charset: Option<char>,
+    /// The pattern without them.
+    rest: &'a str,
+}
+
+impl<'a> LeadingOptions<'a> {
+    fn of(re: &'a RegexpData) -> Self {
+        let plain = |charset, rest| LeadingOptions {
+            ignore_case: re.ignore_case,
+            extended: re.extended,
+            multiline: re.multiline,
+            charset,
+            rest,
+        };
+        let mut o = plain(None, re.source.as_str());
+        while o.rest.len() >= 4
+            && let Some(mut at) = o.rest.strip_prefix("(?")
+        {
+            let mut on = true;
+            while let Some(c) = at.chars().next() {
+                match c {
+                    'i' => o.ignore_case = on,
+                    'x' => o.extended = on,
+                    'm' => o.multiline = on,
+                    'a' | 'd' | 'u' if on => o.charset = Some(c),
+                    '-' if on => on = false,
+                    _ => break,
+                }
+                at = &at[1..];
+            }
+            if let Some(rest) = at.strip_prefix(')') {
+                o.rest = rest;
+                continue;
+            }
+            // `(?i:a)|(?i:b)` starts and ends like one group and is two, which
+            // compiling what is between the ends settles.
+            let body = at.strip_prefix(':').and_then(|b| b.strip_suffix(')'));
+            return match body {
+                Some(b)
+                    if regexp_new_enc(b, o.ignore_case, o.extended, o.multiline, re.encoding)
+                        .is_ok() =>
+                {
+                    LeadingOptions { rest: b, ..o }
+                }
+                _ => plain(None, re.source.as_str()),
+            };
+        }
+        o
+    }
+}
+
 /// `Regexp#to_s` -- what `puts`/string interpolation display for a Regexp
 /// value (real Ruby: `Kernel#puts`/`#{}` both call `to_s`, not `inspect`).
 pub fn regexp_to_s(re: &RRegexp) -> RubyValue {
-    let (set, unset) = flags_split(re.ignore_case, re.extended, re.multiline);
-    let text = format!("(?{set}-{unset}:{})", escape_forward_slashes(&re.source));
+    let lead = LeadingOptions::of(re);
+    let (set, unset) = flags_split(lead.ignore_case, lead.extended, lead.multiline);
+    let charset = lead.charset.map(String::from).unwrap_or_default();
+    let minus = if unset.is_empty() { "" } else { "-" };
+    let text = format!(
+        "(?{set}{charset}{minus}{unset}:{})",
+        escape_forward_slashes(lead.rest)
+    );
     // A binary pattern's bytes go in raw.
     if re.fixed_binary {
         return crate::builtins::string::str_value_in_enc(crate::encoding::ASCII_8BIT, &text);

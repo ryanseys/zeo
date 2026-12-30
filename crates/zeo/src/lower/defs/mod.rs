@@ -8,6 +8,7 @@
 use super::assign::lower_multi_target_group;
 use super::consts::constant_path_name;
 use super::control::static_bool;
+use zeo_rt::prism_ext::LocationExt;
 use super::ffi::{
     as_ffi_layout, as_global_ffi_typedef, extend_target_path, ffi_extender_hook,
     is_extend_ffi_library, lower_ffi_directive, synthesize_ffi_struct,
@@ -349,10 +350,15 @@ pub(crate) fn lower_params(
     // Anonymous `&` (`def m(&)`) forwards via the same internal-name trick
     // (`n(&)` references it); a named `&blk` stays itself.
     let block = match params.block() {
-        Some(b) => Some(Some(match b.name() {
-            Some(name) => String::from_utf8_lossy(name.as_slice()).into_owned(),
-            None => "__anon_blk".to_string(),
-        })),
+        Some(b) => {
+            let b = b
+                .as_block_parameter_node()
+                .ok_or("a `&nil` parameter is not supported yet (zeo limitation)")?;
+            Some(Some(match b.name() {
+                Some(name) => String::from_utf8_lossy(name.as_slice()).into_owned(),
+                None => "__anon_blk".to_string(),
+            }))
+        }
         None if forwarding => Some(Some("__fwd_blk".to_string())),
         None => None,
     };
@@ -975,7 +981,7 @@ fn lower_one_class_body_stmt<'a>(
         let replayed: &'static ruby_prism::ParseResult<'static> =
             Box::leak(Box::new(ruby_prism::parse(source.as_bytes())));
         if let Some(err) = replayed.errors().next() {
-            return Err(format!("replayed layout hook: parse error: {}", err.message()).into());
+            return Err(format!("replayed layout hook: parse error: {}", zeo_rt::prism_ext::diagnostic_text(&err)).into());
         }
         let program = replayed
             .node()

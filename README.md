@@ -21,7 +21,7 @@ $ ./hello
 12
 ```
 
-Every test compares Zeo's output with real Ruby 4.0.6, byte for byte.
+Every test compares Zeo's output with real Ruby 4.1.0, byte for byte.
 
 [Prism]: https://github.com/ruby/prism
 [Cranelift]: https://cranelift.dev
@@ -33,7 +33,7 @@ Every test compares Zeo's output with real Ruby 4.0.6, byte for byte.
 
 The corpus ([`test/`](test)) runs green, each program compared with real Ruby
 on stdout, stderr and the exit status. Every module, method, constant and
-visibility that Ruby 4.0.6 reaches has a Zeo answer, so what remains is
+visibility that Ruby 4.1.0 reaches has a Zeo answer, so what remains is
 behavioural, not missing surface.
 
 Every known difference is recorded: in

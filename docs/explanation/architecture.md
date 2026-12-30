@@ -59,7 +59,7 @@ cannot disagree.
 - **Numerics** — unlimited-precision `Integer`, `Float`, `Rational`,
   `Complex`; coercion and error text follow CRuby.
 - **Strings and encodings** — bytes plus an encoding; `Encoding.list`
-  reports the same 103 encodings as Ruby 4.0.6.
+  reports the same 103 encodings as Ruby 4.1.0.
 - **Collections** — `Array`, `Hash`, `Range`, `Symbol`, `Struct`, `Data`,
   `Set`. `Enumerable` and `Comparable` are real ancestors that call your
   `each` and `<=>`.

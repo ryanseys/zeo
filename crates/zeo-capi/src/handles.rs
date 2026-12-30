@@ -78,9 +78,7 @@ mod t {
     pub const SYMBOL: usize = 0x14;
 }
 
-// Setting `FL_IS_TYPED_DATA` here is what lets `rbimpl_rtypeddata_p` stay
-// upstream code.
-use super::layout::{FL_FREEZE, FL_IS_TYPED_DATA};
+use super::layout::FL_FREEZE;
 
 /// MRI's `struct RBasic`, and the first two words of every handle.
 ///
@@ -176,6 +174,9 @@ fn identity_of(v: &RubyValue) -> Identity {
 fn builtin_type(v: &RubyValue) -> Option<usize> {
     use RubyValue as V;
     Some(match v {
+        // The object wraps a C struct. Upstream's `TypedData_Get_Struct`
+        // reads the tag and nothing else to know that.
+        V::Object(o) if o.as_any().is::<super::data::CData>() => t::DATA,
         V::Object(_) => t::OBJECT,
         V::Class(cid) => match zeo_rt::dispatch::class_is_module(*cid) {
             Some(true) => t::MODULE,
@@ -302,26 +303,14 @@ fn intern(t: &mut Table, v: &RubyValue, tag: usize) -> Addr {
     if v.is_frozen() {
         flags |= FL_FREEZE;
     }
-    // What `rbimpl_rtypeddata_p` reads. Setting it here is what lets that
-    // function stay unpatched.
-    if let RubyValue::Object(o) = v
-        && o.as_any()
-            .downcast_ref::<super::data::CData>()
-            .is_some_and(super::data::CData::is_typed)
-    {
-        flags |= FL_IS_TYPED_DATA;
+    // The SHAPE flag, which decides which arm upstream's own accessors take.
+    // zeo's view fills `as.heap` -- there is no run of bytes inside the object
+    // to embed -- so the object has to say so, or `RSTRING_PTR` reads
+    // `as.embed.ary`. `RARRAY_EMBED_FLAG` needs no line: it is already clear,
+    // and clear is the heap arm.
+    if tag == t::STRING {
+        flags |= super::layout::RSTRING_NOEMBED;
     }
-    // The SHAPE flags, which decide which arm upstream's own accessors take.
-    // zeo's views fill `as.heap` for both -- there is no run of bytes or of
-    // ivars inside the object to embed -- so the object has to say so, or
-    // `RSTRING_PTR` reads `as.embed.ary` and `ROBJECT_FIELDS` reads
-    // `as.ary`. `RARRAY_EMBED_FLAG` needs no line: it is already clear, and
-    // clear is the heap arm.
-    flags |= match tag {
-        t::STRING => super::layout::RSTRING_NOEMBED,
-        t::OBJECT => super::layout::ROBJECT_HEAP,
-        _ => 0,
-    };
     // `klass` is the object's class as a `VALUE`. A class is itself a handle,
     // so this would recurse; the class handle is minted lazily on the first
     // `RBASIC_CLASS` instead, and the field starts as `Qnil`.

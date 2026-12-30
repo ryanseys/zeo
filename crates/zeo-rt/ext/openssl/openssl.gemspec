@@ -4,7 +4,7 @@
 # makes between rubylibdir (.rb) and archdir (.so).
 Gem::Specification.new do |s|
   s.name = "openssl"
-  s.version = "4.0.2"
+  s.version = "4.1.0"
   s.summary = "OpenSSL's exception hierarchy and Ruby-space helpers."
   s.require_paths = ["lib"]
 end

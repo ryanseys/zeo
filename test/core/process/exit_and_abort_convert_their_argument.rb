@@ -46,7 +46,7 @@ __END__
 [7, 7, "exit"]
 [5.9, 5, "exit"]
 [-2, -2, "exit"]
-no implicit conversion from nil to integer
+no implicit conversion of nil into Integer
 no implicit conversion of String into Integer
 no implicit conversion of Array into Integer
 "converted"

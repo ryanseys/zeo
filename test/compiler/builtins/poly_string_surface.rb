@@ -160,3 +160,5 @@ true
 [1, 9, 2, 2, 3]
 [1, 9, 2, 2, 3]
 2
+#@ stderr
+compiler/builtins/poly_string_surface.rb:25: warning: String#crypt is deprecated and will be removed in Ruby 4.2; use the string-crypt gem instead

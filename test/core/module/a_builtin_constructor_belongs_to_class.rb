@@ -10,8 +10,8 @@ p CLASSES.map { _1.method(:new).owner.to_s }.uniq
 p Set.new([1, 2]).size, Random.new(4).class, Thread::Queue.new.size
 p Dir.new(".").class, Enumerator.new { |y| y << 1 }.to_a
 __END__
-[false]
-["Class"]
+[false, true]
+["Class", "#<Class:Ractor::Port>"]
 2
 Random
 0

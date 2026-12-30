@@ -553,7 +553,7 @@ pub fn check_syntax(source: &str) -> Result<(), CompileError> {
         // No `files` to resolve a span against: the check runs before any
         // arena exists, and prism's own message already names the place.
         Some(err) => Err(CompileError::lower(
-            diagnostics::lower::LowerError::syntax(format!("parse error: {}", err.message())),
+            diagnostics::lower::LowerError::syntax(format!("parse error: {}", zeo_rt::prism_ext::diagnostic_text(&err))),
             &[],
         )),
     }

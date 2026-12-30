@@ -82,14 +82,14 @@ ruby_module! {
     const OPTS = RubyValue::Array(crate::array_new(Vec::new()));
     const INTERNAL_CONSTANTS = empty_hash();
 
-    def self."start" params "full_mark: true, immediate_mark: true, immediate_sweep: true"
+    def self."start" params "full_mark: true, immediate_mark: true, immediate_sweep: true, global: false"
         | "compact" arity 0 (_recv, *_args, &_block) {
         run_collection();
         Ok(RubyValue::Nil)
     }
     // `GC#garbage_collect` -- the instance twin of `GC.start`, which a class
     // gets by `include GC`. Public, as CRuby lists it.
-    def "garbage_collect" params "full_mark: nil, immediate_mark: nil, immediate_sweep: nil" (_recv, *_args, &_block) {
+    def "garbage_collect" params "full_mark: nil, immediate_mark: nil, immediate_sweep: nil, global: nil" (_recv, *_args, &_block) {
         run_collection();
         Ok(RubyValue::Nil)
     }
@@ -178,7 +178,6 @@ ruby_module! {
             ("immediate_sweep", RubyValue::Bool(false)),
             ("state", RubyValue::Symbol(crate::Symbol::intern("none"))),
             ("weak_references_count", RubyValue::Int(0)),
-            ("retained_weak_references_count", RubyValue::Int(0)),
         ]);
         let RubyValue::Hash(table) = &info else {
             unreachable!("hash_of builds a Hash")

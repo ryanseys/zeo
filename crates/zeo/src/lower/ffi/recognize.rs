@@ -7,6 +7,7 @@ use super::directive::{as_ffi_layout, hash_pairs, parse_enum_members};
 use super::synth::ffi_struct_layout;
 use super::types::{TypePos, ffi_symbol_str, ffi_type_node, ffi_type_of};
 use crate::hir::Hir;
+use zeo_rt::prism_ext::LocationExt;
 use crate::lower::PResult;
 use ruby_prism::{Node, ParseResult};
 

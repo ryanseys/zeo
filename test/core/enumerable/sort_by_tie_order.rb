@@ -44,7 +44,7 @@ every key equal            [0, 1, 2, 3, 4, 5]
 descending keys            [[3, 31], [3, 27], [3, 23], [3, 19], [3, 35]]
 insertion sort, n <= 16    [[0, 0], [0, 2], [0, 4], [0, 6], [0, 8], [0, 10], [0, 12], [0, 14], [1, 1], [1, 3], [1, 5], [1, 7], [1, 9], [1, 11], [1, 13]]
 already ordered            [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4]]
-a nan fails the sort       ArgumentError: comparison of Float with NaN failed
+a nan fails the sort       ArgumentError: comparison of Float with NaN failed: comparator returned nil
 enumerator, not array      [[[0, 57], 57], [[0, 54], 54], [[0, 51], 51], [[0, 48], 48]]
 #@ linux stdout
 fixnum keys                [[0, 57], [0, 54], [0, 51], [0, 48], [0, 45], [0, 42], [0, 39], [0, 36]]
@@ -56,5 +56,5 @@ every key equal            [0, 1, 2, 3, 4, 5]
 descending keys            [[3, 31], [3, 27], [3, 23], [3, 19], [3, 35]]
 insertion sort, n <= 16    [[0, 0], [0, 2], [0, 4], [0, 6], [0, 8], [0, 10], [0, 12], [0, 14], [1, 1], [1, 3], [1, 5], [1, 7], [1, 9], [1, 11], [1, 13]]
 already ordered            [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4]]
-a nan fails the sort       ArgumentError: comparison of Float with NaN failed
+a nan fails the sort       ArgumentError: comparison of Float with NaN failed: comparator returned nil
 enumerator, not array      [[[0, 57], 57], [[0, 54], 54], [[0, 51], 51], [[0, 48], 48]]

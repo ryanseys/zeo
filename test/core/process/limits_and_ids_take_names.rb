@@ -41,7 +41,7 @@ true
 nil
 ArgumentError: invalid resource name: NOPE
 ArgumentError: invalid resource name: nope
-TypeError: no implicit conversion from nil to integer
+TypeError: no implicit conversion of nil into Integer
 ArgumentError: invalid resource value: NOPE
 ArgumentError: invalid resource value: NOPE
 TypeError: no implicit conversion of Object into Integer

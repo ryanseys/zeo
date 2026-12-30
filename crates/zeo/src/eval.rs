@@ -465,13 +465,14 @@ fn refusals(analyzed: &crate::analyze::Analyzed) -> Result<(), String> {
 /// (a `def obj.each` is a `define_singleton_method` with a `Lambda` body), and
 /// every shape a tree walk does not know refuses a valid file.
 fn invalid_yield(inputs: &BuildInputs) -> Result<(), Refusal> {
+    use zeo_rt::prism_ext::LocationExt;
     if inputs.has_home || !inputs.src.contains("yield") {
         return Ok(());
     }
     let result = ruby_prism::parse(inputs.src.as_bytes());
     let Some(at) = result
         .errors()
-        .find(|e| e.message() == "Invalid yield")
+        .find(|e| e.message() == b"Invalid yield")
         .map(|e| e.location().start_offset())
     else {
         return Ok(());

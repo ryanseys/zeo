@@ -29,10 +29,7 @@ ruby_class! {
     // `Hash.new` / `Hash.new(default)` / `Hash.new { |hash, key| ... }`. The
     // default value and default block are mutually exclusive -- passing both
     // is an ArgumentError, matching CRuby.
-    // `inherits`: ruby reaches `Hash.new` through `Class#new`, so it is not in
-    // `Hash.singleton_methods(false)`. The row has to live here anyway -- it
-    // is what a Hash receiver's allocator is -- so reflection looks past it.
-    def self."new" allocs inherits (_recv, arg?, &block) {
+    def self."new" allocs (_recv, arg?, &block) {
         if let Some(RubyValue::Proc(_)) = &block {
             if !arg.is_none() {
                 return Err(arg_error!("wrong number of arguments (given 1, expected 0)"));
@@ -451,7 +448,7 @@ ruby_class! {
     // ruby's `rb_hash_initialize`: sets the DEFAULT channel and nothing
     // else -- an already-filled receiver keeps its entries (oracle-pinned:
     // `{a: 1}.send(:initialize, 9)` stays `{a: 1}` with default 9).
-    private def "initialize" params "ifnone = nil, capacity: 0, &block" (recv, ifnone?, &block) {
+    private def "initialize" params "ifnone = nil, capacity: 0" (recv, ifnone?, &block) {
         guard_hash_frozen(recv)?;
         if let Some(RubyValue::Proc(_)) = &block {
             if ifnone.is_some() {

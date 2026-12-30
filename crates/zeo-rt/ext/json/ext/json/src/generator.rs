@@ -1,20 +1,19 @@
 //! The json gem's generator: one state carrying every option, emitted by a
 //! loop over a heap stack rather than by recursion.
 //!
-//! Probed against ruby 4.0.6's json 2.21.2, one knob at a time, because the
+//! Probed against ruby 4.1.0's json 3.3.2, one knob at a time, because the
 //! layout rules are not guessable:
 //!
-//!   * Every item is prefixed by `<nl><indent * (depth + 1)>` and the CLOSER
-//!     by `<nl><indent * depth>` -- so `indent: "--"` with no `array_nl`
-//!     gives `[--1,--2]`, indented items and a bare `]`. An EMPTY container
-//!     gets neither and stays `[]`.
+//!   * With a newline option set, every item is prefixed by
+//!     `<nl><indent * (depth + 1)>` and the CLOSER by `<nl><indent * depth>`.
+//!     Without one `indent` does nothing. An EMPTY container gets neither and
+//!     stays `[]`.
 //!   * A cycle is caught by ANCESTRY -- a container appearing inside itself
-//!     -- but only when `max_nesting` is off. With a limit set, the limit is
-//!     what ruby reports and what zeo reports: `nesting of 100 is too deep.
-//!     Did you try to serialize objects with circular references?`, where
-//!     the number is the LIMIT and not the depth reached. The ancestry check
-//!     exists for the case ruby cannot survive at all, `max_nesting: false`
-//!     on a cycle, where ruby raises SystemStackError.
+//!     -- but only when `max_nesting` is off, where ruby runs out of stack and
+//!     raises SystemStackError. With a limit set, the limit is what both
+//!     report.
+//!   * Two keys that write the same text are refused, but looked for only when
+//!     a Hash mixes key types: Strings alone cannot collide.
 //!   * `1e100.to_json` is `1e+100`, not `1.0e+100`. The placement rule is in
 //!     [`float_text`].
 //!
@@ -35,12 +34,19 @@ pub(super) struct State {
     pub array_nl: String,
     pub allow_nan: bool,
     pub ascii_only: bool,
+    /// Escape what could close a `<script>` element or open a comment in one.
     pub script_safe: bool,
+    /// Refuse anything JSON has no form for, rather than call `to_json`.
+    pub strict: bool,
+    pub allow_duplicate_key: bool,
+    /// Canonical output, RFC 8785: numbers and key order as it lays down.
+    pub rfc8785: bool,
+    /// What `strict` offers an unsupported value to before it refuses.
+    pub as_json: Option<RubyValue>,
     /// `None` = unbounded. The default is 100, and it is the cycle guard.
     pub max_nesting: Option<i64>,
     /// `sort_keys`: a one-argument Proc handed each object, whose answer is
-    /// emitted instead. `sort_keys: true` resolves to the default transform
-    /// (`hash.sort.to_h`) in the Ruby half, so only a Proc ever arrives here.
+    /// emitted instead. `true` is [`default_sort`].
     pub sort_keys: Option<RubyValue>,
     pub(super) depth: i64,
 }
@@ -56,6 +62,10 @@ impl Default for State {
             allow_nan: false,
             ascii_only: false,
             script_safe: false,
+            strict: false,
+            allow_duplicate_key: false,
+            rfc8785: false,
+            as_json: None,
             max_nesting: Some(100),
             sort_keys: None,
             depth: 0,
@@ -64,14 +74,27 @@ impl Default for State {
 }
 
 impl State {
-    /// The four options `pretty_generate` sets, and nothing else.
-    pub(super) fn pretty() -> State {
-        State {
-            indent: "  ".to_string(),
-            space: " ".to_string(),
-            object_nl: "\n".to_string(),
-            array_nl: "\n".to_string(),
-            ..State::default()
+    /// `rfc8785` fixes the layout, so an option that would change it is an
+    /// error rather than ignored.
+    pub(super) fn check_rfc8785(&self) -> Result<(), Signal> {
+        if !self.rfc8785 {
+            return Ok(());
+        }
+        let set = [
+            ("indent", !self.indent.is_empty()),
+            ("space", !self.space.is_empty()),
+            ("space_before", !self.space_before.is_empty()),
+            ("object_nl", !self.object_nl.is_empty()),
+            ("array_nl", !self.array_nl.is_empty()),
+            ("ascii_only", self.ascii_only),
+            ("script_safe", self.script_safe),
+            ("allow_nan", self.allow_nan),
+        ];
+        match set.iter().find(|(_, on)| *on) {
+            Some((name, _)) => Err(crate::builtins::arg_error!(
+                "{name} cannot be used with rfc8785"
+            )),
+            None => Ok(()),
         }
     }
 
@@ -86,8 +109,9 @@ impl State {
             Some(max) if self.depth > max => Err(raise_error(
                 "JSON::NestingError",
                 format!(
-                    "nesting of {max} is too deep. Did you try to serialize objects with \
-                     circular references?"
+                    "nesting of {} is too deep. Did you try to serialize objects with \
+                     circular references?",
+                    self.depth
                 ),
             )),
             _ => Ok(()),
@@ -95,11 +119,17 @@ impl State {
     }
 
     fn item_prefix(&self, nl: &str) -> String {
-        format!("{nl}{}", self.indent.repeat(self.depth.max(0) as usize))
+        match nl {
+            "" => String::new(),
+            _ => format!("{nl}{}", self.indent.repeat(self.depth.max(0) as usize)),
+        }
     }
 
     fn close_prefix(&self, nl: &str) -> String {
-        format!("{nl}{}", self.indent.repeat((self.depth - 1).max(0) as usize))
+        match nl {
+            "" => String::new(),
+            _ => format!("{nl}{}", self.indent.repeat((self.depth - 1).max(0) as usize)),
+        }
     }
 }
 
@@ -150,11 +180,20 @@ fn container_id(v: &RubyValue) -> Option<usize> {
 /// refused at the point it closes rather than thousands of levels later.
 /// The message names circular references, because that is exactly what it
 /// found.
-pub(super) fn generate_into(v: &RubyValue, st: &mut State, out: &mut String) -> Result<(), Signal> {
+///
+/// Without `fallback`, `v` itself is written by its core type even when its
+/// class is a subclass of one; what it holds never is.
+pub(super) fn generate_into(
+    v: &RubyValue,
+    st: &mut State,
+    fallback: bool,
+    out: &mut String,
+) -> Result<(), Signal> {
     // The containers currently open, innermost last -- this value's own
     // ancestry, and the only thing a cycle can repeat.
     let mut open: Vec<usize> = Vec::new();
-    let mut work: Vec<Step> = vec![Step::Value(v.clone())];
+    let mut work: Vec<Step> = Vec::new();
+    emit_one(v, fallback, st, out, &mut open, &mut work)?;
     while let Some(step) = work.pop() {
         match step {
             Step::Text(text) => out.push_str(&text),
@@ -169,7 +208,7 @@ pub(super) fn generate_into(v: &RubyValue, st: &mut State, out: &mut String) -> 
                 out.push(':');
                 out.push_str(&st.space);
             }
-            Step::Value(v) => emit_one(&v, st, out, &mut open, &mut work)?,
+            Step::Value(v) => emit_one(&v, true, st, out, &mut open, &mut work)?,
         }
     }
     Ok(())
@@ -178,47 +217,61 @@ pub(super) fn generate_into(v: &RubyValue, st: &mut State, out: &mut String) -> 
 /// One value: a scalar written out, a container expanded onto `work`.
 fn emit_one(
     v: &RubyValue,
+    fallback: bool,
     st: &mut State,
     out: &mut String,
     open: &mut Vec<usize>,
     work: &mut Vec<Step>,
 ) -> Result<(), Signal> {
     // A container that is already open is its own ancestor, which is a
-    // cycle. Asked ONLY when there is no depth limit, and the order matters:
-    // with a limit set, ruby reports `nesting of N is too deep` and so must
-    // zeo, because the limit is what it hits first. Checking ancestry
-    // unconditionally reported the cycle at depth 2 and changed the answer
-    // for every `JSON.generate(cyclic)` -- caught by
-    // `tests/probe_roundtrip.rb`, which compares against ruby row by row.
+    // cycle. Asked ONLY when there is no depth limit: with one set ruby
+    // reports the limit, because that is what it hits first.
     if st.max_nesting.is_none()
         && let Some(id) = container_id(v)
         && open.contains(&id)
     {
         return Err(raise_error(
-            "JSON::NestingError",
-            "circular reference: this object contains itself".to_string(),
+            "SystemStackError",
+            "stack level too deep".to_string(),
         ));
     }
     match v {
         RubyValue::Nil => out.push_str("null"),
         RubyValue::Bool(true) => out.push_str("true"),
         RubyValue::Bool(false) => out.push_str("false"),
+        RubyValue::Int(_) | RubyValue::BigInt(_) if st.rfc8785 => canonical_number(v, out)?,
         RubyValue::Int(_) | RubyValue::BigInt(_) => out.push_str(&v.to_display_string()),
-        RubyValue::Float(f) => {
-            if !f.is_finite() && !st.allow_nan {
-                return Err(raise_error(
-                    "JSON::GeneratorError",
-                    format!("{} not allowed in JSON", v.to_display_string()),
-                ));
+        RubyValue::Float(f) if !f.is_finite() && !st.allow_nan => {
+            if let Some(cast) = as_json(st, v, false)?
+                && !crate::builtins::weak::same_object(&cast, v)
+            {
+                return emit_one(&cast, true, st, out, open, work);
             }
-            out.push_str(&float_text(*f));
+            return Err(refused(
+                format!("{} not allowed in JSON", v.to_display_string()),
+                v,
+            ));
         }
-        RubyValue::Str(s) => {
-            let text = string_text(s)?;
-            escape_into(&text, st, out);
+        RubyValue::Float(_) if st.rfc8785 => canonical_number(v, out)?,
+        RubyValue::Float(f) => out.push_str(&float_text(*f)),
+        RubyValue::Str(s) if !fallback || v.class_id() == zeo_abi::STRING_CLASS => {
+            match string_text(s) {
+                Ok(text) => escape_into(&text, st, out),
+                Err(e) => match as_json(st, v, false)? {
+                    Some(RubyValue::Str(cast)) if !std::sync::Arc::ptr_eq(&cast, s) => {
+                        escape_into(&string_text(&cast)?, st, out);
+                    }
+                    Some(cast) if !crate::builtins::weak::same_object(&cast, v) => {
+                        return emit_one(&cast, true, st, out, open, work);
+                    }
+                    _ => return Err(e),
+                },
+            }
         }
-        RubyValue::Symbol(sym) => escape_into(&sym.name(), st, out),
-        RubyValue::Array(a) => {
+        RubyValue::Symbol(sym) if st.strict || !has_own_to_json(v) => {
+            escape_into(&sym.name(), st, out);
+        }
+        RubyValue::Array(a) if !fallback || v.class_id() == zeo_abi::ARRAY_CLASS => {
             let items = a.lock().clone();
             st.enter()?;
             let id = container_id(v).expect("an Array has an identity");
@@ -243,25 +296,34 @@ fn emit_one(
             steps.push(Step::Leave(id));
             work.extend(steps.into_iter().rev());
         }
-        RubyValue::Hash(h) => {
+        RubyValue::Hash(h) if !fallback || v.class_id() == zeo_abi::HASH_CLASS => {
             // `sort_keys` reorders the object before anything is written, and
             // the answer replaces it wholesale -- so a transform may drop or
             // add entries, which is what makes it more than a comparator.
-            let pairs = match &st.sort_keys {
-                Some(f) => {
-                    let sorted = crate::dispatch::send_value(
-                        f,
-                        crate::Symbol::intern("call"),
-                        std::slice::from_ref(v),
-                        None,
-                    )?;
-                    match &sorted {
-                        RubyValue::Hash(s) => crate::collections::hash_pairs(s),
-                        _ => crate::collections::hash_pairs(h),
-                    }
+            let sorted = match (&st.sort_keys, st.rfc8785) {
+                (_, true) => {
+                    let as_json = st.as_json.clone().unwrap_or(RubyValue::Nil);
+                    let args = [v.clone(), RubyValue::Bool(st.strict), as_json];
+                    Some(ask_state("__rfc8785_sort", &args)?)
                 }
-                None => crate::collections::hash_pairs(h),
+                (Some(f), false) => Some(call(f, std::slice::from_ref(v))?),
+                (None, false) => None,
             };
+            let pairs = match &sorted {
+                None => crate::collections::hash_pairs(h),
+                Some(RubyValue::Hash(s)) => crate::collections::hash_pairs(s),
+                Some(other) => {
+                    return Err(crate::builtins::type_error!(
+                        "wrong argument type {} (expected Hash)",
+                        crate::builtins::class_name_of(other)
+                    ));
+                }
+            };
+            if !st.allow_duplicate_key && mixes_keys(&pairs) {
+                let json = RubyValue::Class(zeo_abi::JSON_MODULE);
+                let check = crate::Symbol::intern("on_mixed_keys_hash");
+                crate::dispatch::send_value(&json, check, &[sorted.unwrap_or(v.clone())], None)?;
+            }
             st.enter()?;
             let id = container_id(v).expect("a Hash has an identity");
             open.push(id);
@@ -284,6 +346,23 @@ fn emit_one(
             steps.push(Step::Leave(id));
             work.extend(steps.into_iter().rev());
         }
+        other if st.strict => {
+            if is_fragment(other) {
+                let json = crate::Symbol::intern("json");
+                return splice(&crate::dispatch::send_value(other, json, &[], None)?, out);
+            }
+            let cast = as_json(st, other, false)?;
+            match cast {
+                Some(cast) if json_native(&cast) => {
+                    return emit_one(&cast, true, st, out, open, work);
+                }
+                cast => {
+                    let v = cast.as_ref().unwrap_or(other);
+                    let class = class_text(v);
+                    return Err(refused(format!("{class} not allowed in JSON"), v));
+                }
+            }
+        }
         // Ruby asks an OBJECT to encode itself, HANDING IT THE STATE, and
         // splices what comes back verbatim.
         //
@@ -293,18 +372,128 @@ fn emit_one(
         // is laid out like everything around it. `JSON::Fragment` is the
         // other half of the same rule: it IGNORES the state, which is what
         // makes a fragment keep its own formatting.
-        RubyValue::Object(_) => {
+        other if container_id(other).is_some()
+            || matches!(other, RubyValue::Str(_))
+            || has_own_to_json(other) =>
+        {
             let arg = state_object(st)?;
-            let encoded =
-                crate::dispatch::send_value(v, crate::Symbol::intern("to_json"), &[arg], None)?;
-            match encoded {
-                RubyValue::Str(text) => out.push_str(&string_text(&text)?),
-                other => escape_into(&other.to_display_string(), st, out),
-            }
+            let to_json = crate::Symbol::intern("to_json");
+            splice(&crate::dispatch::send_value(other, to_json, &[arg], None)?, out)?;
         }
-        other => escape_into(&other.to_display_string(), st, out),
+        // The one every object inherits writes its `to_s` as a String.
+        other => {
+            let to_s = crate::Symbol::intern("to_s");
+            let text = crate::dispatch::send_value(other, to_s, &[], None)?;
+            escape_into(&string_text(&crate::builtins::convert::to_rstr(&text)?)?, st, out);
+        }
     }
     Ok(())
+}
+
+/// Text somebody else encoded, as it stands.
+fn splice(encoded: &RubyValue, out: &mut String) -> Result<(), Signal> {
+    match encoded {
+        RubyValue::Str(text) => {
+            out.push_str(&string_text(text)?);
+            Ok(())
+        }
+        other => Err(crate::builtins::type_error!(
+            "wrong argument type {} (expected String)",
+            crate::builtins::class_name_of(other)
+        )),
+    }
+}
+
+/// Whether `strict` can write `v` without asking `as_json` a second time.
+fn json_native(v: &RubyValue) -> bool {
+    match v {
+        RubyValue::Nil
+        | RubyValue::Bool(_)
+        | RubyValue::Int(_)
+        | RubyValue::BigInt(_)
+        | RubyValue::Float(_)
+        | RubyValue::Symbol(_) => true,
+        RubyValue::Str(_) => v.class_id() == zeo_abi::STRING_CLASS,
+        RubyValue::Array(_) => v.class_id() == zeo_abi::ARRAY_CLASS,
+        RubyValue::Hash(_) => v.class_id() == zeo_abi::HASH_CLASS,
+        other => is_fragment(other),
+    }
+}
+
+fn is_fragment(v: &RubyValue) -> bool {
+    matches!(v, RubyValue::Object(_))
+        && crate::dispatch::class_id_by_name("JSON::Fragment") == Some(v.class_id())
+}
+
+/// Whether `v`'s class writes a `to_json` of its own, rather than inheriting
+/// the one the library gives every object.
+fn has_own_to_json(v: &RubyValue) -> bool {
+    let owner = crate::dispatch::method_owner(v.class_id(), crate::Symbol::intern("to_json"));
+    owner.is_some()
+        && owner != crate::dispatch::class_id_by_name("JSON::GeneratorMethods")
+}
+
+/// Whether two of an object's keys could write the same text.
+fn mixes_keys(pairs: &[(RubyValue, RubyValue)]) -> bool {
+    let strings = matches!(pairs.first(), Some((RubyValue::Str(_), _)));
+    !pairs.iter().all(|(k, _)| match k {
+        RubyValue::Str(_) => strings,
+        RubyValue::Symbol(_) => !strings,
+        _ => false,
+    })
+}
+
+fn call(f: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, Signal> {
+    crate::dispatch::send_value(f, crate::Symbol::intern("call"), args, None)
+}
+
+/// `as_json`'s answer for a value `strict` cannot write, when there is one to
+/// ask.
+fn as_json(st: &State, v: &RubyValue, is_key: bool) -> Result<Option<RubyValue>, Signal> {
+    match &st.as_json {
+        Some(f) if st.strict => call(f, &[v.clone(), RubyValue::Bool(is_key)]).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// A GeneratorError carrying the value it is about.
+fn refused(msg: String, about: &RubyValue) -> Signal {
+    let sig = raise_error("JSON::GeneratorError", msg);
+    if let Signal::Raise(exc) = &sig
+        && let Err(e) = crate::dispatch::ivar_set_dyn(exc, "invalid_object", about.clone())
+    {
+        return e;
+    }
+    sig
+}
+
+/// The class a refusal names: a class's or module's own is its singleton.
+fn class_text(v: &RubyValue) -> String {
+    match v {
+        RubyValue::Class(_) => format!("#<Class:{}>", v.to_display_string()),
+        _ => crate::builtins::class_name_of(v),
+    }
+}
+
+/// One of the helpers the Ruby half keeps on `JSON::State`.
+fn ask_state(name: &str, args: &[RubyValue]) -> Result<RubyValue, Signal> {
+    let Some(cid) = crate::dispatch::class_id_by_name("JSON::Ext::Generator::State") else {
+        return Err(raise_error(
+            "NameError",
+            "uninitialized constant JSON::State".to_string(),
+        ));
+    };
+    let state = RubyValue::Class(cid);
+    crate::dispatch::send_value(&state, crate::Symbol::intern(name), args, None)
+}
+
+/// The transform `sort_keys: true` stands for.
+pub(super) fn default_sort() -> Result<RubyValue, Signal> {
+    ask_state("__default_sort", &[])
+}
+
+fn canonical_number(v: &RubyValue, out: &mut String) -> Result<(), Signal> {
+    splice(&ask_state("__rfc8785_number", std::slice::from_ref(v))?, out)
 }
 
 /// This state as a `JSON::State`, for the `obj.to_json(state)` protocol.
@@ -313,6 +502,7 @@ fn emit_one(
 /// code reads `state.indent` and friends -- and because the DEPTH has to
 /// travel, or a nested `to_json` would restart its indentation at zero.
 fn state_object(st: &State) -> Result<RubyValue, Signal> {
+    let maybe = |v: &Option<RubyValue>| v.clone().unwrap_or(RubyValue::Bool(false));
     let pairs = vec![
         (sym("indent"), str_val(&st.indent)),
         (sym("space"), str_val(&st.space)),
@@ -322,24 +512,21 @@ fn state_object(st: &State) -> Result<RubyValue, Signal> {
         (sym("allow_nan"), RubyValue::Bool(st.allow_nan)),
         (sym("ascii_only"), RubyValue::Bool(st.ascii_only)),
         (sym("script_safe"), RubyValue::Bool(st.script_safe)),
+        (sym("strict"), RubyValue::Bool(st.strict)),
+        (
+            sym("allow_duplicate_key"),
+            RubyValue::Bool(st.allow_duplicate_key),
+        ),
+        (sym("rfc8785"), RubyValue::Bool(st.rfc8785)),
+        (sym("as_json"), maybe(&st.as_json)),
+        (sym("sort_keys"), maybe(&st.sort_keys)),
         (
             sym("max_nesting"),
-            match st.max_nesting {
-                Some(n) => RubyValue::Int(n),
-                None => RubyValue::Bool(false),
-            },
+            RubyValue::Int(st.max_nesting.unwrap_or(0)),
         ),
         (sym("depth"), RubyValue::Int(st.depth)),
     ];
-    let opts = RubyValue::Hash(crate::collections::hash_new(pairs));
-    let Some(cid) = crate::runtime_meta::runtime_class_id_by_name("JSON::State") else {
-        // The gem's Ruby half is what defines `JSON::State`, and a native
-        // generate cannot run before that file has. Answering the bare
-        // options Hash keeps a `to_json(state)` working either way.
-        return Ok(opts);
-    };
-    let cls = RubyValue::Class(cid);
-    crate::dispatch::send_value(&cls, crate::Symbol::intern("new"), &[opts], None)
+    ask_state("new", &[RubyValue::Hash(crate::collections::hash_new(pairs))])
 }
 
 fn sym(name: &str) -> RubyValue {
@@ -351,47 +538,104 @@ fn str_val(text: &str) -> RubyValue {
 }
 
 /// A Hash key. CRuby stringifies whatever it is (a Symbol key becomes its
-/// name), and only then escapes.
+/// name), and only then escapes; under `strict` only those two are keys.
 fn key_into(k: &RubyValue, st: &State, out: &mut String) -> Result<(), Signal> {
     match k {
-        RubyValue::Str(s) => escape_into(&string_text(s)?, st, out),
-        other => escape_into(&other.to_display_string(), st, out),
+        RubyValue::Str(s) if v_is_plain_string(k) => match string_text(s) {
+            Ok(text) => escape_into(&text, st, out),
+            Err(e) => match as_json(st, k, false)? {
+                Some(RubyValue::Str(cast)) => escape_into(&string_text(&cast)?, st, out),
+                _ => return Err(e),
+            },
+        },
+        RubyValue::Symbol(name) => escape_into(&name.name(), st, out),
+        other if st.strict && !matches!(other, RubyValue::Str(_)) => {
+            match as_json(st, other, true)? {
+                Some(cast @ (RubyValue::Str(_) | RubyValue::Symbol(_))) => {
+                    return key_into(&cast, st, out);
+                }
+                cast => {
+                    let v = cast.as_ref().unwrap_or(other);
+                    let class = class_text(v);
+                    return Err(refused(
+                        format!("{class} not allowed as object key in JSON"),
+                        v,
+                    ));
+                }
+            }
+        }
+        other => {
+            let to_s = crate::Symbol::intern("to_s");
+            let text = crate::dispatch::send_value(other, to_s, &[], None)?;
+            escape_into(&string_text(&crate::builtins::convert::to_rstr(&text)?)?, st, out);
+        }
     }
     Ok(())
 }
 
-/// A Ruby String's text, refusing what JSON cannot carry.
+fn v_is_plain_string(v: &RubyValue) -> bool {
+    v.class_id() == zeo_abi::STRING_CLASS
+}
+
+/// `text.encode(Encoding::UTF_8)`.
+pub(super) fn encode_utf8(text: &RubyValue) -> Result<RubyValue, Signal> {
+    let target = str_val("UTF-8");
+    crate::dispatch::send_value(text, crate::Symbol::intern("encode"), &[target], None)
+}
+
+/// A Ruby String's text as UTF-8, refusing what JSON cannot carry.
 ///
 /// Two different refusals, and the gem words them differently: text tagged
 /// UTF-8 that is not valid UTF-8 is `source sequence is illegal/malformed
-/// utf-8`, while a BINARY string with a high byte fails as a TRANSCODE and
-/// names the byte and both encodings.
+/// utf-8`, while any other encoding fails as a TRANSCODE and carries that
+/// error's own words.
 fn string_text(s: &crate::collections::RStr) -> Result<String, Signal> {
-    let g = s.lock();
-    let bytes = g.bytes();
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        return Ok(text.to_string());
+    let whole = RubyValue::Str(s.clone());
+    {
+        let g = s.lock();
+        let bytes = g.bytes();
+        let enc = g.encoding();
+        let utf8 = enc == crate::encoding::UTF_8;
+        if (utf8 || bytes.is_ascii() && enc.ascii_compatible())
+            && let Ok(text) = std::str::from_utf8(bytes)
+        {
+            return Ok(text.to_string());
+        }
+        if utf8 {
+            return Err(refused(
+                "source sequence is illegal/malformed utf-8".to_string(),
+                &whole,
+            ));
+        }
     }
-    let enc = g.encoding();
-    if enc == crate::encoding::ASCII_8BIT {
-        let bad = bytes
-            .iter()
-            .find(|b| **b >= 0x80)
-            .map_or(String::new(), |b| format!("\\x{b:02X}"));
-        return Err(raise_error(
-            "JSON::GeneratorError",
-            format!("\"{bad}\" from ASCII-8BIT to UTF-8"),
-        ));
+    match encode_utf8(&whole) {
+        Ok(text) => {
+            let text = crate::builtins::convert::to_rstr(&text)?;
+            let text = text.lock();
+            Ok(text.to_utf8_lossy().into_owned())
+        }
+        Err(Signal::Raise(e)) => {
+            let message = crate::Symbol::intern("message");
+            let text = crate::dispatch::send_value(&e, message, &[], None)?;
+            Err(refused(text.to_display_string(), &whole))
+        }
+        Err(other) => Err(other),
     }
-    Err(raise_error(
-        "JSON::GeneratorError",
-        "source sequence is illegal/malformed utf-8".to_string(),
-    ))
+}
+
+/// `script_safe` writes a `<` as an escape where a browser would read a
+/// script tag or a comment opening, whatever the letters' case.
+fn opens_markup(rest: &str) -> bool {
+    let tag = |name: &str| {
+        rest.get(..name.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(name))
+    };
+    tag("<script") || tag("</script") || tag("<!--")
 }
 
 fn escape_into(s: &str, st: &State, out: &mut String) {
     out.push('"');
-    for c in s.chars() {
+    for (i, c) in s.char_indices() {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
@@ -400,16 +644,12 @@ fn escape_into(s: &str, st: &State, out: &mut String) {
             '\t' => out.push_str("\\t"),
             '\u{08}' => out.push_str("\\b"),
             '\u{0c}' => out.push_str("\\f"),
-            '/' if st.script_safe => out.push_str("\\/"),
+            '<' if st.script_safe && opens_markup(&s[i..]) => out.push_str("\\u003c"),
             c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c if st.ascii_only && !c.is_ascii() => {
-                let cp = c as u32;
-                if cp > 0xFFFF {
-                    let v = cp - 0x10000;
-                    out.push_str(&format!("\\u{:04x}", 0xD800 + (v >> 10)));
-                    out.push_str(&format!("\\u{:04x}", 0xDC00 + (v & 0x3FF)));
-                } else {
-                    out.push_str(&format!("\\u{cp:04x}"));
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
                 }
             }
             c => out.push(c),
@@ -493,6 +733,7 @@ mod tests {
     fn a_layout_prefixes_items_and_the_closer_differently() {
         let mut st = State {
             indent: "--".to_string(),
+            array_nl: "\n".to_string(),
             ..State::default()
         };
         let mut out = String::new();
@@ -500,16 +741,20 @@ mod tests {
             RubyValue::Int(1),
             RubyValue::Int(2),
         ]));
-        generate_into(&a, &mut st, &mut out).unwrap();
-        assert_eq!(out, "[--1,--2]");
+        generate_into(&a, &mut st, true, &mut out).unwrap();
+        assert_eq!(out, "[\n--1,\n--2\n]");
     }
 
     #[test]
     fn an_empty_container_gets_no_layout() {
-        let mut st = State::pretty();
+        let mut st = State {
+            indent: "  ".to_string(),
+            array_nl: "\n".to_string(),
+            ..State::default()
+        };
         let mut out = String::new();
         let a = RubyValue::Array(crate::collections::array_new(vec![]));
-        generate_into(&a, &mut st, &mut out).unwrap();
+        generate_into(&a, &mut st, true, &mut out).unwrap();
         assert_eq!(out, "[]");
     }
 
@@ -523,7 +768,7 @@ mod tests {
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let mut st = st;
             let mut out = String::new();
-            generate_into(&v, &mut st, &mut out).is_err()
+            generate_into(&v, &mut st, true, &mut out).is_err()
         }));
         std::panic::set_hook(hush);
         out.unwrap_or(true)
@@ -575,7 +820,7 @@ mod tests {
             ..State::default()
         };
         let mut out = String::new();
-        generate_into(&RubyValue::Array(inner), &mut st, &mut out)
+        generate_into(&RubyValue::Array(inner), &mut st, true, &mut out)
             .expect("a deep document emits");
         assert_eq!(out.matches('[').count(), 3_001);
         assert!(out.ends_with(&"]".repeat(3_001)));
@@ -608,7 +853,7 @@ mod tests {
                 ..State::default()
             };
             let mut out = String::new();
-            generate_into(&RubyValue::Float(f), &mut st, &mut out).unwrap();
+            generate_into(&RubyValue::Float(f), &mut st, true, &mut out).unwrap();
             assert!(!out.is_empty());
         }
     }

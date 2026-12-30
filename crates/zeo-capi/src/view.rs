@@ -8,14 +8,14 @@
 //! the object on every reach wherever it does not. A field zeo has no answer
 //! for is zero, and the accessor named for it raises.
 //!
-//! That is one rule for all eight structs, and it is why upstream's own
-//! `RSTRING_PTR`, `RARRAY_AREF`, `ROBJECT_FIELDS`, `RREGEXP_SRC`,
+//! That is one rule for all seven structs, and it is why upstream's own
+//! `RSTRING_PTR`, `RARRAY_AREF`, `RREGEXP_SRC`,
 //! `RMATCH_REGS`, `DATA_PTR` and `RTYPEDDATA_DATA` are unpatched code again:
 //! each reads a field, and the field is there.
 //!
 //! # Aliased, and refilled
 //!
-//! [`rb_zeo_rdata`] and [`rb_zeo_rtypeddata`] alias. The cell they answer
+//! [`rb_zeo_rtypeddata`] aliases. The cell it answers
 //! lives inside the [`super::data::CData`], so `RTYPEDDATA(o)->data = p`
 //! writes the object's ONE slot and cannot go stale. That is what date's
 //! `d_lite_marshal_load` does after a `ruby_xrealloc`, and it is the reason
@@ -152,82 +152,60 @@ crate::cext_fn! {
         }))
     }
 
-    /// `ROBJECT(obj)`. `as.heap.fields` names a materialized run of the
-    /// object's instance variables, in `instance_variables` order, so
-    /// upstream's `ROBJECT_FIELDS` reads them. zeo sets ::ROBJECT_HEAP so
-    /// that arm is the one taken.
+    /// `ROBJECT(obj)`. `as.ary` starts a materialized run of the object's
+    /// instance variables, in `instance_variables` order.
     ///
-    /// A store through the run does not reach the object. Nothing in the
-    /// 23-gem census calls `ROBJECT_FIELDS` at all.
+    /// A store through the run does not reach the object. MRI 4.1 dropped
+    /// `ROBJECT_FIELDS`, so nothing upstream reads the run any more.
     fn rb_zeo_robject(obj: Value) -> *mut mri::RObject {
-        let fields = ivar_projection(obj)?;
-        let key = key_of(obj)?;
-        // The run outlives the view because it rides in the same block: the
-        // C-visible struct comes first and the `Vec` behind it is Rust's.
-        let block = mint(key, ObjectBlock {
-            o: mri::RObject {
-                basic: basic_of(obj),
-                as_: mri::RObjectPayload {
-                    heap: mri::RObjectHeap { fields: std::ptr::null_mut() },
-                },
-            },
-            fields,
-        });
+        let basic = basic_of(obj);
+        let mut words = vec![basic.flags, basic.klass];
+        words.extend(ivar_projection(obj)?);
+        // `struct RObject` holds one slot at least.
+        words.resize(words.len().max(3), 0);
+        let block = mint(key_of(obj)?, ObjectBlock(words));
         // SAFETY: `block` is the boxed view just minted, and nothing else
         // holds a reference to it.
-        unsafe {
-            (*block).o.as_.heap.fields = (*block).fields.as_mut_ptr();
-            Ok(std::ptr::from_mut(&mut (*block).o))
-        }
+        Ok(unsafe { (*block).0.as_mut_ptr().cast() })
     }
 
-    /// `RREGEXP(obj)`. `src` is the pattern String and `usecnt` is a real
-    /// word in the view. `ptr` stays zero: ::RREGEXP_PTR raises rather than
-    /// hand out the compiled pattern, which zeo's own engine owns and may
-    /// recompile.
+    /// `RREGEXP(obj)`. `src` is the pattern String. The variants stay zero
+    /// and `RREGEXP_PTR` raises, because zeo's own engine owns the compiled
+    /// pattern and may recompile it.
     fn rb_zeo_rregexp(obj: Value) -> *mut mri::RRegexp {
         let re = unsafe { super::convert::value_of(obj) };
         let src = super::convert::to_value(&super::object::send(&re, "source", &[])?)?;
-        let key = key_of(obj)?;
-        // `usecnt` is the one field an extension increments, so it must
-        // survive the refill rather than be reset by it.
-        let usecnt = VIEWS.with_borrow(|views| {
-            let id = TypeId::of::<mri::RRegexp>();
-            views
-                .iter()
-                .find(|(i, k, _)| *i == id && *k == key)
-                .and_then(|(_, _, s)| s.downcast_ref::<mri::RRegexp>())
-                .map_or(0, |r| r.usecnt)
-        });
-        Ok(mint(key, mri::RRegexp {
+        Ok(mint(key_of(obj)?, mri::RRegexp {
             basic: basic_of(obj),
-            ptr: std::ptr::null_mut(),
             src: src as mri::VALUE,
-            usecnt,
+            variants: std::ptr::null_mut(),
         }))
     }
 
-    /// `RMATCH(obj)`. The block carries the `struct RMatch` and, right
-    /// behind it, the `rb_matchext_t` that ::RMATCH_EXT walks onto -- so
-    /// upstream's `RMATCH_REGS` reads real registers, filled from the
-    /// MatchData's own group offsets.
+    /// `RMATCH(obj)`. `as.onig` holds real registers, filled from the
+    /// MatchData's own group offsets, so upstream's `RMATCH_REGS` reads them
+    /// as it stands.
     fn rb_zeo_rmatch(obj: Value) -> *mut mri::RMatch {
         let m = unsafe { super::convert::value_of(obj) };
         let str_v = super::convert::to_value(&super::object::send(&m, "string", &[])?)?;
         let re_v = super::convert::to_value(&super::object::send(&m, "regexp", &[])?)?;
         let (beg, end) = group_offsets(&m)?;
-        let key = key_of(obj)?;
-        let block = mint(key, MatchBlock {
+        let n = beg.len() as c_int;
+        let block = mint(key_of(obj)?, MatchBlock {
             m: mri::RMatch {
                 basic: basic_of(obj),
                 str_: str_v as mri::VALUE,
                 regexp: re_v as mri::VALUE,
+                char_offset_num_allocated: 0,
+                char_offset: std::ptr::null_mut(),
+                num_regs: n,
+                capa: n,
+                as_: mri::RMatchRegs {
+                    // SAFETY: plain data; the members the next step does not
+                    // set are pointers and counts a zero leaves unset.
+                    onig: unsafe { std::mem::zeroed() },
+                },
             },
-            // SAFETY: `rb_matchext_t` is plain data, and the members this
-            // does not go on to set -- `char_offset`, and the capture
-            // history root where onigmo carries one -- are pointers and
-            // counts a zero leaves correctly unset.
-            ext: unsafe { std::mem::zeroed() },
             beg,
             end,
         });
@@ -237,20 +215,18 @@ crate::cext_fn! {
         // SAFETY: `block` is the boxed view just minted, and nothing else
         // holds a reference to it.
         unsafe {
-            let n = (*block).beg.len() as c_int;
-            (*block).ext.regs.allocated = n;
-            (*block).ext.regs.num_regs = n;
-            (*block).ext.regs.beg = (*block).beg.as_mut_ptr();
-            (*block).ext.regs.end = (*block).end.as_mut_ptr();
+            (*block).m.as_.onig.allocated = n;
+            (*block).m.as_.onig.num_regs = n;
+            (*block).m.as_.onig.beg = (*block).beg.as_mut_ptr();
+            (*block).m.as_.onig.end = (*block).end.as_mut_ptr();
             Ok(std::ptr::from_mut(&mut (*block).m))
         }
     }
 
-    /// `RDATA(obj)`: the object's own cell, read as the untyped shape. MRI
-    /// puts `data` at the same offset in both structs, which is why one cell
-    /// serves both.
-    fn rb_zeo_rdata(obj: Value) -> *mut mri::RData {
-        Ok(data_cell(obj)?.cast())
+    /// `rb_match_ensure_onig`, which `RMATCH_REGS` calls before it reads
+    /// `as.onig`. The view [`rb_zeo_rmatch`] answers is always that shape.
+    fn rb_match_ensure_onig(_m: Value) -> () {
+        Ok(())
     }
 
     /// `RTYPEDDATA(obj)`: the object's own cell. `data` is the object's ONE
@@ -278,37 +254,37 @@ crate::cext_fn! {
     }
 }
 
-/// `struct RObject` plus the run of `VALUE`s its `as.heap.fields` points at.
-/// `#[repr(C)]` and this field order are load-bearing only for `o`, which is
-/// what C sees; `fields` is Rust's and sits behind it.
-#[repr(C)]
-struct ObjectBlock {
-    o: mri::RObject,
-    fields: Vec<mri::VALUE>,
-}
+/// The words of a `struct RObject`: the two of its `RBasic`, then one per
+/// instance variable where `as.ary` begins.
+struct ObjectBlock(Vec<mri::VALUE>);
 
-/// `struct RMatch` and, contiguously, the `rb_matchext_t` that
-/// `RMATCH_EXT(m)` reaches by adding `sizeof(struct RMatch)`. The two must
-/// stay adjacent and in this order.
+/// `struct RMatch` and the registers its `as.onig` points at. `#[repr(C)]`
+/// and this field order are load-bearing only for `m`, which is what C sees.
 #[repr(C)]
 struct MatchBlock {
     m: mri::RMatch,
-    ext: mri::rb_matchext_struct,
     beg: Vec<mri::OnigPosition>,
     end: Vec<mri::OnigPosition>,
+}
+
+/// A `struct RTypedData` whose descriptor matches nothing, for a `T_DATA`
+/// with no C struct behind it.
+struct OpaqueBlock {
+    cell: mri::RTypedData,
+    ty: mri::rb_data_type_t,
+    name: std::ffi::CString,
 }
 
 /// The `CData` cell for a `T_DATA`, or the stand-in for one of the values
 /// that crosses as `T_DATA` without being a `CData`.
 fn data_cell(obj: Value) -> Result<*mut mri::RTypedData, Signal> {
     let val = unsafe { super::convert::value_of(obj) };
-    let RubyValue::Object(o) = &val else {
-        return Err(opaque_cell(obj));
-    };
-    let Some(d) = o.as_any().downcast_ref::<super::data::CData>() else {
-        return Err(opaque_cell(obj));
-    };
-    Ok(d.refill_cell(basic_of(obj)))
+    if let RubyValue::Object(o) = &val
+        && let Some(d) = o.as_any().downcast_ref::<super::data::CData>()
+    {
+        return Ok(d.refill_cell(basic_of(obj)));
+    }
+    opaque_cell(obj, &val)
 }
 
 /// `Proc`, `Thread`, `Mutex`, `Queue`, `Fiber` and `Enumerator` all cross as
@@ -319,11 +295,33 @@ fn data_cell(obj: Value) -> Result<*mut mri::RTypedData, Signal> {
 /// raises the `TypeError` a type mismatch always raises. An extension that
 /// reads `->data` past that gets NULL, which is also what MRI hands an
 /// extension reaching into an object whose internals it was never given.
-fn opaque_cell(_obj: Value) -> Signal {
-    zeo_rt::builtins::not_impl_error!(
-        "this object crosses as T_DATA but carries no C struct; \
-         TypedData_Get_Struct on it raises, as a type mismatch does on MRI"
-    )
+fn opaque_cell(obj: Value, val: &RubyValue) -> Result<*mut mri::RTypedData, Signal> {
+    let name = std::ffi::CString::new(zeo_rt::builtins::class_name_of(val)).unwrap_or_default();
+    let block = mint(
+        key_of(obj)?,
+        OpaqueBlock {
+            cell: mri::RTypedData {
+                basic: basic_of(obj),
+                fields_obj: super::value::Q_NIL as mri::VALUE,
+                type_: 0,
+                data: std::ptr::null_mut(),
+            },
+            // SAFETY: plain data, and a descriptor of zeroes names no
+            // functions, no parent and no flags.
+            ty: unsafe { std::mem::zeroed() },
+            name,
+        },
+    );
+    // The cell points INTO the block, so it can only be filled once the
+    // block sits at its final address.
+    //
+    // SAFETY: `block` is the boxed view just minted, and nothing else holds a
+    // reference to it.
+    unsafe {
+        (*block).ty.wrap_struct_name = (*block).name.as_ptr();
+        (*block).cell.type_ = (&raw const (*block).ty) as mri::VALUE;
+        Ok(&raw mut (*block).cell)
+    }
 }
 
 /// The object's instance variables as a run of `VALUE`s, in

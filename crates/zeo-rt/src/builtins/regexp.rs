@@ -530,7 +530,6 @@ fn regexp_allocate() -> RubyValue {
         multiline: false,
         encoding: zeo_abi::RegexpEncoding::None,
         fixed_binary: false,
-        prepared_enc: std::sync::atomic::AtomicU8::new(u8::MAX),
         frozen: std::sync::atomic::AtomicBool::new(false),
     }))
 }

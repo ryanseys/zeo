@@ -3,7 +3,7 @@
 # CRuby makes between rubylibdir (.rb) and archdir (.so).
 Gem::Specification.new do |s|
   s.name = "prism"
-  s.version = "1.9.0"
+  s.version = "2.3.0"
   s.summary = "A parser for the Ruby programming language."
   s.require_paths = ["lib"]
 end

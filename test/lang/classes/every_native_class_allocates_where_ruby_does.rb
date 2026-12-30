@@ -89,7 +89,7 @@ UnboundMethod	TypeError: allocator undefined for UnboundMethod
 Proc	TypeError: allocator undefined for Proc
 Binding	TypeError: allocator undefined for Binding
 Module	NoMethodError: undefined method 'allocate' for class Module
-Class	ok
+Class	TypeError: allocator undefined for Class
 Thread	TypeError: allocator undefined for Thread
 Mutex	ok
 Queue	ok

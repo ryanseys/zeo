@@ -4,7 +4,7 @@
 //! `ruby_class!` table cannot: two names over one Rust body are sometimes two
 //! C functions (`Integer#ord` and `#to_i`), and two bodies here are sometimes
 //! one function there (`Array#replace` and `#initialize_copy`). So the pairs
-//! are written down, read off ruby 4.0.6 by asking every core class which of
+//! are written down, read off ruby 4.1.0 by asking every core class which of
 //! its methods are `==`. `core/method/core_aliases_are_one_method.rb` holds
 //! this file to that answer.
 
@@ -25,6 +25,7 @@ pub(crate) fn alias_of(
             (ARRAY_CLASS, "to_s") => "inspect",
             (DATA_CLASS, "to_s") => "inspect",
             (ENCODING_CLASS, "to_s") => "name",
+            (SYMBOL_CLASS, "name") => "to_s",
             (LAZY_CLASS, "force") => "to_a",
             (TRUE_CLASS | FALSE_CLASS, "inspect") => "to_s",
             (FIBER_CLASS, "inspect") => "to_s",
@@ -78,6 +79,7 @@ pub(crate) fn alias_of(
             _ => return None,
         },
         MethodKind::Singleton => match (owner, name) {
+            (DIR_CLASS, "delete" | "unlink") => "rmdir",
             (MARSHAL_MODULE, "restore") => "load",
             (PATHNAME_CLASS, "pwd") => "getwd",
             (PROCESS_GID_MODULE, "eid=") => "grant_privilege",
@@ -225,8 +227,8 @@ fn twin_of(owner: ClassId, kind: MethodKind, name: &str) -> Option<&'static str>
             _ => return None,
         },
         MethodKind::Singleton => match (owner, name) {
+            (DIR_CLASS, "delete" | "unlink") => "rmdir",
             (COMPLEX_CLASS, "rectangular") => "rect",
-            (DIR_CLASS, "rmdir" | "unlink") => "delete",
             (DIR_CLASS, "pwd") => "getwd",
             (FILE_CLASS, "unlink") => "delete",
             (FILE_CLASS, "zero?") => "empty?",
@@ -259,9 +261,8 @@ pub(crate) fn canonical(
     (owner, twin_of(owner, kind, name).unwrap_or(name))
 }
 
-/// The Enumerable method behind a Lazy `_enumerable_*` alias. `with_index` is
-/// spelled like one and is a method of Lazy's own.
+/// The method behind a Lazy `_enumerable_*` alias, which is the inherited one
+/// and not Lazy's own of the same name.
 fn eager_name(name: &'static str) -> Option<&'static str> {
     name.strip_prefix("_enumerable_")
-        .filter(|&n| n != "with_index")
 }

@@ -1,10 +1,10 @@
 # MILESTONE: rspec reports a failing and a pending example. It renders each
-# by extracting the source snippet for the line that raised, and
-# `RSpec::Support::Source#ast` does that with `require "ripper"`.
+# by extracting the source snippet for the line that raised, which
+# `RSpec::Support::Source#ast` does with ripper. A suite whose examples all pass
+# never reaches that path; `an_rspec_suite_runs.rb` holds that half.
 #
-# A suite whose examples all pass never reaches that path, which is what
-# `an_rspec_suite_runs.rb` holds. This file is the other half.
-
+# A Prism source holds its comments, and each comment holds its source.
+#@ gccheck: cycle leak: 38 objects (Prism::InlineComment x14, Prism::Location x14, Array x8, Prism::ASCIISource x2)
 require "stringio"
 real_stdout = $stdout
 $stdout = StringIO.new

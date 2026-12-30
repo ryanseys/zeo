@@ -11,7 +11,7 @@ short = RUBY_REVISION[0, 10]
 composed = "ruby #{RUBY_VERSION} (#{RUBY_RELEASE_DATE} revision #{short}) +PRISM [#{RUBY_PLATFORM}]"
 puts RUBY_DESCRIPTION == composed
 __END__
-4.0.6
+4.1.0
 ruby
 0
 /

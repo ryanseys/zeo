@@ -1,0 +1,5 @@
+# The examples of ruby/spec's core/ruby that zeo does not pass.
+# `cargo xtask spec --write core/ruby` writes this file.
+source_range/inspect_spec.rb
+  Ruby::SourceRange#inspect includes the absolute path and coordinates
+  Ruby::SourceRange#inspect uses path when absolute_path is nil

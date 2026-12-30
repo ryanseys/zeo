@@ -81,7 +81,7 @@ __END__
 [[:req, :source], [:opt, :proc], [:key, :freeze]]
 [[:req, :time], [:opt, :subsec], [:opt, :unit], [:key, :in]]
 [[:key, :target], [:key, :target_line], [:key, :target_thread]]
-[[:key, :full_mark], [:key, :immediate_mark], [:key, :immediate_sweep]]
+[[:key, :full_mark], [:key, :immediate_mark], [:key, :immediate_sweep], [:key, :global]]
 -1
 []
 0

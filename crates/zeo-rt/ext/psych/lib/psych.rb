@@ -15,12 +15,12 @@ require "psych/visitors/yaml_tree"
 require "psych/visitors/emitter"
 
 module Psych
-  # The engine version. Matches the bundled psych gemspec (5.4.0). Gems probe
+  # The engine version. Matches the bundled psych gemspec (5.5.4). Gems probe
   # `defined?(Psych::VERSION)` to tell the modern Psych from a bare-bones YAML
   # fallback (e.g. rubygems/yaml_serializer.rb) -- zeo always ships the native
   # engine, so this is always defined (and the fallback, which would define a
   # PARTIAL error hierarchy, is correctly skipped -- hence the full set below).
-  VERSION = "5.4.0"
+  VERSION = "5.5.4"
 
   # CRuby's error hierarchy (oracle-verified against ruby 4.0.5):
   # `Exception < RuntimeError`; `SyntaxError`/`DisallowedClass`/`BadAlias` under
@@ -35,6 +35,11 @@ module Psych
     attr_reader :file, :line, :column, :offset, :problem, :context
   end
   class DisallowedClass < Exception; end
+  class DisallowedInstanceVariables < Exception
+    def initialize(klass_name)
+      super("Tried to set instance variables on unspecified class: #{klass_name}")
+    end
+  end
   class BadAlias < Exception; end
   class AliasesNotEnabled < BadAlias; end
   class AnchorNotDefined < BadAlias; end

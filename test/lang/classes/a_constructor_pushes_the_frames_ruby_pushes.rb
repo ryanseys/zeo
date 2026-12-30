@@ -84,8 +84,8 @@ arity error, no initialize:
   a_constructor_pushes_the_frames_ruby_pushes.rb:56:in 'block in <main>'
 Class.new minting:
   a_constructor_pushes_the_frames_ruby_pushes.rb:59:in 'block (2 levels) in <main>'
-  a_constructor_pushes_the_frames_ruby_pushes.rb:59:in 'Class#initialize'
-  a_constructor_pushes_the_frames_ruby_pushes.rb:59:in 'Class#new'
+  a_constructor_pushes_the_frames_ruby_pushes.rb:59:in 'Class.new'
+  a_constructor_pushes_the_frames_ruby_pushes.rb:59:in 'block in <main>'
 Module.new minting:
   a_constructor_pushes_the_frames_ruby_pushes.rb:60:in 'block (2 levels) in <main>'
   a_constructor_pushes_the_frames_ruby_pushes.rb:60:in 'Module#initialize'

@@ -20,5 +20,3 @@ out = sink.value
 p [out, b.v]
 __END__
 ["payload-seen", "payload"]
-#@ stderr
-core/thread/an_unfrozen_object_sent_across_a_ractor_boundary_deep_copies.rb:12: warning: Ractor API is experimental and may change in future versions of Ruby.

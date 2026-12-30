@@ -4,16 +4,17 @@
 # identity-keyed table beside the value (`value_ivars`).
 #
 # The permanently-frozen tier is the only refusal, and it is a FrozenError
-# rather than a silent no-op: an Integer, a Symbol, `nil`, a Range.
+# rather than a silent no-op: an Integer, a Symbol, `nil`, a
+# Range, and since 4.1 every Regexp.
 
 puts "== the heap kinds accept one"
-[[], +"s", {}, proc {}, Regexp.new("x"), /x/.match("x")].each do |v|
+[[], +"s", {}, proc {}, /x/.match("x")].each do |v|
   v.instance_variable_set(:@x, 1)
   p [v.class, v.instance_variable_get(:@x), v.instance_variables, v.instance_variable_defined?(:@x)]
 end
 
 puts "== the frozen tier raises"
-[1, 1.5, :s, nil, true, (1..2), [].freeze].each do |v|
+[1, 1.5, :s, nil, true, (1..2), Regexp.new("x"), [].freeze].each do |v|
   begin
     v.instance_variable_set(:@x, 1)
   rescue => e
@@ -87,7 +88,6 @@ __END__
 [String, 1, [:@x], true]
 [Hash, 1, [:@x], true]
 [Proc, 1, [:@x], true]
-[Regexp, 1, [:@x], true]
 [MatchData, 1, [:@x], true]
 == the frozen tier raises
 Integer: FrozenError
@@ -96,6 +96,7 @@ Symbol: FrozenError
 NilClass: FrozenError
 TrueClass: FrozenError
 Range: FrozenError
+Regexp: FrozenError
 Array: FrozenError
 == assignment order, and a second write keeps its place
 [[:@b, :@a], 9]

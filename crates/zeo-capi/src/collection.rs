@@ -388,19 +388,6 @@ crate::cext_fn! {
         Ok(v)
     }
 
-    /// `rb_ary_ptr_use_start` / `_end`: the pair `RARRAY_PTR_USE` expands
-    /// to. The projection is read-only and lives until the scope pops, so
-    /// the `end` half has nothing to release -- see this module's docs for
-    /// why a store through the pointer cannot reach the Array.
-    fn rb_ary_ptr_use_start(v: Value) -> *mut Value {
-        Ok(unsafe { rbimpl_zeo_ary_const_ptr(v) }.cast_mut())
-    }
-
-    fn rb_ary_ptr_use_end(v: Value) -> () {
-        unsafe { as_ary(v)? };
-        Ok(())
-    }
-
     // ---- hashes ----------------------------------------------------------
 
     fn rb_hash(v: Value) -> Value {

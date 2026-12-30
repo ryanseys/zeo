@@ -12,5 +12,5 @@ __END__
 true
 true
 [:alpha, :beta, :gamma]
-[false, false, false]
+[true, true, true]
 true

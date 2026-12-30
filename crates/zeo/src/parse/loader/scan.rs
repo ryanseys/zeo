@@ -597,7 +597,7 @@ pub(super) fn collect_parse_warnings(
 ) {
     let plain_regexp_conditions = plain_regexp_conditions(result);
     for warning in result.warnings() {
-        let message = warning.message();
+        let message = &diagnostic_text(&warning);
         if !is_default_level(
             message,
             &plain_regexp_conditions,

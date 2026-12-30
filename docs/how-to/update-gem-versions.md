@@ -39,7 +39,7 @@ Bump both files together:
 the recorded revision.
 
 ```console
-$ git ls-remote --tags https://github.com/rubygems/rubygems v4.0.20
+$ git ls-remote --tags https://github.com/rubygems/rubygems v4.1.4
 $ cargo xtask deps
 ```
 

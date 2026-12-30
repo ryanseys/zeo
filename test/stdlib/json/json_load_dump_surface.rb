@@ -21,7 +21,7 @@ end
 show { JSON.parse!("[NaN, Infinity]").map { |f| f.nan? || f.infinite? } }
 show { JSON.parse("[NaN]", allow_nan: true).first.nan? }
 __END__
-ArgumentError: exceed depth limit
+JSON::NestingError: nesting of 3 is too deep. Did you try to serialize objects with circular references?
 "{\"a\":1}"
 nil
 ["Array", "Hash", "Integer", "String"]

@@ -35,7 +35,7 @@ macro_rules! opaque {
         }
     )*};
 }
-opaque!(FILE, rb_econv_t, re_pattern_buffer, OnigEncodingTypeST);
+opaque!(FILE, rb_econv_t, rb_regexp_variant, OnigEncodingTypeST);
 
 /// The first two words of every heap object, and of every zeo handle.
 #[repr(C)]
@@ -120,23 +120,16 @@ pub struct RObject {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub union RObjectPayload {
-    pub heap: RObjectHeap,
     pub ary: [VALUE; 1],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RObjectHeap {
-    pub fields: *mut VALUE,
+    pub extended: VALUE,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RRegexp {
     pub basic: RBasic,
-    pub ptr: *mut re_pattern_buffer,
     pub src: VALUE,
-    pub usecnt: c_ulong,
+    pub variants: *mut rb_regexp_variant,
 }
 
 #[repr(C)]
@@ -145,6 +138,19 @@ pub struct RMatch {
     pub basic: RBasic,
     pub str_: VALUE,
     pub regexp: VALUE,
+    pub char_offset_num_allocated: c_int,
+    pub char_offset: *mut rmatch_offset,
+    pub num_regs: c_int,
+    /// Zero says `as.embed`; nonzero counts what `as.onig` allocated.
+    pub capa: c_int,
+    pub as_: RMatchRegs,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union RMatchRegs {
+    pub embed: [OnigPosition; 1],
+    pub onig: re_registers,
 }
 
 #[repr(C)]
@@ -161,15 +167,6 @@ pub struct re_registers {
 pub struct rmatch_offset {
     pub beg: c_long,
     pub end: c_long,
-}
-
-/// `rb_matchext_t`, the block `RMATCH_EXT` reaches right behind `RMatch`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct rb_matchext_struct {
-    pub regs: re_registers,
-    pub char_offset: *mut rmatch_offset,
-    pub char_offset_num_allocated: c_int,
 }
 
 #[repr(C)]
@@ -231,11 +228,12 @@ pub struct rb_io {
 #[derive(Clone, Copy)]
 pub struct RData {
     pub basic: RBasic,
+    pub fields_obj: VALUE,
+    pub _reserved: VALUE,
+    /// At the same offset as `RTypedData::data`, which upstream asserts.
+    pub data: *mut c_void,
     pub dmark: RUBY_DATA_FUNC,
     pub dfree: RUBY_DATA_FUNC,
-    /// After `dmark` and `dfree` so that `DATA_PTR` reads the same offset
-    /// for `RData` and a non-embedded `RTypedData`.
-    pub data: *mut c_void,
 }
 
 #[repr(C)]
@@ -265,17 +263,16 @@ pub struct RTypedDataFns {
     pub dfree: RUBY_DATA_FUNC,
     pub dsize: Option<unsafe extern "C" fn(*const c_void) -> usize>,
     pub dcompact: RUBY_DATA_FUNC,
-    pub reserved: [*mut c_void; 1],
+    pub handle_weak_references: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub reserved: [*mut c_void; 7],
 }
 
-/// The three shape flags zeo sets on an object so that upstream's own
+/// The shape flags zeo sets on an object so that upstream's own
 /// accessors take the arm a view can answer, plus the flags the handle
 /// writes and the two the encoding index rides in.
 pub const RSTRING_NOEMBED: usize = 1 << 13;
-pub const ROBJECT_HEAP: usize = 1 << 16;
 pub const RARRAY_EMBED_FLAG: usize = 1 << 13;
 pub const FL_FREEZE: usize = 1 << 11;
-pub const FL_IS_TYPED_DATA: usize = 1 << 6;
 pub const FL_USER8: usize = 1 << 20;
 pub const FL_USER9: usize = 1 << 21;
 
@@ -384,69 +381,28 @@ mod tests {
 
         ck.size("struct RObject", size_of::<RObject>());
         field!(ck, "struct RObject", "basic", RObject, basic);
-        field!(
-            ck,
-            "struct RObject",
-            "as.heap.fields",
-            RObject,
-            as_.heap.fields
-        );
+        field!(ck, "struct RObject", "as.extended", RObject, as_.extended);
         field!(ck, "struct RObject", "as.ary", RObject, as_.ary);
 
         ck.size("struct RRegexp", size_of::<RRegexp>());
         field!(ck, "struct RRegexp", "basic", RRegexp, basic);
-        field!(ck, "struct RRegexp", "ptr", RRegexp, ptr);
         field!(ck, "struct RRegexp", "src", RRegexp, src);
-        field!(ck, "struct RRegexp", "usecnt", RRegexp, usecnt);
+        field!(ck, "struct RRegexp", "variants", RRegexp, variants);
 
         ck.size("struct RMatch", size_of::<RMatch>());
         field!(ck, "struct RMatch", "basic", RMatch, basic);
         field!(ck, "struct RMatch", "str", RMatch, str_);
         field!(ck, "struct RMatch", "regexp", RMatch, regexp);
 
-        ck.size("rb_matchext_t", size_of::<rb_matchext_struct>());
-        field!(
-            ck,
-            "rb_matchext_t",
-            "regs.allocated",
-            rb_matchext_struct,
-            regs.allocated
-        );
-        field!(
-            ck,
-            "rb_matchext_t",
-            "regs.num_regs",
-            rb_matchext_struct,
-            regs.num_regs
-        );
-        field!(
-            ck,
-            "rb_matchext_t",
-            "regs.beg",
-            rb_matchext_struct,
-            regs.beg
-        );
-        field!(
-            ck,
-            "rb_matchext_t",
-            "regs.end",
-            rb_matchext_struct,
-            regs.end
-        );
-        field!(
-            ck,
-            "rb_matchext_t",
-            "char_offset",
-            rb_matchext_struct,
-            char_offset
-        );
-        field!(
-            ck,
-            "rb_matchext_t",
-            "char_offset_num_allocated",
-            rb_matchext_struct,
-            char_offset_num_allocated
-        );
+        field!(ck, "struct RMatch", "char_offset_num_allocated", RMatch, char_offset_num_allocated);
+        field!(ck, "struct RMatch", "char_offset", RMatch, char_offset);
+        field!(ck, "struct RMatch", "num_regs", RMatch, num_regs);
+        field!(ck, "struct RMatch", "capa", RMatch, capa);
+        field!(ck, "struct RMatch", "as.embed", RMatch, as_.embed);
+        field!(ck, "struct RMatch", "as.onig.allocated", RMatch, as_.onig.allocated);
+        field!(ck, "struct RMatch", "as.onig.num_regs", RMatch, as_.onig.num_regs);
+        field!(ck, "struct RMatch", "as.onig.beg", RMatch, as_.onig.beg);
+        field!(ck, "struct RMatch", "as.onig.end", RMatch, as_.onig.end);
 
         ck.size("struct rmatch_offset", size_of::<rmatch_offset>());
         field!(ck, "struct rmatch_offset", "beg", rmatch_offset, beg);
@@ -562,6 +518,8 @@ mod tests {
 
         ck.size("struct RData", size_of::<RData>());
         field!(ck, "struct RData", "basic", RData, basic);
+        field!(ck, "struct RData", "fields_obj", RData, fields_obj);
+        field!(ck, "struct RData", "_reserved", RData, _reserved);
         field!(ck, "struct RData", "dmark", RData, dmark);
         field!(ck, "struct RData", "dfree", RData, dfree);
         field!(ck, "struct RData", "data", RData, data);
@@ -617,6 +575,13 @@ mod tests {
         field!(
             ck,
             "rb_data_type_t",
+            "function.handle_weak_references",
+            rb_data_type_t,
+            function.handle_weak_references
+        );
+        field!(
+            ck,
+            "rb_data_type_t",
             "function.reserved",
             rb_data_type_t,
             function.reserved
@@ -632,7 +597,6 @@ mod tests {
         field!(ck, "struct st_table", "rebuilds_num", StTable, rebuilds_num);
         field!(ck, "struct st_table", "type", StTable, hash_type);
         field!(ck, "struct st_table", "num_entries", StTable, num_entries);
-        field!(ck, "struct st_table", "bins", StTable, bins);
         field!(
             ck,
             "struct st_table",
@@ -666,10 +630,8 @@ mod tests {
     fn every_flag_constant_matches_the_measured_headers() {
         for (name, have) in [
             ("RSTRING_NOEMBED", RSTRING_NOEMBED),
-            ("ROBJECT_HEAP", ROBJECT_HEAP),
             ("RARRAY_EMBED_FLAG", RARRAY_EMBED_FLAG),
             ("RUBY_FL_FREEZE", FL_FREEZE),
-            ("RUBY_TYPED_FL_IS_TYPED_DATA", FL_IS_TYPED_DATA),
             ("RUBY_FL_USER8", FL_USER8),
             ("RUBY_FL_USER9", FL_USER9),
         ] {

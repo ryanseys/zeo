@@ -139,8 +139,6 @@ to_h_spec.rb
   Enumerable#to_h forwards arguments to #each
   Enumerable#to_h with block coerces returned pair to Array with #to_ary
   Enumerable#to_h with block raises ArgumentError if block returns longer or shorter array
-to_set_spec.rb
-  Enumerable#to_set instantiates an object of provided as the first argument set class
 uniq_spec.rb
   Enumerable#uniq compares elements first with hash
   Enumerable#uniq compares elements with matching hash codes with #eql?

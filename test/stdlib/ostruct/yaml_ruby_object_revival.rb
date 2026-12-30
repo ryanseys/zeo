@@ -177,7 +177,7 @@ gated hash sub	Psych::DisallowedClass: Tried to load unspecified class: Hash
 gated range	Psych::DisallowedClass: Tried to load unspecified class: Range
 gated set	Psych::DisallowedClass: Tried to load unspecified class: Psych::Set
 gated omap map	Psych::DisallowedClass: Tried to load unspecified class: Psych::Omap
-gated omap seq	{"a" => 1}
+gated omap seq	Psych::DisallowedClass: Tried to load unspecified class: Psych::Omap
 gated object seq	[1]
 gated range seq	[1]
 gated set seq	["a"]

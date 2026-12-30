@@ -10,5 +10,3 @@ r.send(3)
 puts r.value
 __END__
 123
-#@ stderr
-core/thread/ractor_messages_are_received_in_fifo_order.rb:1: warning: Ractor API is experimental and may change in future versions of Ruby.

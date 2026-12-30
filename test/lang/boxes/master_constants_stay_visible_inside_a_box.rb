@@ -10,5 +10,5 @@ box = Ruby::Box.new
 box.eval("puts RUBY_VERSION")
 box.eval("begin; p VERSION_COPY; rescue NameError; puts 'invisible'; end")
 __END__
-4.0.6
+4.1.0
 invisible

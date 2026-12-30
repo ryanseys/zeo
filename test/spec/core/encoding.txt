@@ -23,10 +23,6 @@ compatible_spec.rb
   Encoding.compatible? Symbol, String returns US-ASCII if both are ASCII only
   Encoding.compatible? Symbol, Symbol returns US-ASCII if both are US-ASCII
   Encoding.compatible? Symbol, Symbol returns the first's Encoding if it is not ASCII only
-converter/finish_spec.rb
-  Encoding::Converter#finish returns an empty String if self was not given anything to convert
-  Encoding::Converter#finish returns an empty String if there is nothing more to convert
-  Encoding::Converter#finish returns an empty String on subsequent invocations
 converter/last_error_spec.rb
   Encoding::Converter#last_error returns nil if the last conversion succeeded but the penultimate failed
 converter/new_spec.rb

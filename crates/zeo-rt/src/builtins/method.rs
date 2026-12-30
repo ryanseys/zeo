@@ -829,7 +829,10 @@ ruby_class! {
         } else if let RubyValue::Class(cid) = m.recv {
             (format!("#<Class:{}>", class_name(cid)), '#', owner)
         } else {
-            (class_name(m.home), '#', owner.filter(|&o| o != m.home))
+            // The receiver's class even for a `#super_method`, whose `home`
+            // is an ancestor.
+            let class = m.recv.class_id();
+            (class_name(class), '#', owner.filter(|&o| o != class))
         };
         Ok(RubyValue::Str(crate::collections::string_new(
             crate::method_meta::Inspect {

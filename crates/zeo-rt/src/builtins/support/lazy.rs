@@ -55,6 +55,10 @@ enum LazyOp {
     /// and the ORIGINAL value flows on -- the block observes, it does not map
     /// (CRuby's `lazy_with_index`).
     WithIndex(i64, Option<RProc>),
+    /// What the private `_enumerable_with_index` chains blockless. Its
+    /// enumerator re-dispatches `with_index` with a block, which on a lazy
+    /// answers another lazy instead of iterating, so no value ever arrives.
+    WithIndexUndriven(i64),
     /// Every window of `n` CONSECUTIVE values, as an Array. A source shorter
     /// than `n` yields nothing.
     EachCons(usize),
@@ -218,6 +222,7 @@ fn clone_links(links: &[Link]) -> Vec<Link> {
                 LazyOp::Uniq(k) => LazyOp::Uniq(k.clone()),
                 LazyOp::Compact => LazyOp::Compact,
                 LazyOp::WithIndex(n, blk) => LazyOp::WithIndex(*n, blk.clone()),
+                LazyOp::WithIndexUndriven(n) => LazyOp::WithIndexUndriven(*n),
                 LazyOp::EachCons(n) => LazyOp::EachCons(*n),
                 LazyOp::EachSlice(n) => LazyOp::EachSlice(*n),
                 LazyOp::YielderBody(p) => LazyOp::YielderBody(p.clone()),
@@ -274,6 +279,20 @@ fn flat_mapping(
         name,
         LazyOp::FlatMap(need_block(block, "flat_map")?),
     ))
+}
+
+fn each_with_index(recv: &RubyValue, block: Option<RubyValue>) -> Result<RubyValue, Signal> {
+    if block.is_none() {
+        return Ok(extend(recv, "each_with_index", LazyOp::WithIndex(0, None)));
+    }
+    let core = snapshot(lazy_of(recv));
+    if core.links.is_empty() {
+        let source = enumerator_for(&core.source, "each", &[]);
+        return inherited_row!(enumerator, "each_with_index", &source, &[], block);
+    }
+    let indexed = extend(recv, "each_with_index", LazyOp::WithIndex(0, opt_block(block)));
+    drive(lazy_of(&indexed), &mut Sink::Drain)?;
+    Ok(RubyValue::Nil)
 }
 
 fn filtering(
@@ -409,6 +428,7 @@ fn push(
                 push(links, st, idx + 1, val, sink)
             }
         }
+        LazyOp::WithIndexUndriven(_) => Ok(Flow::Continue),
         LazyOp::WithIndex(offset, blk) => {
             let i = match &mut st[idx] {
                 OpState::Count(c) => {
@@ -649,8 +669,7 @@ fn link_label(link: &Link) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        // `each_with_index` takes no offset, so only `with_index` shows one.
-        LazyOp::WithIndex(offset, _) if link.name == "with_index" => format!("({offset})"),
+        LazyOp::WithIndex(offset, _) | LazyOp::WithIndexUndriven(offset) => format!("({offset})"),
         _ => String::new(),
     };
     format!("{}{args}", link.name)
@@ -888,19 +907,10 @@ ruby_class! {
         };
         Ok(extend(recv, "with_index", LazyOp::WithIndex(offset, opt_block(block))))
     }
-    // Unlike `with_index`, ruby does NOT give this one a lazy override, so a
-    // block reaches `Enumerator`'s row: the whole chain runs at once for the
-    // block's side effects and the receiver comes back. Blockless it stays
-    // lazy, through the `to_enum` this class does override.
-    def "each_with_index" inherits (recv, &block) {
-        let blk = opt_block(block);
-        let indexed = extend(recv, "each_with_index", LazyOp::WithIndex(0, blk.clone()));
-        if blk.is_none() {
-            return Ok(indexed);
-        }
-        drive(lazy_of(&indexed), &mut Sink::Drain)?;
-        Ok(recv.clone())
-    }
+    // Unlike `with_index`, a block runs the whole chain at once for its side
+    // effects, as `Enumerator`'s row does, and answers what `Enumerator`
+    // answers: the source, or nil once a link sits between them.
+    def "each_with_index"(recv, &block) { each_with_index(recv, block) }
     def "filter_map"(recv, &block) {
         Ok(extend(recv, "filter_map", LazyOp::FilterMap(need_block(block, "filter_map")?)))
     }
@@ -1013,7 +1023,15 @@ ruby_class! {
     // row (there is none by that name). Enumerator's row needs an Enumerator
     // receiver, so the lazy goes through its EAGER self first -- same
     // sequence, eager drive, which is exactly what the snapshot is for.
+    private def "_enumerable_each_with_index" arity 0 (recv, *_args, &block) { each_with_index(recv, block) }
     private def "_enumerable_with_index" cfunc (recv, *_args, &block) {
+        if block.is_none() {
+            let offset = match __args.first() {
+                None | Some(RubyValue::Nil) => 0,
+                Some(v) => crate::builtins::convert::to_index(v)?,
+            };
+            return Ok(extend(recv, "with_index", LazyOp::WithIndexUndriven(offset)));
+        }
         let eager = enumerator_for(recv, "each", &[]);
         inherited_row!(enumerator, "with_index", &eager, __args, block)
     }

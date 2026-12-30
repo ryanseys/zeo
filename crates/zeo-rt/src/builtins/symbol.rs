@@ -240,22 +240,8 @@ ruby_class! {
         Ok(RubyValue::Array(crate::array_new(all)))
     }
 
-    def "to_s" | "id2name" (recv) {
-        // The EXACT interned bytes and encoding, not the lossy text -- a
-        // symbol minted from a non-UTF-8 string spells it back verbatim.
-        let sym = recv_sym(recv);
-        Ok(RubyValue::Str(crate::string_from_bytes(
-            sym.bytes().to_vec(),
-            sym.encoding(),
-        )))
-    }
-    // `Symbol#name` returns a FROZEN String (unlike `to_s`, which is a fresh
-    // mutable copy) -- CRuby caches and freezes it.
-    def "name" (recv) {
-        let sym = recv_sym(recv);
-        let s = crate::string_from_bytes(sym.bytes().to_vec(), sym.encoding());
-        s.set_frozen();
-        Ok(RubyValue::Str(s))
+    def "to_s" | "id2name" | "name" (recv) {
+        Ok(recv_sym(recv).to_frozen_str())
     }
     def "to_sym" | "intern" (recv) {
         Ok(recv.clone())
