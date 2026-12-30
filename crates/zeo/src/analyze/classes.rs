@@ -898,7 +898,8 @@ fn walk_class_body(
                 // row has to come after it. So does a `def self.x` in a REOPEN
                 // of a class that inherited `x` until then: a class method's
                 // row is a flat copy, with no inherited one behind it to
-                // answer above this line.
+                // answer above this line. One over a builtin's own class
+                // method is the same: `Math.sqrt` stays ruby's until then.
                 let positional = match *is_class_method {
                     false => compiler.class_body_sites.iter().any(|site| {
                         site.class == class_id
@@ -909,6 +910,7 @@ fn walk_class_body(
                     true => {
                         is_reopen_site(compiler, class_id, site_idx)
                             && inherits_class_method(compiler, class_id, name)
+                            || super::builtin_reveals::answers_natively(compiler, class_id, name)
                     }
                 };
                 if conditional == Conditional::Yes

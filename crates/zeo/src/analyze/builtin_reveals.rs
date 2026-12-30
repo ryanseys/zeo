@@ -199,6 +199,18 @@ fn name_is_new_to_the_builtin(
     crate::guard_fold::builtin_provides_instance_method(compiler, meta, name) == Some(false)
 }
 
+/// Whether the builtin `cid` has a class method `name` before any library or
+/// program adds one.
+pub(super) fn answers_natively(compiler: &Compiler, cid: ClassId, name: &str) -> bool {
+    let ci = compiler.class(cid);
+    ci.is_builtin
+        && ci.builtin_overlay.is_none()
+        && !crate::builtin_surface::class_method_is_gated(cid, name)
+        && (crate::builtin_surface::provides_class_method(cid, name)
+            // `Warning` extends itself, and `warn` is an instance method.
+            || (cid.0, name) == (zeo_abi::WARNING_MODULE.0, "warn"))
+}
+
 /// The site and statement index of the one body of `name`, or `None` when the
 /// name is not safe to hold back.
 ///
