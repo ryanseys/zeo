@@ -47,6 +47,7 @@ use crate::value::RubyValue;
 use crate::{RProc, Symbol};
 use parking_lot::Mutex;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use zeo_macros::ruby_class;
 
 /// What `to_enum` captures -- CRuby's `struct enumerator`'s `obj`/`meth`/
@@ -155,6 +156,8 @@ pub struct EnumeratorData {
     /// [`Self::core`], which folds this in.
     reinit: Mutex<Option<EnumCore>>,
     state: Mutex<ExternState>,
+    /// How many parts of a chain `each` has begun, the ones `rewind` reaches.
+    begun: std::sync::atomic::AtomicUsize,
     /// `.frozen?` state -- flag-only (CRuby happily iterates a frozen
     /// enumerator; external-iteration state isn't Ruby-visible mutation).
     frozen: std::sync::atomic::AtomicBool,
@@ -168,6 +171,7 @@ impl EnumeratorData {
             seed: EnumCore { source, size_hint },
             reinit: Mutex::new(None),
             state: Mutex::new(ExternState::default()),
+            begun: std::sync::atomic::AtomicUsize::new(0),
             frozen: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -269,6 +273,20 @@ pub(crate) fn chain_of(sources: Vec<RubyValue>) -> RubyValue {
         EnumSource::Chain { sources },
         None,
     )))
+}
+
+/// A chain's `each`: every part's own, noting how far it got for `rewind`.
+fn chain_each(
+    e: &EnumeratorData,
+    sources: &[RubyValue],
+    args: &[RubyValue],
+    block: &RubyValue,
+) -> Result<(), Signal> {
+    for (i, src) in sources.iter().enumerate() {
+        e.begun.store(i + 1, Relaxed);
+        send_value(src, crate::symbol::wk::each(), args, Some(block.clone()))?;
+    }
+    Ok(())
 }
 
 /// `Enumerator::ArithmeticSequence` over `(begin, end, step, exclude_end)`.
@@ -992,6 +1010,17 @@ fn method_size(
         "reverse_each" if matches!(recv, RubyValue::Range(_)) => {
             crate::builtins::range::reverse_size(recv)
         }
+        // A numeric one is an ArithmeticSequence, which does its own count.
+        "step" if matches!(recv, RubyValue::Range(_)) => Ok(RubyValue::Nil),
+        // A stream's `size` is its file's, which says nothing of what is read.
+        "each" | "each_char" if crate::dispatch::is_a_value(recv, zeo_abi::IO_CLASS) => {
+            Ok(RubyValue::Nil)
+        }
+        "each_byte" | "each_grapheme_cluster" if matches!(recv, RubyValue::Str(_)) => {
+            let count = if meth == "each_byte" { "bytesize" } else { "grapheme_clusters" };
+            let answer = send_value(recv, Symbol::intern(count), &[], None)?;
+            if meth == "each_byte" { Ok(answer) } else { receiver_size(&answer) }
+        }
         "each" | "each_entry" | "map" | "collect" | "select" | "filter" | "find_all"
         | "filter_map" | "reject" | "sort_by" | "min_by" | "max_by" | "minmax_by" | "group_by"
         | "partition" | "flat_map" | "collect_concat" | "each_with_index" | "each_with_object"
@@ -1017,6 +1046,8 @@ fn method_size(
             let n = RubyValue::Int(int_arg()?.max(0));
             send_value(&size, Symbol::intern("*"), &[n], None)
         }
+        // `String#upto` has no way to count ahead.
+        "upto" if matches!(recv, RubyValue::Str(_)) => Ok(RubyValue::Nil),
         "upto" | "downto" => {
             let by = RubyValue::Int(if meth == "upto" { 1 } else { -1 });
             crate::builtins::numeric::step_size(recv, args.first(), &by, false)
@@ -1198,9 +1229,7 @@ ruby_class! {
                     let Some(block) = block else {
                         return Ok(enumerator_for_with_size(recv, "each", args, None));
                     };
-                    for src in &sources {
-                        send_value(src, crate::symbol::wk::each(), args, Some(block.clone()))?;
-                    }
+                    chain_each(e, &sources, args, &block)?;
                     return Ok(recv.clone());
                 }
                 _ => {
@@ -1216,11 +1245,16 @@ ruby_class! {
         }
         // A chain and a product answer themselves; anything else, whatever the
         // underlying method does.
-        if let (EnumSource::Chain { .. } | EnumSource::Product { .. }, Some(b)) =
-            (&e.source(), &block)
-        {
-            internal_each(&e.source(), b.clone())?;
-            return Ok(recv.clone());
+        match (e.source(), &block) {
+            (EnumSource::Chain { sources }, Some(b)) => {
+                chain_each(e, &sources, &[], b)?;
+                return Ok(recv.clone());
+            }
+            (source @ EnumSource::Product { .. }, Some(b)) => {
+                internal_each(&source, b.clone())?;
+                return Ok(recv.clone());
+            }
+            _ => {}
         }
         match block {
             // Re-invoke the captured method with the caller's block; the
@@ -1314,7 +1348,15 @@ ruby_class! {
         match e.source() {
             EnumSource::Method { recv: source, .. } => rewind_source(&source)?,
             EnumSource::Chain { sources } => {
-                sources.iter().rev().try_for_each(rewind_source)?;
+                // Only the parts a walk got to, the last of them first.
+                loop {
+                    let begun = e.begun.load(Relaxed);
+                    let Some(src) = begun.checked_sub(1).and_then(|i| sources.get(i)) else {
+                        break;
+                    };
+                    rewind_source(src)?;
+                    e.begun.store(begun - 1, Relaxed);
+                }
             }
             EnumSource::Product { sources } => sources.iter().try_for_each(rewind_source)?,
             _ => {}
