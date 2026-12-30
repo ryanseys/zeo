@@ -221,6 +221,9 @@ pub(super) fn try_conditional_reopen(
         /// `include`/`prepend`: a runtime mixin is invisible to the static
         /// MRO, and compiling one would miss at statically-resolved sites.
         Directive(NodeId),
+        /// A `def self.x`: it stays a guarded top-level statement, installing
+        /// on `main`.
+        OnMain(NodeId),
     }
     let mut parts = Vec::with_capacity(defs.len());
     for &def_stmt in &defs {
@@ -236,6 +239,11 @@ pub(super) fn try_conditional_reopen(
                 body.clone(),
                 *is_module,
             )),
+            // `def self.x` is `main`'s own, not `Object`'s.
+            HirNode::DefMethod {
+                is_class_method: true,
+                ..
+            } => parts.push(Guarded::OnMain(def_stmt)),
             HirNode::DefMethod { .. }
             | HirNode::AliasMethod { .. }
             | HirNode::MethodVisibility { .. }
@@ -255,7 +263,7 @@ pub(super) fn try_conditional_reopen(
         Guarded::Reopen(name, ..) => compiler
             .resolve_class(name, &[], 0)
             .is_some_and(|cid| !compiler.class(cid).runtime_conditional),
-        Guarded::Directive(_) => true,
+        Guarded::Directive(_) | Guarded::OnMain(_) => true,
     }) {
         return None;
     }
@@ -305,6 +313,11 @@ pub(super) fn try_conditional_reopen(
                     compiler.hir.pop_span();
                     id
                 }
+                Guarded::OnMain(def) => {
+                    let install = install_on_main(compiler, def);
+                    let wrapped = wrap_guards(compiler, vec![install]);
+                    wrapped[0]
+                }
                 Guarded::Directive(stmt) => {
                     let span = covering_span(compiler, &[stmt]);
                     let body = wrap_guards(compiler, vec![stmt]);
@@ -321,6 +334,44 @@ pub(super) fn try_conditional_reopen(
             })
             .collect(),
     )
+}
+
+/// A top-level `def self.x`, as the `self.define_singleton_method(:x, lambda)`
+/// that installs it on `main` where it stands. Any other node is itself.
+pub(super) fn install_on_main(compiler: &mut Compiler, def: NodeId) -> NodeId {
+    let HirNode::DefMethod {
+        name,
+        params,
+        body,
+        is_class_method: true,
+        ..
+    } = &compiler.hir[def]
+    else {
+        return def;
+    };
+    let (name, params, body) = (name.clone(), params.clone(), body.clone());
+    let hir = &mut compiler.hir;
+    hir.push_span(hir.span(def).unwrap_or(crate::hir::Span::SYNTH));
+    let self_ref = hir.push(HirNode::SelfRef);
+    let lambda = hir.push(HirNode::Lambda {
+        params,
+        body,
+        method_body: true,
+    });
+    // A `def`'s frame carries the method's name.
+    hir.singleton_def_names.insert(lambda, name.clone());
+    let sym = hir.push(HirNode::SymbolLit(name));
+    let call = hir.push(HirNode::Call {
+        receiver: Some(self_ref),
+        name: "define_singleton_method".to_string(),
+        args: vec![ArrayElem::Single(sym), ArrayElem::Single(lambda)],
+        kwargs: vec![],
+        block: None,
+        block_arg: None,
+        safe: false,
+    });
+    hir.pop_span();
+    call
 }
 
 /// A span COVERING every statement in `body`, for a `ClassDef` this pass
@@ -387,30 +438,9 @@ pub(super) fn register_guarded_top_defs(
         body.into_iter()
             .map(|s| match &compiler.hir[s] {
                 HirNode::DefMethod {
-                    name,
-                    params,
-                    body,
                     is_class_method: true,
                     ..
-                } => {
-                    let (name, params, body) = (name.clone(), params.clone(), body.clone());
-                    let self_ref = compiler.hir.push(HirNode::SelfRef);
-                    let lambda = compiler.hir.push(HirNode::Lambda {
-                        params,
-                        body,
-                        method_body: true,
-                    });
-                    let sym = compiler.hir.push(HirNode::SymbolLit(name));
-                    Ok(compiler.hir.push(HirNode::Call {
-                        receiver: Some(self_ref),
-                        name: "define_singleton_method".to_string(),
-                        args: vec![ArrayElem::Single(sym), ArrayElem::Single(lambda)],
-                        kwargs: vec![],
-                        block: None,
-                        block_arg: None,
-                        safe: false,
-                    }))
-                }
+                } => Ok(install_on_main(compiler, s)),
                 // A guarded top-level PLAIN `def` is a private `Object`
                 // instance method exactly when its branch runs (myrrha gates
                 // `def Boolean(s)` on `Myrrha.core_ext?`). Register it the way

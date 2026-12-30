@@ -295,22 +295,7 @@ fn process_top_stmt_inner(
             // `def obj.name` uses, with `self` (which is `main` here) as the
             // receiver, so a block-taking body threads its block too (the
             // `method_body` lambda -- Batch G).
-            let self_ref = compiler.hir.push(HirNode::SelfRef);
-            let lambda = compiler.hir.push(HirNode::Lambda {
-                params: Box::new(params),
-                body,
-                method_body: true,
-            });
-            let sym = compiler.hir.push(HirNode::SymbolLit(name));
-            let call = compiler.hir.push(HirNode::Call {
-                receiver: Some(self_ref),
-                name: "define_singleton_method".to_string(),
-                args: vec![ArrayElem::Single(sym), ArrayElem::Single(lambda)],
-                kwargs: vec![],
-                block: None,
-                block_arg: None,
-                safe: false,
-            });
+            let call = static_guards::install_on_main(compiler, stmt);
             main_statements.push(call);
         } else {
             // Ruby announces it as `Object.method_added(:foo)`, at this
