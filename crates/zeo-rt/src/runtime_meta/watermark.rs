@@ -1355,43 +1355,6 @@ pub fn runtime_class_new_with(
     Ok(class_val)
 }
 
-/// `Class.allocate` -- a class with NO superclass, because `Class#initialize`
-/// is what installs one and it has not run. Its ancestry is just itself, so it
-/// inherits nothing, answers no instance method, and cannot instantiate.
-///
-/// Only `Marshal` and the reflection corners reach this. It exists so
-/// `Class.allocate` answers the object ruby answers rather than the TypeError
-/// the generic `Class#allocate` raises for a class with no allocator.
-pub fn runtime_class_allocate() -> RubyValue {
-    let id_num = maps().next_id.fetch_add(1, Ordering::Relaxed);
-    let new_id = ClassId(id_num);
-    let leaked: &'static [ClassId] = Box::leak(vec![new_id].into_boxed_slice());
-    {
-        let mut w = maps().classes.write().unwrap();
-        w.insert(
-            id_num,
-            OverlayEntry {
-                ancestors: leaked,
-                uninitialized: true,
-                ..Default::default()
-            },
-        );
-    }
-    mark_live();
-    RubyValue::Class(new_id)
-}
-
-/// Whether `id` is a class `Class.allocate` handed out and nothing initialized.
-pub fn class_is_uninitialized(id: ClassId) -> bool {
-    is_live()
-        && maps()
-            .classes
-            .read()
-            .unwrap()
-            .get(&id.0)
-            .is_some_and(|e| e.uninitialized)
-}
-
 /// Mint a fresh runtime class rooted at `root` (e.g. `STRUCT_CLASS`/
 /// `DATA_CLASS`), pre-populated with `methods` and a native `constructor` --
 /// the counterpart of `runtime_class_new` for a native-backed class the user

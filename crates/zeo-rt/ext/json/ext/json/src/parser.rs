@@ -1033,13 +1033,18 @@ mod tests {
     }
 
     #[test]
-    fn comments_are_whitespace_everywhere() {
-        parse("// c\n[1] /* x */");
-        parse("[1 /* x */, 2]");
-        parse("/* a */ [1]");
+    fn comments_are_whitespace_everywhere_once_allowed() {
+        let allowed = || Opts {
+            allow_comments: true,
+            ..Opts::default()
+        };
+        for doc in ["// c\n[1] /* x */", "[1 /* x */, 2]", "/* a */ [1]"] {
+            assert!(!refuses_with(doc.as_bytes(), allowed()), "{doc}");
+            assert!(refuses(doc.as_bytes()), "{doc}");
+        }
         // ...but an unterminated one is an error, not an early end.
-        assert!(refuses(b"[1] /* x"));
-        assert!(refuses(b"/* x"));
+        assert!(refuses_with(b"[1] /* x", allowed()));
+        assert!(refuses_with(b"/* x", allowed()));
     }
 
     #[test]
@@ -1053,11 +1058,8 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_low_surrogate_encodes_and_a_lone_high_one_refuses() {
-        let RubyValue::Str(s) = parse(r#""\udc00""#) else {
-            panic!("string")
-        };
-        assert_eq!(s.lock().bytes(), b"\xED\xB0\x80");
+    fn a_lone_surrogate_refuses_and_a_pair_is_one_character() {
+        assert!(refuses(br#""\udc00""#));
         assert!(refuses(br#""\ud800""#));
         assert!(refuses(br#""\ud800x""#));
         assert!(refuses(br#""\udc00\ud800""#));
@@ -1131,15 +1133,13 @@ mod tests {
     fn line_and_column_count_the_way_the_gem_does() {
         assert_eq!(line_col(b"[1,]", 3), (1, 4));
         // Both 1-based over the bytes BEFORE the position; oracle-checked in
-        // `tests/json_parser_edge_cases.rb`. json 2.18.0 reported a line one
-        // SHORT here and 2.21.2 fixed it, which is why the version this
-        // parser targets is pinned rather than left to the machine.
+        // `test/stdlib/json/`.
         assert_eq!(line_col(b"a\nbc", 3), (2, 2));
         assert_eq!(line_col(b"a\nb\ncd", 5), (3, 2));
         // A position ON the break belongs to the line the break ENDS.
         assert_eq!(line_col(b"\"a\nb\"", 2), (1, 3));
-        // Past the end (every truncation message) stays in range.
-        assert_eq!(line_col(b"ab", 99), (1, 100));
+        // Past the end (every truncation message) counts what is there.
+        assert_eq!(line_col(b"ab", 99), (1, 3));
         assert_eq!(line_col(b"", 0), (1, 1));
     }
 

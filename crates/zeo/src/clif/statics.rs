@@ -1445,7 +1445,7 @@ pub(crate) fn define_desc(
     // `HirNode::FeatureLoaded`, which is CRuby's `rb_provide_feature`. Seeding
     // them here instead made `$LOADED_FEATURES` name a library from line 1
     // however late the `require` was written.
-    // What ruby 4.0 has loaded before the program's first line, whether or
+    // What ruby has loaded before the program's first line, whether or
     // not the program mentions it (`set.rb`, `thread.rb`, `monitor.rb`,
     // `rational.so`, `complex.so`, and rubygems' own `rbconfig` --
     // oracle-verified). Requiring one of these answers `false` and records

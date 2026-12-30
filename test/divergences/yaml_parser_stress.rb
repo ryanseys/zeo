@@ -183,10 +183,10 @@ puts "still running\ttrue"
 __END__
 outcomes
   alias	221
-  disallowed	12
-  other	7
+  disallowed	13
+  other	8
   syntax	4709
-  value	5282
+  value	5280
 round trips	9
 mismatched	0
 still running	true

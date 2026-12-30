@@ -4104,14 +4104,14 @@ mod tests {
         assert_eq!(
             body("def m(); 1; end"),
             "(DEFN [1:0-1:15] :m (SCOPE [1:0-1:15] [] \
-             (ARGS [1:5-1:6] 0 nil nil nil 0 nil nil nil nil nil) \
+             (ARGS [1:6-1:6] 0 nil nil nil 0 nil nil nil nil nil) \
              (BLOCK [1:7-1:10] (BEGIN [1:7-1:7] nil) (INTEGER [1:9-1:10] 1))))"
         );
         // An EMPTY method body is nil either way, never the empty statement.
         assert_eq!(
             body("def m(); end"),
             "(DEFN [1:0-1:12] :m (SCOPE [1:0-1:12] [] \
-             (ARGS [1:5-1:6] 0 nil nil nil 0 nil nil nil nil nil) nil))"
+             (ARGS [1:6-1:6] 0 nil nil nil 0 nil nil nil nil nil) nil))"
         );
     }
 

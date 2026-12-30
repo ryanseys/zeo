@@ -145,9 +145,9 @@ block15:
 block16:
     v44 = stack_addr.i64 ss2
     call fn8(v34, v44)
-    v45 = iconst.i32 405
+    v45 = iconst.i32 406
     v46 = load.i32 notrap aligned v4
-    v47 = call fn9(v0, v45, v46)  ; v45 = 405
+    v47 = call fn9(v0, v45, v46)  ; v45 = 406
     v48 = stack_addr.i64 ss3
     brif v47, block17, block18
 
@@ -381,9 +381,9 @@ block14:
 block15:
     v39 = stack_addr.i64 ss1
     v40 = iconst.i8 0
-    v41 = iconst.i32 406
+    v41 = iconst.i32 407
     v42 = load.i32 notrap aligned v4
-    v43 = call fn8(v0, v41, v42, v34, v40, v36, v1, v39)  ; v41 = 406, v40 = 0, v36 = 0
+    v43 = call fn8(v0, v41, v42, v34, v40, v36, v1, v39)  ; v41 = 407, v40 = 0, v36 = 0
     brif v43, block1, block16
 
 block16:
@@ -807,10 +807,10 @@ block27:
     v116 = iconst.i64 0
     v117 = iconst.i64 0
     v118 = symbol_value.i64 gv4
-    v119 = iconst.i32 406
+    v119 = iconst.i32 407
     v120 = iconst.i64 0
     v121 = stack_addr.i64 ss4
-    v122 = call fn11(v118, v119, v116, v120, v117, v121)  ; v119 = 406, v116 = 0, v120 = 0, v117 = 0
+    v122 = call fn11(v118, v119, v116, v120, v117, v121)  ; v119 = 407, v116 = 0, v120 = 0, v117 = 0
     brif v122, block1, block29
 
 block29:

@@ -19,7 +19,7 @@ fn repo_root() -> &'static Path {
         .expect("crates/zeo sits two levels under the workspace root")
 }
 
-/// Names ruby 4.0.6 carries as plain ext/lib with no gemspec anywhere, and
+/// Names ruby 4.1.0 carries as plain ext/lib with no gemspec anywhere, and
 /// that no repository publishes. zeo ships them the same way -- a `lib/` and
 /// nothing else -- so they carry no version to compare.
 const NO_SOURCE: &[&str] = &["monitor", "pty", "socket"];

@@ -33,7 +33,7 @@ the native one in with `require "<name>.so"`. A directory can have either
 half alone: `base64` is Rust only, `fiddle` is Ruby only.
 
 A `.gemspec` goes in only where upstream ships one. `socket`, `pty` and
-`monitor` are library files in ruby 4.0.6 rather than gems — `monitor.rb`
+`monitor` are library files in ruby 4.1.0 rather than gems — `monitor.rb`
 installs on plain rubylibdir, and neither `ruby/socket` nor `ruby/pty` exists
 — so they carry no version, and the compiler finds them by their `lib/`
 alone. `crates/zeo/tests/suite/checks/gem_versions.rs` holds that set closed.
@@ -56,21 +56,12 @@ These files are faithful vendored copies rather than zeo-authored:
 | `syslog/lib/syslog/logger.rb` | syslog 0.4.0 (`Syslog::Logger`) |
 | `nkf/lib/kconv.rb` | nkf 0.3.0 (`Kconv` and the String patches) |
 | `pty/lib/expect.rb` | ruby's own `ext/pty/lib/` (`IO#expect`) |
-| `json/lib/json/add/*.rb` (15) | json 2.21.2, verbatim |
-
-`json/add/*` is the additions half: each file teaches one core class
-`as_json`/`to_json` and a `json_create` to read it back. They are plain Ruby
-with no C behind them, so they are vendored rather than rewritten. What zeo
-had to supply for them is the other side of the contract, in `lib/json.rb`
-and the native parser: `JSON::JSON_LOADED` (every one of these files checks
-it before requiring the library), `JSON::State.from_state` and the rest of
-the generator state's field list, and the parser's `create_additions`.
 
 Four libraries are mostly vendored, with marked deviations tagged `zeo:`
 in-file:
 
-**`bigdecimal/lib/`** is vendored from the bigdecimal 4.1.2 gem (the version
-bundled with ruby 4.0.5) — in 4.x that IS most of the gem (`power`, `sqrt`,
+**`bigdecimal/lib/`** is vendored from the bigdecimal 4.1.4 gem (the version
+bundled with ruby 4.1.0) — in 4.x that IS most of the gem (`power`, `sqrt`,
 `BigMath`, `to_d`). One deviation: the JRuby loader branch is reduced to
 `require "bigdecimal.so"`.
 
@@ -81,7 +72,7 @@ declares it, and `Date::Error` is ADDED — CRuby defines it in C, and a
 feature-gated native class cannot register a constructible exception here.
 
 **`fiddle/`** has no Rust of its own; it rides zeo's ffi. `closure.rb`,
-`function.rb` and `version.rb` are verbatim from the ruby 4.0.5 fiddle-1.1.8
+`function.rb` and `version.rb` are verbatim from the fiddle 1.1.9
 gem, and `ffi_backend.rb` — the gem's own pure-Ruby Fiddle over the ffi API,
 its JRuby/TruffleRuby path — is vendored with `zeo:`-tagged deviations
 (mechanical AOT rewrites, plus aligning the backend's observable messages and
@@ -92,7 +83,7 @@ zeo-authored, because upstream's branches on RUBY_ENGINE and builds its
 (`import`/`struct`/`types`/`pack`/`value`/`cparser`) are not vendored —
 `Importer` builds methods with `module_eval` on computed strings.
 
-**`prism/lib/`** is vendored from the prism 1.9.0 gem bundled with ruby 4.0.6
+**`prism/lib/`** is vendored from the prism 2.3.0 gem bundled with ruby 4.1.0
 — the whole Ruby half, which is where the node classes, the visitors and the
 deserializer live. Upstream picks between two backends over one C library (a
 C extension on CRuby, FFI everywhere else); both reduce to a handful of
@@ -108,7 +99,7 @@ Of `lib/prism/translation/`, only the Ripper adapter (`ripper.rb` and
 ship.
 
 **`psych/lib/psych/`** carries six files vendored verbatim from the psych
-5.4.0 gem — `class_loader.rb`, `scalar_scanner.rb`, `tree_builder.rb`,
+5.5.4 gem — `class_loader.rb`, `scalar_scanner.rb`, `tree_builder.rb`,
 `handler.rb`, `visitors/visitor.rb`, `visitors/yaml_tree.rb` — the pure-Ruby
 object-to-node-tree machinery `Gem::Specification#to_yaml` builds its
 document with. All six are byte-identical to the gem. `visitors/emitter.rb`

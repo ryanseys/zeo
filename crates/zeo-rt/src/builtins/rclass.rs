@@ -157,9 +157,6 @@ ruby_class! {
     // edge cases) raises real Ruby's NoMethodError shape for its kind.
     def "new"(recv, *args, &block) {
         let cid = recv_cid(recv);
-        if crate::runtime_meta::class_is_uninitialized(cid) {
-            return Err(type_error!("can't instantiate uninitialized class"));
-        }
         // `Class.new(superclass) { body }` -- `recv` is `Class`
         // itself, so its `.new` mints a fresh ANONYMOUS class rather than an
         // instance. The block is the class body, run with `self` bound to the
@@ -242,9 +239,6 @@ ruby_class! {
     // like CRuby, whose `allocate` yields the class's default instance).
     def "allocate"(recv) {
         let cid = recv_cid(recv);
-        if crate::runtime_meta::class_is_uninitialized(cid) {
-            return Err(type_error!("can't instantiate uninitialized class"));
-        }
         // Ruby UNDEFINES the name on these, so the refusal is a missing METHOD
         // rather than a missing allocator -- a different class and a different
         // message, and `rescue TypeError` around `MatchData.allocate` catches
@@ -305,11 +299,6 @@ ruby_class! {
     // raises: a module receiver never reaches this table.
     def "superclass" (recv) {
         let cid = recv_cid(recv);
-        // "no superclass yet" is not "no superclass": `Class.allocate`'s
-        // result raises here where `BasicObject` answers nil.
-        if crate::runtime_meta::class_is_uninitialized(cid) {
-            return Err(type_error!("uninitialized class"));
-        }
         let ancestors = crate::dispatch::ancestors_of_value(cid);
         for &anc in ancestors.iter().skip_while(|&&a| a != cid).skip(1) {
             if !crate::dispatch::class_is_module(anc).unwrap_or(false) {
@@ -456,18 +445,15 @@ mod tests {
     }
 
     #[test]
-    fn an_uninitialized_class_refuses_use() {
+    fn class_itself_has_no_allocator() {
         install_core();
-        // `Class.allocate` hands out a class with NO superclass at all.
-        let bare = call(&RubyValue::Class(zeo_abi::CLASS_CLASS), "allocate", &[]).unwrap();
-        let sup = call(&bare, "superclass", &[]);
-        let Err(Signal::Raise(exc)) = sup else {
+        let err = call(&RubyValue::Class(zeo_abi::CLASS_CLASS), "allocate", &[]);
+        let Err(Signal::Raise(exc)) = err else {
             panic!("expected a TypeError raise");
         };
         assert_eq!(
             exc.as_object_unchecked().class_id(),
             zeo_abi::TYPE_ERROR_CLASS
         );
-        assert!(call(&bare, "new", &[]).is_err());
     }
 }

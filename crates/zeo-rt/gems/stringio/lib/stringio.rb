@@ -709,10 +709,10 @@ class StringIO
       if sep.nil?
         total
       elsif sep.empty?
-        # A paragraph ends at its first blank line. The newlines after it are
-        # skipped and are no part of the line.
-        if (sep_end = raw.index("\n\n", pos))
-          sep_end + 2
+        # A paragraph ends at a run of two or more newlines, each `\r?\n`.
+        if (m = raw.match(/(?:\r?\n){2,}/n, pos))
+          sep_end = m.begin(0)
+          m.end(0)
         else
           total
         end
@@ -729,9 +729,6 @@ class StringIO
       sep_end = nil
     end
     line = @carrier.string.byteslice(pos, stop - pos).force_encoding(__encoding)
-    if sep && sep.empty? && sep_end
-      stop += 1 while stop < total && raw.getbyte(stop) == 10
-    end
     @carrier.pos = stop
     if chomp && sep
       line =

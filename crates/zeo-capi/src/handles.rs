@@ -174,6 +174,9 @@ fn identity_of(v: &RubyValue) -> Identity {
 fn builtin_type(v: &RubyValue) -> Option<usize> {
     use RubyValue as V;
     Some(match v {
+        // The object wraps a C struct. Upstream's `TypedData_Get_Struct`
+        // reads the tag and nothing else to know that.
+        V::Object(o) if o.as_any().is::<super::data::CData>() => t::DATA,
         V::Object(_) => t::OBJECT,
         V::Class(cid) => match zeo_rt::dispatch::class_is_module(*cid) {
             Some(true) => t::MODULE,

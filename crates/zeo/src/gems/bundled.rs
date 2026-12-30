@@ -334,7 +334,7 @@ mod tests {
 
     /// The three tiers answer one list, and zeo's own implementation wins a
     /// name the resolved tier also carries. `json` is the case that matters:
-    /// the lock names json 2.21.2 and zeo IS json 2.21.2, in Rust.
+    /// the lock names json 3.3.2 and zeo IS json 3.3.2, in Rust.
     #[test]
     fn zeos_own_half_wins_a_name_the_lock_also_names() {
         let libs = dev_tree_libraries(&root());

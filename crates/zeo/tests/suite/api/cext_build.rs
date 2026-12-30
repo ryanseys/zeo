@@ -586,7 +586,7 @@ void Init_latch_probe(void)
 
 /// Every accessor the header edits redirect answers through a view, end to
 /// end: a write through `RSTRING_PTR` reaches the String, `RARRAY_ASET`
-/// reaches the Array, `ROBJECT_FIELDS` reads the ivars, `RTYPEDDATA(o)->data`
+/// reaches the Array, `RTYPEDDATA(o)->data`
 /// is the object's own slot, `RFILE(io)->fptr->fd` is the descriptor,
 /// `RMATCH_REGS` are the match's offsets, and the encoding index and
 /// coderange are the String's own.
@@ -614,7 +614,7 @@ fn every_edited_accessor_answers_through_its_view() {
 struct cell { long n; };
 static void cell_free(void *p) { ruby_xfree(p); }
 static const rb_data_type_t cell_type = {
-    "zeo/view_probe/cell", { NULL, cell_free, NULL, NULL, { NULL } }, 0, 0, RUBY_TYPED_FREE_IMMEDIATELY,
+    "zeo/view_probe/cell", { NULL, cell_free, NULL, NULL, NULL, { NULL } }, 0, 0, RUBY_TYPED_FREE_IMMEDIATELY,
 };
 
 static VALUE upcase_first(VALUE self, VALUE s)
@@ -631,11 +631,6 @@ static VALUE swap_ends(VALUE self, VALUE a)
     RARRAY_ASET(a, 0, RARRAY_AREF(a, n - 1));
     RARRAY_ASET(a, n - 1, first);
     return a;
-}
-
-static VALUE first_ivar(VALUE self, VALUE o)
-{
-    return ROBJECT_FIELDS(o)[0];
 }
 
 static VALUE cell_new(VALUE klass, VALUE n)
@@ -685,7 +680,6 @@ void Init_view_probe(void)
     VALUE m = rb_define_module("ViewProbe");
     rb_define_singleton_method(m, "upcase_first", upcase_first, 1);
     rb_define_singleton_method(m, "swap_ends", swap_ends, 1);
-    rb_define_singleton_method(m, "first_ivar", first_ivar, 1);
     rb_define_singleton_method(m, "fd_of", fd_of, 1);
     rb_define_singleton_method(m, "match_span", match_span, 1);
     rb_define_singleton_method(m, "enc_facts", enc_facts, 1);
@@ -707,8 +701,6 @@ require "view_probe"
 s = +"hello"
 p [ViewProbe.upcase_first(s), s]
 p ViewProbe.swap_ends([1, 2, 3])
-class Box; def initialize; @first = :one; @second = :two; end; end
-p ViewProbe.first_ivar(Box.new)
 p ViewProbe::Cell.new(21).n
 File.open(File.join({dir:?}, "extconf.rb")) {{ |f| p ViewProbe.fd_of(f) == f.fileno }}
 p ViewProbe.match_span("xxabcxx".match(/x(abc)x/))
@@ -726,7 +718,7 @@ p ViewProbe.enc_facts("café".b)
         .expect("zeo runs");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "[5, \"Hello\"]\n[3, 2, 1]\n:one\n42\ntrue\n[2, 5]
+        "[5, \"Hello\"]\n[3, 2, 1]\n42\ntrue\n[2, 5]
 [8, 7, 1]
 \
          [8, 1, 1]

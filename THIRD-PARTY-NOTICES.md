@@ -74,7 +74,7 @@ ones `Gemfile.lock` pins, so the suite and the port cannot drift apart.
 
 ## ruby's own `mkmf.rb` (`crates/zeo/tools-lib/mkmf.rb`)
 
-ruby/ruby's `lib/mkmf.rb`, byte-identical, at the `v4.0.6` rev
+ruby/ruby's `lib/mkmf.rb`, byte-identical, at the `v4.1.0` rev
 `crates/zeo-capi/ruby-headers.lock` pins. A gem's `extconf.rb` runs it under
 zeo to write the Makefile that a build reads. It must stay byte-identical:
 zeo's own additions live separately in
@@ -84,7 +84,7 @@ and it is embedded in the published `zeo` crate.
 ## MRI's C API headers (`share/zeo/ruby-headers/` in a release)
 
 Nothing of MRI's header tree is in this repository. zeo fetches
-`ruby/ruby@v4.0.6`'s `include/` tree (the pin is
+`ruby/ruby@v4.1.0`'s `include/` tree (the pin is
 `crates/zeo-capi/ruby-headers.lock`) the first time it builds a C extension,
 applies the edits `crates/zeo-capi/src/headers/hunks.rs` records, and a release
 tarball carries the finished tree pre-seeded so an install needs no fetch. A
@@ -97,7 +97,7 @@ same pair that ships beside every Ruby-licensed gem in the store.
 
 Many of the programs under `test/` were ported from the `test/` suite
 of [spinel](https://github.com/matz/spinel), zeo's C-emitting predecessor,
-and re-recorded against ruby 4.0.6. They sit in the topic directories beside
+and re-recorded against ruby 4.1.0. They sit in the topic directories beside
 zeo's own programs; a program's header comment names its origin where it
 matters. Spinel's license, reproduced as it requires:
 

@@ -15,8 +15,8 @@ pub fn canonical_ext_feature(feature: &str) -> &str {
 
 /// Features CRuby has ALREADY loaded before the program's first line, so
 /// `require`ing one answers `false` even the first time. Verified by running
-/// `p require "<f>"` under ruby 4.0.6 for every feature `is_builtin_feature`
-/// accepts. `rational`, `complex` and `thread` are the names CRuby folded
+/// `p require "<f>"` under ruby 4.1.0 for every feature `is_builtin_feature`
+/// accepts. `rational`, `complex`, `thread`, `fiber` and `io/wait` are the names CRuby folded
 /// into core and keeps only so old code still loads.
 ///
 /// Deliberately NOT folded into `Hir::activated_features`: that set also

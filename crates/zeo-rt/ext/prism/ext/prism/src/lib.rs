@@ -220,12 +220,14 @@ ruby_module! {
 
     // `Prism::AST_VERSION`: bumped when the tree's shape or node ids move.
     private def self."ast_version"(_recv) {
+        // SAFETY: it takes nothing and answers a constant.
         Ok(RubyValue::Int(i64::from(unsafe { pm_ast_version() })))
     }
 
     // Whether the linked prism knows how to parse as this ruby version.
     private def self."version_supported?"(_recv, _version) {
         let version = string_bytes(&__args[0])?;
+        // SAFETY: the pointer and the length are one live Vec's.
         Ok(RubyValue::Bool(unsafe {
             pm_options_version_supported_p(version.as_ptr().cast::<c_char>(), version.len())
         }))
@@ -237,6 +239,8 @@ ruby_module! {
         let (source, options) = args_bytes(__args)?;
         let format = crate::builtins::convert::to_index(&__args[2])?;
         let mut buffer = new_buffer()?;
+        // SAFETY: every pointer is into a buffer that outlives the call, and
+        // `options` is the NUL-terminated form prism reads.
         let level = unsafe {
             pm_serialize_parse_errors_format(
                 buffer.as_ptr(),
@@ -273,6 +277,8 @@ ruby_module! {
         let (version_ptr, version_len) = version
             .as_ref()
             .map_or((std::ptr::null(), 0), |v| (v.as_ptr().cast::<c_char>(), v.len()));
+        // SAFETY: each pointer travels with the length of the live Vec it
+        // points into, and a missing version is the null prism documents.
         Ok(RubyValue::Int(i64::from(unsafe {
             ask(
                 source.as_ptr(),

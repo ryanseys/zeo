@@ -55,7 +55,7 @@ catalogue; that file is the per-program record.
 
 ## Encodings
 
-The registry carries all 103 of ruby 4.0.6's encodings, in its order, so
+The registry carries all 103 of ruby 4.1.0's encodings, in its order, so
 `Encoding.list`, `.name_list`, `.aliases`, `.find`, every `Encoding::*`
 constant and every `#name`/`#names`/`#dummy?`/`#ascii_compatible?` answer
 match exactly -- see the encoding-registry programs under `test/core/encoding/`.
@@ -156,7 +156,7 @@ stderr that Ruby never produces.
 
 | `require` | Zeo provides | why it diverges |
 |---|---|---|
-| `json` | a hand-written parser and generator | not the `json` gem's C extension. It targets json 2.21.2 and matches it row for row on the option and error matrix; both halves are ITERATIVE, so `max_nesting: false` costs heap rather than machine stack, which is a stronger guarantee than the gem's own generator gives. |
+| `json` | a hand-written parser and generator | not the `json` gem's C extension. It targets json 3.3.2 and matches it row for row on the option and error matrix; both halves are ITERATIVE, so `max_nesting: false` costs heap rather than machine stack, which is a stronger guarantee than the gem's own generator gives. |
 | `psych` / `yaml` | `yaml-rust2` parsing, psych's semantics above it | not libyaml. Tags, anchors, merge keys, `!ruby/object:` revival and the `Psych::Nodes` tree all behave as psych's do; what still differs is `Psych::SyntaxError`'s problem TEXT and a node tree's `#yaml` (see `test/gaps/`). |
 | `zlib` | `flate2`-backed built-in | not the `zlib` C extension; four entry points it doesn't expose are declined — see below |
 | `digest` | RustCrypto-backed built-in | not the OpenSSL `digest` C extension |
@@ -773,7 +773,7 @@ time and 3.5x the bytes plus an embedded compiler for one `eval`. The
 
 ### `Pathname`
 
-A core class here, with no `require`, matching ruby 4.0 -- it loads
+A core class here, with no `require`, matching ruby -- it loads
 `pathname.so` before the first line, so 96 instance methods and 3 class
 methods are there whatever the program does. Every file test, stat reader and
 read/write DELEGATES to the `File` or `Dir` row that implements it, so a
@@ -808,7 +808,7 @@ answer on purpose.
 
 ### `Random::Formatter` carries its whole surface from the start
 
-ruby 4.0 keeps `Random::Formatter` in core with `#rand` and `#random_number`,
+ruby keeps `Random::Formatter` in core with `#rand` and `#random_number`,
 and `require "random/formatter"` REOPENS it to add
 `hex`/`uuid`/`uuid_v4`/`base64`/`urlsafe_base64`/`random_bytes`/`alphanumeric`/
 `choose`/`gen_random`. Zeo gates whole classes rather than individual methods,

@@ -20,7 +20,7 @@ trailer recorded by another ruby records that ruby's differences as zeo's
 bugs.
 
 ```console
-$ ZEO_RUBY=/opt/ruby-4.0.6/bin/ruby cargo xtask bless core::string/
+$ ZEO_RUBY=/opt/ruby-4.1.0/bin/ruby cargo xtask bless core::string/
 ```
 
 `bless` runs `cargo xtask deps --oracle` first. That installs the lock's gems

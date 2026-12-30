@@ -26,14 +26,14 @@ The first public release, not yet cut.
   built at run time with `Class.new`.
 - **The runtime** (`zeo-rt`): the numeric tower (`Integer`, `Bignum`,
   `Rational`, `Complex`), byte strings with encodings, real OS threads,
-  stack-switching fibers, Ruby 4.0's `Ractor` port model, and exceptions that
+  stack-switching fibers, Ruby's `Ractor` port model, and exceptions that
   propagate as a Rust `Result`. The GVL is armed only when a C extension
   loads, because an extension may assume it.
 - **An opt-in cycle collector** (`ZEO_GC=1`): root-free refcount
   reconciliation over an allocation registry, which reclaims what refcounting
   cannot.
 - **C extensions from source.** A gem's `ext/**/*.c` compiles against MRI's
-  own headers, fetched from `ruby/ruby@v4.0.6` at first use with zeo's edits
+  own headers, fetched from `ruby/ruby@v4.1.0` at first use with zeo's edits
   applied.
   Prebuilt MRI binaries never load: zeo is source-compatible and
   ABI-incompatible by design.
@@ -88,10 +88,10 @@ The first public release, not yet cut.
 
 ### Compatibility
 
-- Targets **CRuby 4.0.6**. `zeo-abi` is the single source of that version, so
+- Targets **CRuby 4.1.0**. `zeo-abi` is the single source of that version, so
   the compiler's version tests and the runtime's `RUBY_VERSION` cannot
   disagree.
-- Every module, method, constant and visibility reachable in Ruby 4.0.6 has
+- Every module, method, constant and visibility reachable in Ruby 4.1.0 has
   a Zeo answer; what remains is behavioural, and recorded.
 - The **conformance corpus** under `test/` compiles thousands of programs and
   compares stdout, stderr and the exit status with real Ruby byte for byte.

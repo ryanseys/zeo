@@ -9,7 +9,7 @@
 //! gains class names, module-ness, and per-box method-table keys.
 //!
 //! The table also carries each builtin's SUPERCLASS and INCLUDES -- the
-//! CRuby-exact hierarchy (oracle-verified against ruby 4.0.6) that both the
+//! CRuby-exact hierarchy (oracle-verified against ruby 4.1.0) that both the
 //! compiler's ancestor linearization and the runtime's registry-free fallback
 //! chains are derived from. Ids are APPEND-ONLY: renumbering is technically
 //! safe (nothing persists across builds), but appending keeps generated-code
