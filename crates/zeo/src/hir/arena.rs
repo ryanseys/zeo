@@ -104,6 +104,26 @@ pub fn is_internal_local(name: &str) -> bool {
         .any(|p| name.starts_with(p))
 }
 
+/// Whether `name` is a block's implicit parameter (`it`, `_1` to `_9`), which
+/// belongs to that block alone and is no local variable.
+pub fn is_implicit_param(name: &str) -> bool {
+    name == zeo_abi::IT_SLOT || matches!(name.as_bytes(), [b'_', b'1'..=b'9'])
+}
+
+/// The slot of the `i`th parameter, whose name `_x` an earlier one already
+/// took: the name reads the first, and this one is only passed on.
+pub fn repeated_param_slot(i: usize, name: &str) -> String {
+    format!("__dup{i}{name}")
+}
+
+/// The name a program wrote for the parameter in `slot`, if it wrote one.
+pub fn written_param_name(slot: &str) -> Option<&str> {
+    if let Some(rest) = slot.strip_prefix("__dup") {
+        return Some(rest.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    (!slot.starts_with("__")).then_some(slot)
+}
+
 #[derive(Clone, Default)]
 pub struct Hir {
     nodes: Vec<HirNode>,
@@ -1308,7 +1328,8 @@ impl Hir {
     /// [`is_internal_local`], which is what keeps them out of
     /// `local_variables`.
     pub const INTERNAL_LOCAL_PREFIXES: &'static [&'static str] = &[
-        "__recv", "__idx", "__asgn", "__mval", "__destr", "__cscope", "__resc", "__loop",
+        "__recv", "__idx", "__asgn", "__mval", "__destr", "__cscope", "__resc", "__loop", "__anon",
+        "__fwd", "__named", "__dup",
     ];
 
     pub fn gensym(&self, prefix: &str) -> String {

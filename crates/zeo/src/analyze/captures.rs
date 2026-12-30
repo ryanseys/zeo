@@ -321,11 +321,13 @@ pub fn binding_scope_names(
     // cell, and the destructure that reads it runs in the prologue -- ahead
     // of the promotion -- so the read found a plain value where the cell was
     // promised.
-    let mut names: Vec<String> = params
-        .bound_names()
-        .into_iter()
-        .filter(|n| !crate::hir::is_internal_local(n))
-        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for n in params.bound_names() {
+        // `|_, (_, z)|` binds one local called `_`.
+        if !crate::hir::is_internal_local(&n) && !names.contains(&n) {
+            names.push(n);
+        }
+    }
     let mut assigned = super::local_storage::Locals::default();
     for &n in body {
         super::local_storage::collect_locals(compiler, n, &mut assigned);

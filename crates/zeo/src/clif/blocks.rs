@@ -732,7 +732,7 @@ fn define_block_fn(
             |own| {
                 let mut names = (*own).clone();
                 for n in fx.binding_names.iter().flat_map(|outer| outer.iter()) {
-                    if !names.contains(n) {
+                    if !names.contains(n) && !crate::hir::is_implicit_param(n) {
                         names.push(n.clone());
                     }
                 }

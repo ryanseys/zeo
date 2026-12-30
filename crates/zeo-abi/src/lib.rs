@@ -19,6 +19,11 @@
 //! every compiler build -- a dependency-free leaf has no such cost.
 
 pub mod abi;
+
+/// The local a block's implicit `it` is stored in. An ordinary local may be
+/// called `it`, so the parameter takes a name no program writes.
+pub const IT_SLOT: &str = "__it";
+
 mod builtins;
 mod errno;
 pub mod ffi;

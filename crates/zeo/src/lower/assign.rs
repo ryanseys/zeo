@@ -744,10 +744,12 @@ pub(crate) fn try_lower(
 
     // A bare `it` inside a block body (implicit-parameter sugar, distinct
     // from an ordinary local read at the `ruby-prism` level) -- matches the
-    // synthesized `it` required-param name `lower_block` binds for
+    // synthesized required-param slot `lower_block` binds for
     // `ItParametersNode` blocks.
     if node.as_it_local_variable_read_node().is_some() {
-        return Ok(Some(hir.push(HirNode::LocalRead("it".to_string()))));
+        return Ok(Some(
+            hir.push(HirNode::LocalRead(zeo_abi::IT_SLOT.to_string())),
+        ));
     }
 
     if let Some(lvw) = node.as_local_variable_write_node() {

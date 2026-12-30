@@ -457,6 +457,33 @@ pub(crate) fn lower_params(
         }
     };
 
+    let (mut required, mut optional, mut rest, mut post) = (required, optional, rest, post);
+    let (mut keyword_rest, mut block) = (keyword_rest, block);
+    // `_` may be given twice. Its name reads the first; the others keep a slot
+    // of their own, which a bare `super` passes on.
+    let mut taken: Vec<String> = Vec::new();
+    let mut claim = |slot: &mut String| {
+        if slot.starts_with('_') && !slot.starts_with("__") && taken.contains(slot) {
+            *slot = crate::hir::repeated_param_slot(taken.len(), slot);
+        }
+        taken.push(slot.clone());
+    };
+    required.iter_mut().for_each(&mut claim);
+    for (slot, default) in &mut optional {
+        let name = slot.clone();
+        claim(slot);
+        if *slot != name {
+            // A default is an assignment to the name, not to the slot.
+            let write = hir.push(HirNode::LocalWrite(name, *default));
+            let nil = hir.push(HirNode::NilLit);
+            *default = hir.push(HirNode::Seq(vec![write, nil]));
+        }
+    }
+    rest.iter_mut().flatten().for_each(&mut claim);
+    post.iter_mut().for_each(&mut claim);
+    keyword_rest.iter_mut().flatten().for_each(&mut claim);
+    block.iter_mut().flatten().for_each(&mut claim);
+
     Ok(Params {
         required,
         destructures,

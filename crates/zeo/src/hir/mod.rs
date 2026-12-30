@@ -21,7 +21,7 @@ mod source;
 
 pub use arena::{
     ActivatedBundled, ConstBinding, FeatureUnit, Hir, LoadedFile, NodeFlag, NodeId,
-    is_internal_local,
+    is_implicit_param, is_internal_local, repeated_param_slot, written_param_name,
 };
 pub use ffi::{FfiCall, FfiLib, FfiStructLayout, FfiType};
 pub use multi::{MultiTarget, MultiTargetGroup};

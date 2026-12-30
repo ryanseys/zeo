@@ -1244,17 +1244,12 @@ pub(crate) fn param_entries(params: &crate::hir::Params, block: bool) -> Vec<(u8
     use crate::hir::KeywordParam;
     use zeo_abi::abi;
     fn named(kind: u8, name: &str) -> (u8, String) {
-        if name.starts_with("__") {
-            (kind, String::new())
-        } else {
-            (kind, name.to_string())
-        }
+        let written = crate::hir::written_param_name(name);
+        (kind, written.unwrap_or_default().to_string())
     }
     fn sigil(kind: u8, name: &Option<String>, s: &str) -> (u8, String) {
-        match name {
-            Some(n) if !n.starts_with("__") => (kind, n.clone()),
-            _ => (kind, s.to_string()),
-        }
+        let written = name.as_deref().and_then(crate::hir::written_param_name);
+        (kind, written.unwrap_or(s).to_string())
     }
     let mut out = Vec::new();
     for r in &params.required {

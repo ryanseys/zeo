@@ -38,7 +38,7 @@ pub(crate) fn lower_block_like_params(
         // `it` -- `ItParametersNode` carries no fields (the body just
         // references bare `it`); synthesize a single required param.
         Some(p) if p.as_it_parameters_node().is_some() => Ok(Params {
-            required: vec!["it".to_string()],
+            required: vec![zeo_abi::IT_SLOT.to_string()],
             ..Params::default()
         }),
         Some(p) => {
