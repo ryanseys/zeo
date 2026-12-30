@@ -222,6 +222,11 @@ pub struct FrameHot {
     /// [`crate::stack_guard`], which owns its meaning. It sits here so a
     /// prologue reads it through the header it fetches anyway.
     pub(crate) stack_floor: Cell<usize>,
+    /// The vtable of each inline ivar storage size while this thread is the
+    /// only one, else zeros (`gvl::set_sole`). One compare against it tells
+    /// emitted code both that an object keeps its slots where it expects them
+    /// and that no lock stands in front of them.
+    pub(crate) ivar_shapes: Cell<[usize; zeo_abi::abi::IVAR_RUNGS.len()]>,
 }
 
 impl FrameHot {
@@ -251,6 +256,7 @@ std::thread_local!(pub(crate) static STACK: FrameHot = const {
         pool_base: Cell::new(ptr::null_mut()),
         pool_end: Cell::new(ptr::null_mut()),
         stack_floor: Cell::new(crate::stack_guard::UNSET),
+        ivar_shapes: Cell::new([0; zeo_abi::abi::IVAR_RUNGS.len()]),
     }
 });
 

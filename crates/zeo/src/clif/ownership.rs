@@ -11,7 +11,7 @@ use zeo_abi::abi::{FIRST_HEAP_TAG, PAYLOAD_OFFSET, TAG_OFFSET, ValueTag};
 
 /// Write `op`'s tag+payload to memory at `dst` (no ownership transfer --
 /// the raw store both `write_borrow` and `move_into` build on).
-fn store_bits(fx: &mut Fx, op: &Operand, dst: ir::Value) {
+pub(super) fn store_bits(fx: &mut Fx, op: &Operand, dst: ir::Value) {
     let fl = MemFlagsData::trusted();
     let payload = PAYLOAD_OFFSET as i32;
     match op {

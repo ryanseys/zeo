@@ -127,6 +127,38 @@ pub const FRAMEHOT_POOL_TOP: usize = 24;
 pub const FRAMEHOT_POOL_BASE: usize = 32;
 pub const FRAMEHOT_POOL_END: usize = 40;
 pub const FRAMEHOT_STACK_FLOOR: usize = 48;
+/// The first of [`IVAR_RUNGS`]' `len()` words: what the second word of an
+/// Object value (its vtable) reads for an instance with that many inline
+/// slots. All zero, so matching nothing, while the thread may not touch an
+/// object without its lock.
+pub const FRAMEHOT_IVAR_SHAPES: usize = 56;
+
+/// The inline ivar storage sizes, in slots. A compiled class's instance gets
+/// the first that holds it; a wider one keeps its slots out of line.
+pub const IVAR_RUNGS: [usize; 7] = [0, 1, 2, 3, 4, 6, 8];
+
+/// The [`IVAR_RUNGS`] index an instance with `slots` slots is allocated at.
+pub const fn ivar_rung(slots: usize) -> Option<usize> {
+    let mut i = 0;
+    while i < IVAR_RUNGS.len() {
+        if slots <= IVAR_RUNGS[i] {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Offsets into an inline-slot instance from its value's payload word, which
+/// points at the reference counts: the class id, the frozen byte, the first slot's
+/// assignment stamp (one byte each, 0 for never assigned), and the first
+/// slot itself, which moves with the number of stamps ahead of it.
+pub const OBJ_CLASS_ID: usize = 16;
+pub const OBJ_FROZEN: usize = 20;
+pub const OBJ_IVAR_STAMPS: usize = 49;
+pub const fn obj_ivar_slots(rung: usize) -> usize {
+    (OBJ_IVAR_STAMPS + IVAR_RUNGS[rung]).next_multiple_of(8)
+}
 
 /// One `Frame`'s size and field offsets.
 pub const FRAME_SIZE: usize = 48;
