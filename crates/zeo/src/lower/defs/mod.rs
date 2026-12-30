@@ -264,7 +264,9 @@ fn push_alias(
             },
             old_id,
         );
-        hir.record_alias_origin(cloned, old_name);
+        // An alias of an alias reports the name the BODY was born under.
+        let origin = hir.alias_origin(old_id).map_or(old_name, str::to_string);
+        hir.record_alias_origin(cloned, origin);
         out.push(cloned);
     } else {
         let id = hir.push(HirNode::AliasMethod {

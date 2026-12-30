@@ -734,6 +734,7 @@ fn runtime_alias_singleton_method(
         .entry(key)
         .or_default()
         .insert(new, callee_wrapped(m, new));
+    crate::method_meta::record_singleton_copy(owner, key, new, old);
     match vis {
         Some(v) => set_singleton_visibility(owner, new, v),
         None => clear_singleton_visibility(owner, new),
@@ -1266,18 +1267,7 @@ pub fn runtime_alias_method(id: ClassId, new: Symbol, old: Symbol) -> Result<Rub
             None => e.methods_vis.remove(&new),
         };
     }
-    // Reflection follows the copy: the alias reports the source's birth name
-    // (so a chain -- `alias b a; alias c b` -- still answers `:a`) and the
-    // source's own signature and definition site.
-    let origin = crate::method_meta::original_name(id, crate::MethodKind::Instance, old);
-    let mut meta = crate::MethodMeta::instance(id.0, &new.name()).aliased_from(&origin.name());
-    if let Some(source) = crate::method_meta::lookup(id, crate::MethodKind::Instance, old) {
-        meta = meta.with_params(source.params().clone());
-        if let Some((file, line)) = source.source() {
-            meta = meta.defined_at(file, line);
-        }
-    }
-    meta.register();
+    crate::method_meta::record_copy(id, new, id, old);
     patch_class(id);
     mark_live();
     // An alias is a definition: ruby reports the NEW name, once.
@@ -1807,6 +1797,7 @@ pub fn runtime_define_method_from_method(
             e.methods_vis.remove(&name);
         }
     }
+    crate::method_meta::record_copy(id, name, owner, src_name);
     // Built with the overlay lock DROPPED: `extended_class_method` reads it.
     if module_function && let Some(wrapper) = extended_class_method(id, name) {
         let mut w = maps().classes.write().unwrap();

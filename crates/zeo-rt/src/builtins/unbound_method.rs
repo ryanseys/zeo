@@ -202,6 +202,16 @@ fn recv_unbound(recv: &RubyValue) -> &RUnboundMethod {
         .expect("class_id guarantees this downcast")
 }
 
+/// What `um` is a handle on, for `#==` and `#hash`.
+fn definition(um: &RUnboundMethod) -> crate::method_meta::Definition {
+    crate::method_meta::definition(
+        um.meta.as_ref(),
+        um.owner().unwrap_or(um.home),
+        um.kind,
+        um.name,
+    )
+}
+
 /// The shared `bind` check: `obj` must be an instance of the class that OWNS
 /// the method -- not of the class it was fetched from, which may be a subclass
 /// of the owner (`B.instance_method(:x)` where `x` is A's binds an `A`).
@@ -363,13 +373,20 @@ ruby_class! {
     // differs from `#name` only for one reached through an alias.
     def "original_name"(recv) {
         let um = recv_unbound(recv);
-        Ok(RubyValue::Symbol(crate::method_meta::original_name(um.home, um.kind, um.name)))
+        Ok(RubyValue::Symbol(crate::method_meta::original_name(None, um.home, um.kind, um.name)))
     }
     // Unbound, there is no receiver to qualify against: CRuby prints the
     // OWNER alone, never the class the method was fetched from.
     def "inspect" | "to_s" (recv) {
         let um = recv_unbound(recv);
-        let owner = um.owner().unwrap_or(um.home);
+        let original = crate::method_meta::alias_origin(None, um.home, um.kind, um.name);
+        // An alias, and a `private :x` in a subclass, print the class the
+        // BODY is from, not the one that re-seated it.
+        let definition = definition(um);
+        let owner = match definition.kind == um.kind {
+            true => definition.owner,
+            false => um.owner().unwrap_or(um.home),
+        };
         Ok(RubyValue::Str(crate::collections::string_new(
             crate::method_meta::Inspect {
                 label: "UnboundMethod",
@@ -378,22 +395,37 @@ ruby_class! {
                 owner: None,
                 separator: if um.kind == MethodKind::Singleton { '.' } else { '#' },
                 name: um.name,
-                original: crate::method_meta::alias_origin(um.home, um.kind, um.name),
+                original,
                 params: crate::method_meta::printable_params(um.meta.as_ref(), None, um.home, um.kind, um.name),
-                source: crate::method_meta::source_of(um.home, um.kind, um.name),
+                source: crate::method_meta::source_of(um.meta.as_ref(), um.home, um.kind, um.name),
             }
             .render(),
         )))
     }
 
+    // Two unbound methods are equal when they are one definition, whichever
+    // class each was fetched from -- see `method_meta::Definition`.
+    def "==" | "eql?" (recv, other) {
+        let RubyValue::Object(o) = other else {
+            return Ok(RubyValue::Bool(false));
+        };
+        let Some(other) = o.as_any().downcast_ref::<RUnboundMethod>() else {
+            return Ok(RubyValue::Bool(false));
+        };
+        Ok(RubyValue::Bool(definition(recv_unbound(recv)) == definition(other)))
+    }
+    def "hash"(recv) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        definition(recv_unbound(recv)).hash(&mut h);
+        Ok(RubyValue::Int(h.finish() as i64))
+    }
+
     // ---- rows ruby OWNS on this class while the body lives on an ancestor.
     // Each calls the very row it would otherwise have inherited, so `.owner`
     // and `instance_methods(false)` agree and there is still only one body.
-    def "=="(recv, _other) { inherited_row!(basic_object, "==", recv, __args, None) }
     def "clone"(recv) { inherited_row!(kernel, "clone", recv, __args, None) }
     def "dup"(recv) { inherited_row!(kernel, "dup", recv, __args, None) }
-    def "eql?"(recv, _other) { inherited_row!(kernel, "eql?", recv, __args, None) }
-    def "hash"(recv) { inherited_row!(kernel, "hash", recv, __args, None) }
 }
 
 #[cfg(test)]

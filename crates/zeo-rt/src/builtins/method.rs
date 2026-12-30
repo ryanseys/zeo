@@ -468,10 +468,14 @@ fn recv_method(recv: &RubyValue) -> &RMethod {
         .expect("class_id guarantees this downcast")
 }
 
-/// The name `m`'s definition was born under: an alias's source name, so an
-/// alias and its source are one method to `#==` and `#hash`.
-fn defining_name(m: &RMethod) -> Symbol {
-    crate::method_meta::alias_origin(m.home, m.kind, m.name).unwrap_or(m.name)
+/// What `m` is a handle on, for `#==` and `#hash`.
+fn definition(m: &RMethod) -> crate::method_meta::Definition {
+    crate::method_meta::definition(
+        m.meta.as_ref(),
+        m.owner().unwrap_or(m.home),
+        m.kind,
+        m.name,
+    )
 }
 
 /// Shared body of `>>`/`<<`: both sides go through `#call`, so a Method, a
@@ -669,7 +673,7 @@ ruby_class! {
     // differs from `#name` only for one reached through an alias.
     def "original_name"(recv) {
         let m = recv_method(recv);
-        Ok(RubyValue::Symbol(crate::method_meta::original_name(m.home, m.kind, m.name)))
+        Ok(RubyValue::Symbol(crate::method_meta::original_name(Some(&m.recv), m.home, m.kind, m.name)))
     }
     // `Method#source_location` -- the `[file, line]` codegen baked from the
     // `def` keyword's own span. `nil` for a method with no Ruby source this
@@ -733,8 +737,8 @@ ruby_class! {
     def "<<"(recv, other) {
         compose(recv, other, false)
     }
-    // `Method#==`/`#eql?` -- same defining method (its ORIGINAL name, so an
-    // alias equals its source, + owner) bound to the SAME receiver. CRuby
+    // `Method#==`/`#eql?` -- the same definition (see `method_meta::Definition`)
+    // bound to the SAME receiver. CRuby
     // compares receivers by identity, not by `==`, so two Methods over two
     // equal-but-distinct Strings are unequal.
     def "==" | "eql?" (recv, other) {
@@ -746,12 +750,11 @@ ruby_class! {
             return Ok(RubyValue::Bool(false));
         };
         Ok(RubyValue::Bool(
-            defining_name(m) == defining_name(other)
-                && m.owner() == other.owner()
+            definition(m) == definition(other)
                 && crate::builtins::basic_object::value_identity(&m.recv, &other.recv),
         ))
     }
-    // `Method#hash` -- consistent with `#==`: name, owner, and the receiver's
+    // `Method#hash` -- consistent with `#==`: the definition, and the receiver's
     // IDENTITY, since two Methods over distinct receivers are never equal. The
     // receiver folds in exactly the way `value_identity` COMPARES it -- an
     // allocation address for a heap value, the value itself for an immediate
@@ -760,8 +763,7 @@ ruby_class! {
         use std::hash::{Hash, Hasher};
         let m = recv_method(recv);
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        defining_name(m).hash(&mut h);
-        m.owner().unwrap_or(m.home).hash(&mut h);
+        definition(m).hash(&mut h);
         match crate::runtime_meta::value_identity(&m.recv) {
             Some(addr) => addr.hash(&mut h),
             None => crate::collections::hash_key(&m.recv).hash(&mut h),
@@ -791,7 +793,7 @@ ruby_class! {
         // An alias names the class its SOURCE came from, not its own owner:
         // `alias_method :w, :x` in `B < A`, where `A` defines `x`, prints
         // `B(A)#w(x)` even though the alias itself is owned by `B`.
-        let original = crate::method_meta::alias_origin(m.home, m.kind, m.name);
+        let original = crate::method_meta::alias_origin(Some(&m.recv), m.home, m.kind, m.name);
         let owner = match m.kind {
             MethodKind::Instance => {
                 crate::dispatch::method_owner(m.home, original.unwrap_or(m.name))
@@ -827,7 +829,7 @@ ruby_class! {
                 name: m.name,
                 original,
                 params: crate::method_meta::printable_params(m.meta.as_ref(), Some(&m.recv), m.home, m.kind, m.name),
-                source: crate::method_meta::source_of(m.home, m.kind, m.name),
+                source: crate::method_meta::source_of(m.meta.as_ref(), m.home, m.kind, m.name),
             }
             .render(),
         )))

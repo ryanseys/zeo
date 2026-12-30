@@ -983,7 +983,8 @@ fn emit_program(em: &mut Emitter, analyzed: &Analyzed) -> CResult<FuncId> {
                 &m.name,
                 &m.hir_params,
                 m.node,
-                None,
+                m.node
+                    .and_then(|n| analyzed.compiler.hir.alias_origin(n)),
             )
         })
         .collect();

@@ -75,6 +75,7 @@ mod tramp;
 #[doc(hidden)]
 pub mod builtins;
 #[doc(hidden)]
+mod core_aliases;
 pub mod dispatch;
 #[doc(hidden)]
 pub mod frames;
