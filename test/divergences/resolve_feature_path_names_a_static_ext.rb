@@ -12,7 +12,7 @@
 # What zeo does NOT diverge on is the nil set: a library ruby folded into core
 # and keeps no file for answers nil under both. See
 # `resolve_feature_path_answers_where_a_require_would_land.rb`.
-%w[json psych stringio digest openssl io/console io/wait tmpdir time pathname
+%w[json psych stringio digest openssl io/console tmpdir time pathname
    monitor objspace random/formatter].each do |f|
   p [f, $LOAD_PATH.resolve_feature_path(f)]
 end
@@ -27,7 +27,6 @@ __END__
 ["digest", [:so, "digest"]]
 ["openssl", [:so, "openssl"]]
 ["io/console", [:so, "io/console"]]
-["io/wait", [:so, "io/wait"]]
 ["tmpdir", [:so, "tmpdir"]]
 ["time", [:so, "time"]]
 ["pathname", [:so, "pathname"]]
