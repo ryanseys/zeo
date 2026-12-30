@@ -314,6 +314,9 @@ pub(super) fn resolve_module_target(
         // the directive to a bare read and silently drop the mixin. Free
         // here, because a package's own sites are blanket-dynamic.
         None if compiler.hir.pkg_build.is_some() => MixinTarget::Runtime,
+        // `ERB::Util` includes `ERB::Escape`, which erb's C extension
+        // defines: the name is written nowhere, and the read succeeds.
+        None if super::classes::mints_unwritten_constants(compiler) => MixinTarget::Runtime,
         None if !compiler.assigns_const_path(name) => MixinTarget::DeferredRead,
         // A second NAME for a module (`Constants = ::Socket::Constants`) that
         // resolves to nothing zeo compiled: spelled directly, that same include
@@ -810,8 +813,8 @@ pub(super) fn collect_const_aliases(
 /// `<module:Sock>`, with `<main>` below it.
 ///
 /// The read is all that's needed: it always raises (nothing in the program
-/// assigns the name, or `resolve_module_target` would have errored), so no
-/// mixin is lost by not emitting the send itself.
+/// assigns the name or could mint it, or `resolve_module_target` would have
+/// answered `Runtime`), so no mixin is lost by not emitting the send itself.
 pub(super) fn defer_unresolved_directive(compiler: &mut Compiler, stmt: NodeId, name: &str) {
     compiler.hir[stmt] = HirNode::ClassRef(name.to_string());
 }

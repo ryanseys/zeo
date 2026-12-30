@@ -173,7 +173,7 @@ pub struct ClassInfo {
     /// defined in this body -- recorded by `analyze::register_class` from a
     /// `HirNode::ModuleFunction` and resolved by `mro::resolve_module_functions`
     /// once the ancestor chain is linearized.
-    pub pending_module_functions: Vec<String>,
+    pub pending_module_functions: Vec<(String, NodeId)>,
     /// `(new, old)` aliases whose source is a BUILTIN (no user `Scope`
     /// anywhere in the ancestor chain -- Kernel's `raise`, Object's `dup`,
     /// ...): there is no HIR body to clone, so the alias is a NAME

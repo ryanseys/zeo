@@ -1162,7 +1162,8 @@ pub fn runtime_alias_method(id: ClassId, new: Symbol, old: Symbol) -> Result<Rub
             let key = crate::boxes::box_record_for_write(crate::boxes::current_box(), owner.0);
             let mut w = maps().classes.write().unwrap();
             let e = w.entry(key).or_insert_with(OverlayEntry::delta);
-            e.class_methods.insert(new, callee_wrapped_proc(source, new));
+            e.class_methods
+                .insert(new, callee_wrapped_proc(source, new));
             e.extended_class_methods.remove(&new);
             // The alias inherits its source's CURRENT visibility, exactly as
             // the instance arm below does -- CRuby copies the method entry,
@@ -1680,10 +1681,17 @@ pub fn runtime_module_function(id: ClassId, args: &[RubyValue]) -> Result<RubyVa
     // `extended_class_method` itself reads the overlay (see `runtime_extend`).
     let mut installs = Vec::with_capacity(syms.len());
     for &sym in &syms {
-        let proc_ = extended_class_method(id, sym).ok_or_else(|| {
-            let cls = crate::dispatch::class_name(id).unwrap_or_default();
-            name_error!("undefined method '{}' for module '{cls}'", sym.name())
-        })?;
+        // `ERB::Util` makes a method of the module it includes callable.
+        let inherited = || {
+            let owner = crate::dispatch::method_owner(id, sym)?;
+            extended_class_method(owner, sym)
+        };
+        let proc_ = extended_class_method(id, sym)
+            .or_else(inherited)
+            .ok_or_else(|| {
+                let cls = crate::dispatch::class_name(id).unwrap_or_default();
+                name_error!("undefined method '{}' for module '{cls}'", sym.name())
+            })?;
         installs.push((sym, proc_));
     }
     {

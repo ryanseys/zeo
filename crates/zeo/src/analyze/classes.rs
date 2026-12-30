@@ -903,7 +903,11 @@ fn walk_class_body(
                     || compiler.class(class_id).imported_pkg.is_some()
                     || after_undef
                 {
-                    let conditional = if after_undef { Conditional::Yes } else { conditional };
+                    let conditional = if after_undef {
+                        Conditional::Yes
+                    } else {
+                        conditional
+                    };
                     register_body_def_method(compiler, class_id, stmt, conditional)?;
                     compiler.class_body_sites[site_idx].stmts.push(stmt);
                     continue;
@@ -1209,7 +1213,10 @@ fn walk_class_body(
             HirNode::ModuleFunction(name) => {
                 compiler.classes[class_id.0 as usize]
                     .pending_module_functions
-                    .push(name.clone());
+                    .push((name.clone(), stmt));
+                // Inert unless the resolver finds no body for the name and
+                // turns it into the run-time call.
+                compiler.class_body_sites[site_idx].stmts.push(stmt);
             }
             // A `private`/`public`/`protected :m` naming a method with no
             // `def` in this body. Re-marking the class's OWN method (defined
@@ -2049,6 +2056,16 @@ const OPAQUE_CONST_MAKERS: &[&str] = &[
     "const_set",
     "autoload",
 ];
+
+/// Whether the program can create a constant that its source never writes: one
+/// of [`OPAQUE_CONST_MAKERS`], or a C extension's `Init` function.
+pub(super) fn mints_unwritten_constants(compiler: &Compiler) -> bool {
+    compiler.hir.iter_with_ids().any(|(_, n)| match n {
+        HirNode::CExtLoaded { .. } => true,
+        HirNode::Call { name, .. } => OPAQUE_CONST_MAKERS.contains(&name.as_str()),
+        _ => false,
+    })
+}
 
 /// Every constant name a statement reads WHEN IT RUNS. A `class` body runs
 /// at the statement's own position, so the walk goes into one; a `def`, a
