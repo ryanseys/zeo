@@ -389,12 +389,6 @@ impl StrBuf {
     /// The `i`-th character (negative counts from the end) as its OWN
     /// same-encoding string, or `None` when out of range.
     pub fn char_at(&self, i: i64) -> Option<StrBuf> {
-        // The commonest index there is, `text[i]`: one bounds check.
-        if self.byte_per_char() {
-            let back = if i < 0 { self.bytes.len() as i64 } else { 0 };
-            let at = usize::try_from(i + back).ok()?;
-            return (at < self.bytes.len()).then(|| self.part(at..at + 1));
-        }
         let span = self.char_span(i, 1)?;
         (!span.is_empty()).then(|| self.part(span))
     }
