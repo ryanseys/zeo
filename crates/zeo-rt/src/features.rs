@@ -621,6 +621,9 @@ pub fn load_feature(feature: &str) -> Option<Result<bool, Signal>> {
     outcome
 }
 
+/// Reading a constant runs its `autoload`, for the C API as for a program.
+pub use crate::builtins::rmodule::{has_pending_autoload, run_pending_autoload};
+
 /// Queues an autoload target declared while a unit load is on the stack; the
 /// queue drains when the OUTERMOST load returns. An autoload's declarer (and
 /// everything up its require chain) must finish executing before the target

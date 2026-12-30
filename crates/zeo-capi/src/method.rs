@@ -312,13 +312,17 @@ fn install(owner: ClassId, name: Symbol, body: RProc) -> Result<(), Signal> {
 /// Mint a class and give it a name and a home, the way `rb_define_class_id_under`
 /// does: the constant is what makes it findable, and the name is what
 /// `#inspect` prints.
-fn new_class(outer: ClassId, name: &str, superclass: Option<RubyValue>) -> Result<Value, Signal> {
+pub(super) fn new_class(
+    outer: ClassId,
+    name: &str,
+    superclass: Option<RubyValue>,
+) -> Result<Value, Signal> {
     // MRI REOPENS: `rb_define_class` answers the existing constant when it
     // is already a class. Every gem whose Ruby half and C half share a
     // namespace depends on that -- creating a second class would leave the
     // constant pointing at whichever half ran last, and the other half's
     // methods invisible.
-    if let Some(existing) = reopen_target(outer, name) {
+    if let Some(existing) = reopen_target(outer, name)? {
         return to_value(&existing);
     }
     let cls = zeo_rt::runtime_meta::runtime_class_new(superclass, None)?;
@@ -344,17 +348,23 @@ fn new_class(outer: ClassId, name: &str, superclass: Option<RubyValue>) -> Resul
 /// "Engine", ...)` answered a fresh id, the extension's rows went there, and
 /// the program's own `PB::Engine` -- folded to the compiled id -- had none of
 /// them. bcrypt is the corpus case (`BCrypt::Engine.__bc_salt`).
-fn reopen_target(outer: ClassId, name: &str) -> Option<RubyValue> {
+///
+/// A pending `autoload` of the name runs first, as in MRI: the C half reopens
+/// what the Ruby file defines, superclass included.
+fn reopen_target(outer: ClassId, name: &str) -> Result<Option<RubyValue>, Signal> {
+    zeo_rt::features::run_pending_autoload(outer.0, name)?;
     if let Some(existing @ RubyValue::Class(_)) = zeo_rt::constants::const_get_own(outer.0, name) {
-        return Some(existing);
+        return Ok(Some(existing));
     }
     let full = qualified(outer, name);
-    let cid = zeo_rt::dispatch::registered_class_id_by_name(&full)?;
+    let Some(cid) = zeo_rt::dispatch::registered_class_id_by_name(&full) else {
+        return Ok(None);
+    };
     // The define MAKES it exist, so a class still concealed (its compiled body
     // has not run) is revealed here, exactly as `rb_define_class_under` makes
     // one exist in CRuby. Its own body reopens it when it runs.
     zeo_rt::constants::reveal_class(cid.0);
-    Some(RubyValue::Class(cid))
+    Ok(Some(RubyValue::Class(cid)))
 }
 
 fn qualified(outer: ClassId, name: &str) -> String {
@@ -490,9 +500,9 @@ crate::cext_fn! {
     }
 }
 
-fn new_module(outer: ClassId, name: &str) -> Result<Value, Signal> {
+pub(super) fn new_module(outer: ClassId, name: &str) -> Result<Value, Signal> {
     // Reopen, for the reason `new_class` states.
-    if let Some(existing) = reopen_target(outer, name) {
+    if let Some(existing) = reopen_target(outer, name)? {
         return to_value(&existing);
     }
     let m = zeo_rt::runtime_meta::runtime_module_new(None)?;

@@ -124,8 +124,33 @@ fn missing_const(owner: ClassId, name: &str) -> Signal {
 unsafe fn const_get_in(v: Value, id: Id, scope: Scope) -> Result<Value, Signal> {
     let owner = unsafe { as_class(v)? };
     let name = symbol_of(id).name_str().to_string();
-    let found = const_lookup(owner, &name, scope).ok_or_else(|| missing_const(owner, &name))?;
-    to_value(&found)
+    if let Some(found) = const_lookup(owner, &name, scope) {
+        return to_value(&found);
+    }
+    // MRI's miss runs a pending `autoload` and then `const_missing`, which is
+    // how `Digest::SHA256` and prism's node classes arrive. `const_get` does
+    // both, and words the final refusal.
+    // SAFETY: the caller's contract.
+    let module = unsafe { value_of(v) };
+    let name = RubyValue::Symbol(Symbol::intern(&name));
+    let inherit = RubyValue::Bool(!matches!(scope, Scope::Own));
+    to_value(&send(&module, "const_get", &[name, inherit])?)
+}
+
+/// `rb_const_defined`'s answer. An `autoload` announces its constant when it is
+/// declared, so a pending one counts and nothing is loaded.
+fn const_defined_in(owner: ClassId, name: &str, scope: Scope) -> bool {
+    let pending = |c: ClassId| zeo_rt::features::has_pending_autoload(c.0, name);
+    const_lookup(owner, name, scope).is_some()
+        || match scope {
+            Scope::Own => pending(owner),
+            Scope::From | Scope::Full => {
+                zeo_rt::dispatch::ancestors_of_value(owner)
+                    .iter()
+                    .any(|&c| pending(c))
+                    || (matches!(scope, Scope::Full) && pending(zeo_abi::OBJECT_CLASS))
+            }
+        }
 }
 
 /// MRI's `rb_class_real`: walk past the singleton and `ICLASS` links to the
@@ -484,20 +509,17 @@ crate::cext_fn! {
 
     fn rb_const_defined(m: Value, id: Id) -> c_int {
         let owner = unsafe { as_class(m)? };
-        let name = symbol_of(id).name_str().to_string();
-        Ok(c_int::from(const_lookup(owner, &name, Scope::Full).is_some()))
+        Ok(c_int::from(const_defined_in(owner, symbol_of(id).name_str(), Scope::Full)))
     }
 
     fn rb_const_defined_at(m: Value, id: Id) -> c_int {
         let owner = unsafe { as_class(m)? };
-        let name = symbol_of(id).name_str().to_string();
-        Ok(c_int::from(const_lookup(owner, &name, Scope::Own).is_some()))
+        Ok(c_int::from(const_defined_in(owner, symbol_of(id).name_str(), Scope::Own)))
     }
 
     fn rb_const_defined_from(m: Value, id: Id) -> c_int {
         let owner = unsafe { as_class(m)? };
-        let name = symbol_of(id).name_str().to_string();
-        Ok(c_int::from(const_lookup(owner, &name, Scope::From).is_some()))
+        Ok(c_int::from(const_defined_in(owner, symbol_of(id).name_str(), Scope::From)))
     }
 
     fn rb_const_set(m: Value, id: Id, val: Value) -> () {
@@ -934,6 +956,7 @@ fn resolve_path(path: &str) -> Result<RubyValue, Signal> {
     let mut owner = zeo_abi::OBJECT_CLASS;
     let mut found = RubyValue::Class(owner);
     for seg in path.split("::").filter(|s| !s.is_empty()) {
+        zeo_rt::features::run_pending_autoload(owner.0, seg)?;
         let v =
             zeo_rt::constants::const_get(owner.0, seg).ok_or_else(|| missing_const(owner, seg))?;
         match &v {
