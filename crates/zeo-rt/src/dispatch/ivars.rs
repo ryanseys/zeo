@@ -28,15 +28,7 @@ pub fn ivar_name_arg(v: &RubyValue) -> Result<String, Signal> {
             )),
         };
     }
-    let raw = match v {
-        RubyValue::Str(s) => s.lock().to_utf8_lossy().into_owned(),
-        _ => {
-            return Err(type_error!(
-                "{} is not a symbol nor a string",
-                v.inspect_string()
-            ));
-        }
-    };
+    let raw = crate::builtins::convert::to_id_text(v)?;
     match crate::dispatch::names::is_ivar_name(&raw) {
         true => Ok(raw[1..].to_string()),
         false => Err(name_error!(

@@ -620,21 +620,9 @@ pub fn runtime_allocate(id: ClassId) -> Option<RubyValue> {
     Some(RubyValue::Object(super::dyn_object::dyn_alloc(id)))
 }
 
-/// Coerce a `define_method`/`define_singleton_method` NAME argument (a Symbol
-/// or String) to a `Symbol` -- CRuby's `rb_to_id`.
+/// Coerce a `define_method`/`define_singleton_method` NAME argument to a `Symbol` -- CRuby's `rb_to_id`.
 pub(crate) fn coerce_method_name(arg: Option<&RubyValue>) -> Result<Symbol, Signal> {
-    match arg {
-        Some(RubyValue::Symbol(s)) => Ok(*s),
-        Some(RubyValue::Str(s)) => Ok(Symbol::intern(&s.lock().to_utf8_lossy())),
-        // CRuby's `rb_to_id` message, which INSPECTS the value: `1 is not a
-        // symbol nor a string`, the same shape the ivar and constant
-        // coercions already use.
-        Some(other) => Err(type_error!(
-            "{} is not a symbol nor a string",
-            other.inspect_string()
-        )),
-        None => Err(type_error!("nil is not a symbol nor a string")),
-    }
+    crate::builtins::convert::to_id(arg.unwrap_or(&RubyValue::Nil))
 }
 
 /// The block that becomes the method body: the passed block, or a `Proc` given

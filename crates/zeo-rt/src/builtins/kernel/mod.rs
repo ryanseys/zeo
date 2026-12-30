@@ -743,13 +743,7 @@ ruby_module! {
     // `respond_to?(name, include_all = false)` -- the second parameter
     // opts private methods back in (CRuby's default ignores them).
     def "respond_to?" cfunc (recv, arg1, arg2?) {
-        let sym = match arg1 {
-            RubyValue::Symbol(s) => *s,
-            RubyValue::Str(s) => Symbol::intern(&s.lock().to_utf8_lossy()),
-            other => {
-                return Err(type_error!("{} is not a symbol nor a string", other.inspect_string()))
-            }
-        };
+        let sym = crate::builtins::convert::to_id(arg1)?;
         let include_all = arg2.is_some_and(|v| v.truthy());
         // The full protocol (`responds_to_or_missing`): per-object
         // singletons, the value-aware walk, then the receiver's
@@ -969,11 +963,7 @@ ruby_module! {
     def "to_enum" | "enum_for"(recv, *args, &block) {
         let meth = match args.first() {
             None => "each".to_string(),
-            Some(RubyValue::Symbol(s)) => s.name().as_str().to_string(),
-            Some(RubyValue::Str(s)) => s.lock().to_utf8_lossy().into_owned(),
-            Some(other) => {
-                return Err(type_error!("{} is not a symbol nor a string", other.inspect_string()))
-            }
+            Some(name) => crate::builtins::convert::to_id_text(name)?,
         };
         let rest = if args.is_empty() { &[] } else { &args[1..] };
         let size = block.filter(|b| matches!(b, RubyValue::Proc(_)));
