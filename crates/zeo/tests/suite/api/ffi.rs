@@ -106,6 +106,200 @@ void Init_nativelib(void) {
     );
 }
 
+/// Builds the fixture gem with `c` as its C and runs `program` against it.
+fn run_with_native_c(c: &str, program: &str, edit: impl FnOnce(&std::path::Path)) -> String {
+    let store = crate::support::gem_store("ffi");
+    std::fs::write(
+        store.join("gems/nativelib-1.0.0/ext/nativelib/nativelib.c"),
+        c,
+    )
+    .expect("write the C");
+    edit(&store);
+    let opts = zeo::CompileOptions {
+        gem_paths: vec![store.clone()],
+        lockfile: Some(store.join("Gemfile.lock")),
+        ..Default::default()
+    };
+    let out = crate::support::compile_link_run(program, &opts, &[], &[]);
+    assert!(out.stderr.is_empty(), "stderr: {}", out.stderr);
+    out.stdout
+}
+
+/// bigdecimal's shape: only the C says what a class descends from, and the
+/// Ruby reopens it bare, then with the superclass written out. Digest's:
+/// a parent that exists nowhere but in the C.
+#[test]
+fn a_class_ruby_reopens_keeps_the_superclass_c_gave_it() {
+    if !crate::support::have("cc") {
+        eprintln!("skipping: this machine has no C compiler");
+        return;
+    }
+    let out = run_with_native_c(
+        r#"#include <ruby.h>
+static VALUE hello(VALUE self) { return rb_str_new_cstr("from C"); }
+void Init_nativelib(void) {
+    VALUE mod = rb_define_module("Nativelib");
+    VALUE base = rb_define_class_under(mod, "Base", rb_cObject);
+    rb_define_class("NativeCount", rb_cNumeric);
+    rb_define_singleton_method(base, "hello", hello, 0);
+    rb_define_class_under(mod, "Leaf", base);
+}
+"#,
+        r#"require "nativelib"
+class NativeCount
+  def twice = 2
+end
+class NativeCount < Numeric
+end
+module Nativelib
+  class Leaf
+    def shout = "leaf"
+  end
+end
+class Nativelib::Base
+  def self.late = "late"
+end
+p NativeCount.superclass, NativeCount.new.twice, NativeCount.new.integer?
+p Nativelib::Leaf.superclass, Nativelib::Leaf.new.shout
+p Nativelib::Leaf.hello, Nativelib::Leaf.late
+"#,
+        |_| {},
+    );
+    assert_eq!(
+        out,
+        "Numeric\n2\nfalse\nNativelib::Base\n\"leaf\"\n\"from C\"\n\"late\"\n"
+    );
+}
+
+/// digest's shape: one gem, several extensions, and the name of the second
+/// is built at run time.
+#[test]
+fn a_second_extension_loads_by_a_computed_name() {
+    if !crate::support::have("cc") {
+        eprintln!("skipping: this machine has no C compiler");
+        return;
+    }
+    let out = run_with_native_c(
+        "#include <ruby.h>\nvoid Init_nativelib(void) { rb_define_module(\"Nativelib\"); }\n",
+        r#"require "nativelib"
+p defined?(Nativelib::EXTRA)
+name = %w[native extra].join("lib/")
+p require(name), Nativelib::EXTRA, require(name)
+"#,
+        |store| {
+            let ext = store.join("gems/nativelib-1.0.0/ext/extra");
+            std::fs::create_dir_all(&ext).expect("create the second extension");
+            std::fs::write(
+                ext.join("extconf.rb"),
+                "require \"mkmf\"\ncreate_makefile(\"nativelib/extra\")\n",
+            )
+            .expect("write its extconf");
+            std::fs::write(
+                ext.join("extra.c"),
+                "#include <ruby.h>\nvoid Init_extra(void) {\n    \
+                 rb_const_set(rb_define_module(\"Nativelib\"), rb_intern(\"EXTRA\"), INT2FIX(7));\n}\n",
+            )
+            .expect("write its C");
+            let spec = store.join("specifications/nativelib-1.0.0.gemspec");
+            let text = std::fs::read_to_string(&spec).expect("read the gemspec");
+            std::fs::write(
+                &spec,
+                text.replace(
+                    "[\"ext/nativelib/extconf.rb\".freeze]",
+                    "[\"ext/nativelib/extconf.rb\".freeze, \"ext/extra/extconf.rb\".freeze]",
+                ),
+            )
+            .expect("write the gemspec");
+        },
+    );
+    assert_eq!(out, "nil\ntrue\n7\nfalse\n");
+}
+
+/// What a C half asks of the objects and constants it shares with Ruby:
+/// - a constant behind a pending `autoload` loads its file;
+/// - a class it defines over such an `autoload` reopens the file's class;
+/// - its own objects carry `T_DATA`;
+/// - bytes it wrote through `RSTRING_PTR` survive `rb_str_resize`;
+/// - an allocator's raise reaches the first `rescue`, twice over.
+#[test]
+fn the_c_api_agrees_with_ruby_on_shared_constants_and_objects() {
+    if !crate::support::have("cc") {
+        eprintln!("skipping: this machine has no C compiler");
+        return;
+    }
+    let out = run_with_native_c(
+        r#"#include <ruby.h>
+#include <string.h>
+static VALUE mod;
+static const rb_data_type_t box_type = { "box", { 0, 0, 0 }, 0, 0, 0 };
+static VALUE read_late(VALUE self) { return rb_const_get(mod, rb_intern("Late")); }
+static VALUE reopen(VALUE self) {
+    return rb_define_class_under(mod, "Later", rb_cObject);
+}
+static VALUE box_alloc(VALUE klass) { return TypedData_Wrap_Struct(klass, &box_type, &mod); }
+static VALUE is_data(VALUE self, VALUE v) { return RB_TYPE_P(v, T_DATA) ? Qtrue : Qfalse; }
+static VALUE cut(VALUE self) {
+    VALUE s = rb_str_new(NULL, 32);
+    strcpy(RSTRING_PTR(s), "short");
+    rb_str_resize(s, (long)strlen(RSTRING_PTR(s)));
+    return s;
+}
+static VALUE refuse(VALUE klass) { rb_raise(rb_eNotImpError, "abstract"); }
+void Init_nativelib(void) {
+    mod = rb_define_module("Nativelib");
+    rb_define_singleton_method(mod, "read_late", read_late, 0);
+    rb_define_singleton_method(mod, "reopen", reopen, 0);
+    rb_define_singleton_method(mod, "data?", is_data, 1);
+    rb_define_singleton_method(mod, "cut", cut, 0);
+    rb_define_alloc_func(rb_define_class_under(mod, "Box", rb_cObject), box_alloc);
+    rb_define_alloc_func(rb_define_class_under(mod, "Abstract", rb_cObject), refuse);
+}
+"#,
+        r#"require "nativelib"
+module Nativelib
+  autoload :Late, "nativelib/late"
+  autoload :Later, "nativelib/later"
+end
+p Nativelib.read_late, Nativelib.reopen.superclass
+p Nativelib.data?(Nativelib::Box.new), Nativelib.data?(Object.new)
+p Nativelib.cut
+2.times do
+  begin
+    Nativelib::Abstract.new
+  rescue NotImplementedError => e
+    p e.message
+  end
+  begin
+    Nativelib::Abstract.allocate
+  rescue NotImplementedError => e
+    p e.message
+  end
+end
+"#,
+        |store| {
+            let lib = store.join("gems/nativelib-1.0.0/lib/nativelib");
+            std::fs::create_dir_all(&lib).expect("create the gem's lib");
+            std::fs::write(
+                lib.join("late.rb"),
+                "module Nativelib\n  Late = :late\nend\n",
+            )
+            .expect("write late.rb");
+            std::fs::write(
+                lib.join("later.rb"),
+                "module Nativelib\n  class Later < String\n  end\nend\n",
+            )
+            .expect("write later.rb");
+        },
+    );
+    assert_eq!(
+        out,
+        format!(
+            ":late\nString\ntrue\nfalse\n\"short\"\n{}",
+            "\"abstract\"\n".repeat(4)
+        )
+    );
+}
+
 /// The build is OUT OF TREE. A gem store is shared and often read only, so a
 /// build that wrote into it would leave one project's artifacts where
 /// another project reads them -- and would dirty this fixture in the repo.

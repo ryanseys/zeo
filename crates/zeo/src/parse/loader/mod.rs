@@ -56,6 +56,7 @@ mod glob;
 mod resolve;
 mod scan;
 mod shims;
+pub(crate) use shims::MKMF_SOURCE;
 mod splice;
 mod static_guards;
 use gems::*;
@@ -580,13 +581,6 @@ pub(super) fn lower_main_file(
         loader
             .packages
             .retain(|g| !overriding.contains(g.name.as_str()));
-        // `dual_homed_features` above probed every builtin feature, and
-        // `probe_require` memoizes -- so the memo already holds zeo's own
-        // path for each name just handed over. Resolution would keep
-        // answering it and the store root would be searched by nothing.
-        if !overriding.is_empty() {
-            loader.require_memo.borrow_mut().clear();
-        }
         for (name, roots) in resolution.roots {
             if !loader.packages.iter().any(|g| g.name == name) {
                 let version = locked
@@ -596,6 +590,11 @@ pub(super) fn lower_main_file(
                 loader.packages.push(Gem::from_parts(name, roots, version));
             }
         }
+        // `dual_homed_features` above probed every builtin feature, and
+        // `probe_require` memoizes. The memo holds zeo's own path for a name
+        // just handed over, and a miss for one `ZEO_DISABLE_BUILTIN` retired,
+        // so either way the store root would be searched by nothing.
+        loader.require_memo.borrow_mut().clear();
         for ext in resolution.native_exts {
             loader.native_exts.insert(ext.name.clone(), ext);
         }

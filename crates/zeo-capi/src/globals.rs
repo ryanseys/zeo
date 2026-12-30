@@ -105,6 +105,14 @@ fn ruby_name(c_name: &str) -> Option<String> {
         .then(|| rest.to_string())
 }
 
+/// Every `VALUE` global with the Ruby name it stands for. A name in the
+/// result is not a promise that zeo has the class: see [`fill`].
+pub fn names() -> impl Iterator<Item = (&'static str, String)> {
+    GLOBALS
+        .iter()
+        .filter_map(|(c_name, _)| Some((*c_name, ruby_name(c_name)?)))
+}
+
 /// Move every global zeo can name. Answers how many were filled.
 ///
 /// Runs once, before any `Init_`. Idempotent: a second call re-reads the same

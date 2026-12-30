@@ -74,22 +74,25 @@ fn header_dirs_for_rbconfig() -> (String, String) {
     }
 }
 
+/// The `mkmf` every `extconf.rb` runs: `lib/mkmf.rb`, vendored VERBATIM from
+/// the same `ruby/ruby` pin the C API headers ride
+/// (`zeo-capi/ruby-headers.lock`), then `shims/mkmf_zeo.rb`, the delta zeo
+/// maintains. The delta is its own file so the vendored copy stays
+/// byte-identical to ruby's; it says what it changes and why.
+///
+/// An `extconf.rb` runs under zeo and writes a real Makefile, so mkmf is Ruby
+/// zeo RUNS rather than a thing it reimplements -- 3,061 lines of probing and
+/// Makefile generation that no summary of would stay true.
+pub(crate) const MKMF_SOURCE: &str = concat!(
+    include_str!("../../../tools-lib/mkmf.rb"),
+    "\n",
+    include_str!("../shims/mkmf_zeo.rb")
+);
+
 /// The shims whose text IS fully known at build time.
 fn synthetic_shim_static(feature: &str) -> Option<&'static str> {
     match feature {
-        // `lib/mkmf.rb`, vendored VERBATIM from the same `ruby/ruby` pin the
-        // C API headers ride (`zeo-capi/ruby-headers.lock`). An `extconf.rb` runs
-        // under zeo and writes a real Makefile, so mkmf is Ruby zeo RUNS
-        // rather than a thing it reimplements -- 3,061 lines of probing and
-        // Makefile generation that no summary of would stay true.
-        // ...followed by `shims/mkmf_zeo.rb`, the delta zeo maintains, which
-        // is kept as its own file so the vendored copy above stays
-        // byte-identical to ruby's. See that file for what it changes and why.
-        "mkmf" => Some(concat!(
-            include_str!("../../../tools-lib/mkmf.rb"),
-            "\n",
-            include_str!("../shims/mkmf_zeo.rb")
-        )),
+        "mkmf" => Some(MKMF_SOURCE),
         "gem-readline" => Some(include_str!("../shims/gem_readline.rb")),
         _ => None,
     }

@@ -99,13 +99,9 @@ Real gaps with a named road; each closes when its road is walked.
 
   | Gem | Through its C extension | Wall |
   |---|---|---|
-  | date, erb, io-console, json, nkf, psych, rbs, syslog, zlib | **passes** | -- |
-  | bigdecimal | loads; Ruby half refused | `superclass mismatch for class BigDecimal` |
+  | bigdecimal, date, digest, erb, io-console, json, nkf, openssl, prism, psych, rbs, syslog, zlib | **passes** | -- |
   | debug | does not load | `rb_objspace_each_objects` and iseq internals (closed) |
-  | digest | loads; SHA2 missing | `digest/sha2` arrives through `const_missing` |
   | fiddle | fails at `Init` | `rb_memory_view_register` is a stub |
-  | openssl | does not load | undefined symbol `SSL_get0_signature_name` |
-  | prism | Ruby half runs alone | `Init_prism` never runs |
   | stringio | fails at `StringIO.new` | `rb_io_extract_modeenc` is a stub |
   | strscan | does not load | zeo links Oniguruma, not Onigmo |
 

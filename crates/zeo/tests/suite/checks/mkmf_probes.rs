@@ -16,7 +16,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// The five shapes `try_func` distinguishes, and what each must answer.
+/// The shapes `try_func` distinguishes, and what each must answer.
 /// A `(probe, expected)` pair per row.
 const PROBES: &[(&str, bool)] = &[
     // A system function, bare. Declared in `syslog.h`, which no zeo header
@@ -34,6 +34,10 @@ const PROBES: &[(&str, bool)] = &[
     // A ruby row zeo does not have: declared by no header, exported by no
     // system library. The fallthrough must NOT turn this into a yes.
     ("have_func('rb_zeo_no_such_function')", false),
+    // The call form of a function no header declares. A compiler that only
+    // warns about it answered yes, and openssl then called functions the
+    // installed OpenSSL is too old to have.
+    ("have_func('zeo_no_such_call(0)', 'dlfcn.h')", false),
 ];
 
 fn repo_root() -> PathBuf {

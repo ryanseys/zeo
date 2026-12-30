@@ -20,6 +20,7 @@ pub(crate) fn read_lockfile(path: &std::path::Path) -> crate::lower::PResult<zeo
 }
 mod loader;
 pub use loader::absolutize_feature;
+pub(crate) use loader::MKMF_SOURCE;
 pub(crate) use loader::bundled_gem_roots;
 pub(crate) mod syntax_report;
 

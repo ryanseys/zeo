@@ -1,10 +1,6 @@
 {
-  "bigdecimal": "the extension loads, then `superclass mismatch for class BigDecimal`: the gem's Ruby half reopens a class only C gives a superclass",
   "debug": "dlopen fails: `rb_objspace_each_objects` and the iseq internals beside it have no answer in zeo (the C-level debugger family is architecturally closed)",
-  "digest": "`Digest::SHA256` is `uninitialized constant`: Digest's Ruby half loads `digest/sha2` through `const_missing`, and the second extension is not built",
   "fiddle": "`Init_fiddle` calls `rb_memory_view_register`, one of the 13 stubbed `rb_memory_view_*` entries (NotImplementedError)",
-  "openssl": "dlopen fails: undefined symbol `SSL_get0_signature_name`, which OpenSSL added in 3.5",
-  "prism": "the gem's Ruby half reaches prism/ffi.rb and raises `uninitialized constant Prism::LibRubyParser::PrismString`, though zeo builds and loads the C extension (test/gaps/a_store_prism_gem_takes_the_ffi_road.rb)",
   "stringio": "`rb_io_extract_modeenc is not implemented by zeo` (NotImplementedError) at `StringIO.new`",
   "strscan": "dlopen fails: `onig_region_memsize`. zeo links Oniguruma, whose `onig_region_*` family has another struct layout than Onigmo's, and `rb_reg_onig_match` is refused"
 }

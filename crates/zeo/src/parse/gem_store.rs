@@ -76,17 +76,22 @@ impl NativeExt {
         self.extconf_index_for(feature).is_some()
     }
 
+    /// Every feature an `extconf.rb` here names, with that extconf's index.
+    pub fn features(&self) -> impl Iterator<Item = (usize, String)> + '_ {
+        self.extconfs.iter().enumerate().flat_map(|(i, extconf)| {
+            let text = std::fs::read_to_string(self.gem_dir.join(extconf)).unwrap_or_default();
+            create_makefile_names(&text)
+                .into_iter()
+                .map(move |name| (i, name))
+        })
+    }
+
     /// WHICH extension provides `feature` -- the extconf index whose
     /// `create_makefile` names it. A multi-extension gem (json ships a
     /// parser and a generator) builds one product per extconf, and a
     /// require must load the one its feature names, not the first.
     pub fn extconf_index_for(&self, feature: &str) -> Option<usize> {
-        self.extconfs.iter().position(|extconf| {
-            let path = self.gem_dir.join(extconf);
-            std::fs::read_to_string(&path)
-                .ok()
-                .is_some_and(|text| create_makefile_names(&text).iter().any(|n| n == feature))
-        })
+        self.features().find(|(_, n)| n == feature).map(|(i, _)| i)
     }
 }
 
@@ -116,6 +121,26 @@ fn create_makefile_names(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The `lib` directories beside a gem's `extconf.rb` files. mkmf installs
+/// what they hold next to the built extension, which RubyGems puts on the
+/// load path, so digest's `require 'digest/loader'` reaches
+/// `ext/digest/lib/digest/loader.rb`.
+///
+/// mkmf installs them under the extension's own prefix. Only an extension
+/// without one (`create_makefile("digest")`) can serve its directory as a
+/// search root unchanged, so one with a prefix is left out.
+fn installed_ext_libs(gem_dir: &Path, extconfs: &[String]) -> Vec<PathBuf> {
+    extconfs
+        .iter()
+        .filter_map(|extconf| {
+            let extconf = gem_dir.join(extconf);
+            let lib = extconf.parent()?.join("lib");
+            let names = create_makefile_names(&std::fs::read_to_string(&extconf).ok()?);
+            (lib.is_dir() && names.iter().any(|n| !n.contains('/'))).then_some(lib)
+        })
+        .collect()
 }
 
 /// One locked RubyGems-store gem, seen through the package tier's eyes:
@@ -393,12 +418,15 @@ pub(super) fn resolve(stores: &[PathBuf], locked_gems: &[LockedGem]) -> PResult<
 
         // Pure Ruby: its `require_paths`, in order (`lib/` shadows an ext dir,
         // matching `full_require_paths`), become search roots.
-        let gem_roots: Vec<PathBuf> = spec
+        let mut gem_roots: Vec<PathBuf> = spec
             .require_paths
             .iter()
             .map(|rp| gem_dir.join(rp))
             .filter(|p| p.is_dir())
             .collect();
+        if matches!(kind, NativeKind::Buildable) {
+            gem_roots.extend(installed_ext_libs(&gem_dir, &spec.extensions));
+        }
         // A default gem's placeholder dirs are empty (its files live in the
         // interpreter's rubylibdir); an empty root set means "nothing here",
         // so prefer zeo's own / the stdlib rather than an empty search root.
@@ -637,6 +665,29 @@ mod native_ext_tests {
         assert_eq!(ext.extconf_index_for("json/ext/parser"), Some(1));
         assert_eq!(ext.extconf_index_for("json/ext/nothing"), None);
         assert!(ext.provides("json/ext/parser"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lib_beside_an_unprefixed_extconf_is_a_search_root() {
+        let dir = std::env::temp_dir().join(format!("zeo-ext-lib-{}", std::process::id()));
+        for (sub, target) in [("ext/digest", "digest"), ("ext/digest/md5", "digest/md5")] {
+            let d = dir.join(sub);
+            std::fs::create_dir_all(d.join("lib")).unwrap();
+            std::fs::write(
+                d.join("extconf.rb"),
+                format!("create_makefile('{target}')\n"),
+            )
+            .unwrap();
+        }
+        let extconfs = [
+            "ext/digest/extconf.rb".to_string(),
+            "ext/digest/md5/extconf.rb".to_string(),
+        ];
+        assert_eq!(
+            installed_ext_libs(&dir, &extconfs),
+            vec![dir.join("ext/digest/lib")]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
