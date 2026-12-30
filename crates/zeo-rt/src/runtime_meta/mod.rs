@@ -76,7 +76,7 @@ pub use resolver::{
     singleton_prepends_of,
 };
 pub use watermark::{
-    any_pending, call_value_body, class_is_uninitialized, 
+    any_pending, call_value_body, class_is_uninitialized, class_name_is_temporary,
     fire_const_added, global_def_hook_owner, intern_native_class, module_owner_class,
     module_subclass_construct, name_runtime_class_if_anonymous, not_yet_defined,
     overlay_class_method_is_extended, overlay_class_method_names, overlay_instance_method_names,

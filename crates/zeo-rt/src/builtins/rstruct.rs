@@ -455,10 +455,10 @@ pub(crate) fn build_inspect(recv: &RubyValue) -> Result<RubyValue, Signal> {
     }
     // An anonymous struct/data shows no name (`#<struct x=1>`); a named one
     // shows it (`#<struct Point x=1>`), matching CRuby. An unnamed runtime
-    // class reports a `#<Class:0x..>` placeholder from `class_name` -- treat
-    // that as anonymous.
+    // class reports a `#<Class:0x..>` placeholder from `class_name`, and one
+    // under an unnamed module `#<Module:0x..>::S` -- treat both as anonymous.
     let named = match class_name(recv_class_id(recv)) {
-        Some(n) if !n.is_empty() && !n.starts_with("#<Class:") => format!(" {n}"),
+        Some(n) if !n.is_empty() && !n.starts_with('#') => format!(" {n}"),
         _ => String::new(),
     };
     let ident = crate::value::container_identity(recv);

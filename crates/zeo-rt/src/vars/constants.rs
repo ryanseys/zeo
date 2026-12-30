@@ -441,6 +441,60 @@ pub fn const_remove(owner_class_id: u32, name: &str) -> Option<RubyValue> {
         .and_then(|m| m.remove(name))
 }
 
+/// Name `cid` after the constant that now holds it. Under a module that has no
+/// lasting name of its own the name is temporary: the first constant path from
+/// the top replaces it, there and in everything below.
+pub fn name_bound_class(owner_class_id: u32, name: &str, cid: crate::ClassId) {
+    let owner = crate::ClassId(owner_class_id);
+    let path = match crate::dispatch::class_name(owner) {
+        Some(owner) if owner_class_id != 0 => format!("{owner}::{name}"),
+        _ => name.to_string(),
+    };
+    let lasting = owner_class_id == 0 || !crate::runtime_meta::class_name_is_temporary(owner);
+    let renamed = if lasting {
+        crate::runtime_meta::name_runtime_class_if_anonymous(cid, &path)
+    } else {
+        crate::dispatch::class_real_name(cid).is_none()
+            && crate::runtime_meta::set_temporary_class_name(cid, Some(path))
+    };
+    if renamed {
+        rename_nested_classes(cid);
+    }
+}
+
+/// Carry a new name of `owner` into the names of the classes bound under it
+/// that have no lasting name yet.
+pub fn rename_nested_classes(owner: crate::ClassId) {
+    let nested: Vec<(Box<str>, crate::ClassId)> = CONSTANTS
+        .lock()
+        .get(&owner.0)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| match value {
+            RubyValue::Class(cid) => Some((name.clone(), *cid)),
+            _ => None,
+        })
+        .collect();
+    let Some(path) = crate::dispatch::class_name(owner) else {
+        return;
+    };
+    let lasting = !crate::runtime_meta::class_name_is_temporary(owner);
+    for (name, cid) in nested {
+        if !crate::runtime_meta::class_name_is_temporary(cid) {
+            continue;
+        }
+        let path = format!("{path}::{name}");
+        let renamed = if lasting {
+            crate::runtime_meta::name_runtime_class_if_anonymous(cid, &path)
+        } else {
+            crate::runtime_meta::set_temporary_class_name(cid, Some(path))
+        };
+        if renamed {
+            rename_nested_classes(cid);
+        }
+    }
+}
+
 pub fn const_set(owner_class_id: u32, name: &str, value: RubyValue) {
     // `trace`, not `debug`: boot seeds thousands of these before line 1.
     tracing::trace!(owner = owner_class_id, name, "const_set");
@@ -452,11 +506,7 @@ pub fn const_set(owner_class_id: u32, name: &str, value: RubyValue) {
     // Bound inside a namespace (`NS::Item = Class.new`), the name CRuby gives
     // it is the qualified path, not the bare constant.
     if let RubyValue::Class(cid) = &value {
-        let qualified = match crate::dispatch::class_name(crate::ClassId(owner_class_id)) {
-            Some(owner) if owner_class_id != 0 => format!("{owner}::{name}"),
-            _ => name.to_string(),
-        };
-        crate::runtime_meta::name_runtime_class_if_anonymous(*cid, &qualified);
+        name_bound_class(owner_class_id, name, *cid);
     }
     CONSTANTS
         .lock()

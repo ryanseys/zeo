@@ -654,10 +654,18 @@ ruby_class! {
     // singleton class are nameless, so they answer nil -- while `#to_s`
     // still renders each of them, which is the whole distinction.
     def "name" (recv) {
-        Ok(match crate::dispatch::class_real_name(recv_cid(recv)) {
-            Some(n) => RubyValue::Str(crate::string_new(n)),
-            None => RubyValue::Nil,
-        })
+        let cid = recv_cid(recv);
+        let Some(name) = crate::dispatch::class_real_name(cid) else {
+            return Ok(RubyValue::Nil);
+        };
+        // One frozen String per name. A name that may still change is not
+        // worth a place in the pool, which never lets go.
+        if crate::runtime_meta::class_name_is_temporary(cid) {
+            let name = crate::string_new(name);
+            name.set_frozen();
+            return Ok(RubyValue::Str(name));
+        }
+        Ok(RubyValue::Str(crate::intern_frozen(crate::encoding::StrBuf::from_utf8(name))))
     }
     def "to_s" (recv) {
         let cid = recv_cid(recv);
@@ -1478,6 +1486,7 @@ ruby_class! {
         if !crate::runtime_meta::set_temporary_class_name(cid, name) {
             return Err(crate::builtins::runtime_error!("can't change permanent name"));
         }
+        crate::constants::rename_nested_classes(cid);
         Ok(recv.clone())
     }
     // Private `Module#refine` reached at RUNTIME -- `Module.new { refine(C)
