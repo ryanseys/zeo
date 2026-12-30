@@ -14,6 +14,10 @@
 # are, and a computed one takes another road through the compiler.
 require "mspec"
 
+# As mspec's own runners do before they load a spec file.
+Warning[:deprecated] = true
+Warning[:experimental] = false
+
 class ZeoSpecReport
   def initialize(path)
     @out = File.open(path, "ab")
