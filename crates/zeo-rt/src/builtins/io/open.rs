@@ -640,6 +640,17 @@ pub(super) fn popen(
     let failed = |e: std::io::Error| crate::builtins::file::raise_bare_errno(&e);
     let mut spawn_args: Vec<RubyValue> = Vec::new();
     let mut rest = args;
+    // Options may also come as a plain Hash, as `rb_io_s_popen` takes them.
+    let mut last = None;
+    if opts.is_none()
+        && let [_, .., end] = rest
+    {
+        last = convert::check_to_hash(end)?;
+        if last.is_some() {
+            rest = &rest[..rest.len() - 1];
+        }
+    }
+    let opts = opts.or(last.as_ref());
     if rest.len() > 1
         && !matches!(rest[0], RubyValue::Str(_) | RubyValue::Array(_))
         && let Some(env) = convert::check_to_hash(&rest[0])?

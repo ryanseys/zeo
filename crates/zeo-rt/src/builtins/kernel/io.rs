@@ -91,6 +91,8 @@ pub fn kernel_p(args: &[RubyValue]) -> Result<RubyValue, Signal> {
     for a in args {
         crate::builtins::io::io_p(&target, a.try_inspect_string()?)?;
     }
+    // `rb_p_result`: what `p` wrote is out, whatever `$stdout` buffers.
+    crate::builtins::io::flush_stream(&target)?;
     // `p one` answers the one value, `p a, b` the Array -- `pack`'s rule.
     Ok(crate::builtins::enumerable::pack(args))
 }

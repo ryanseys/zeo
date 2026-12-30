@@ -206,8 +206,21 @@ fn io_deadline(io: &RIo) -> Option<std::time::Instant> {
 }
 
 /// Wait until `io` is ready for `events`. No lock may be held.
+///
+/// A fiber scheduler does the waiting when there is one. It is not told this
+/// stream's `#timeout`; answering nothing is how it says the time is up.
 pub(super) fn wait_io(io: &RIo, events: libc::c_short) -> Result<(), Signal> {
     let fd = io.fd()?;
+    if let Some(scheduler) = crate::concurrency::scheduler::current_scheduler() {
+        if super::wait::is_ready(fd, events) {
+            return Ok(());
+        }
+        let events = super::wait::ruby_events(events);
+        return match super::wait::through(&scheduler, io.value(), events, RubyValue::Nil)? {
+            Some(_) => Ok(()),
+            None => Err(timed_out()),
+        };
+    }
     let mut fds = [libc::pollfd {
         fd,
         events,
@@ -221,11 +234,15 @@ pub(super) fn wait_io(io: &RIo, events: libc::c_short) -> Result<(), Signal> {
     .map_err(|e| io.os_error(&e, "poll"))??;
     match ready {
         true => Ok(()),
-        false => Err(crate::dispatch::raise_error(
-            "IO::TimeoutError",
-            "Blocking operation timed out!".to_string(),
-        )),
+        false => Err(timed_out()),
     }
+}
+
+fn timed_out() -> Signal {
+    crate::dispatch::raise_error(
+        "IO::TimeoutError",
+        "Blocking operation timed out!".to_string(),
+    )
 }
 
 /// A `read(2)` that reached the kernel.

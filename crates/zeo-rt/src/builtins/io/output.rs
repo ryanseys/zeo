@@ -262,6 +262,14 @@ pub(crate) fn flush_all() {
     });
 }
 
+/// `rb_io_flush` of a real stream; anything else keeps what it holds.
+pub(crate) fn flush_stream(stream: &RubyValue) -> Result<(), Signal> {
+    match as_rio(stream) {
+        Some(io) => io.flush(),
+        None => Ok(()),
+    }
+}
+
 /// `prefork`: what `$stdout` and `$stderr` hold is written before a child
 /// could write it as well.
 pub(crate) fn flush_before_fork() {

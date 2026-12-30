@@ -21,6 +21,11 @@ t { IO.popen("exit 3") {}; $?.exitstatus }
 t { IO.popen("nonexist_zz") }
 t { IO.popen([]) }
 t { IO.popen(3) }
+# A Hash that is no keyword is still the options.
+t { IO.popen("echo out; echo err >&2", { err: %i[child out] }, &:read) }
+t { IO.popen("echo hi", "r", { external_encoding: "ascii" }) { |f| f.read.encoding } }
+t { IO.popen({ "A" => "b" }, "echo $A", {}, &:read) }
+
 __END__
 [#<Encoding:US-ASCII>, "hi\n"]
 #<Encoding:US-ASCII>
@@ -38,3 +43,6 @@ true
 Errno::ENOENT: No such file or directory - nonexist_zz
 ArgumentError: wrong number of arguments (given 0, expected 1+)
 TypeError: no implicit conversion of Integer into String
+"out\nerr\n"
+#<Encoding:US-ASCII>
+"b\n"

@@ -88,6 +88,45 @@ fn came(revents: libc::c_short, events: i64) -> i64 {
     out & events
 }
 
+/// `Fiber::Scheduler#io_wait`: the events that came, `None` when it gave up.
+pub(super) fn through(
+    scheduler: &RubyValue,
+    io: RubyValue,
+    events: i64,
+    timeout: RubyValue,
+) -> Result<Option<i64>, Signal> {
+    let args = [io, RubyValue::Int(events), timeout];
+    let hook = crate::Symbol::intern("io_wait");
+    let came = crate::dispatch::send_value(scheduler, hook, &args, None)?;
+    match came.truthy() {
+        true => crate::builtins::convert::to_index(&came).map(Some),
+        false => Ok(None),
+    }
+}
+
+/// `poll(2)`'s events as `IO::READABLE` and `IO::WRITABLE`.
+pub(super) fn ruby_events(events: libc::c_short) -> i64 {
+    let mut out = 0;
+    if events & libc::POLLIN != 0 {
+        out |= READABLE;
+    }
+    if events & libc::POLLOUT != 0 {
+        out |= WRITABLE;
+    }
+    out
+}
+
+/// Is `fd` ready for one of `events` already?
+pub(super) fn is_ready(fd: libc::c_int, events: libc::c_short) -> bool {
+    let mut one = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    // SAFETY: one live `pollfd`.
+    unsafe { libc::poll(&raw mut one, 1, 0) > 0 }
+}
+
 /// Wait for `events` on this stream, and answer the ones that came -- 0 when
 /// the timeout did first. Input already buffered is input.
 pub(super) fn wait_events(
@@ -98,6 +137,11 @@ pub(super) fn wait_events(
     let fd = raw_fd(recv)?;
     if events & READABLE != 0 && has_buffered_bytes(recv) {
         return Ok(READABLE);
+    }
+    if let Some(scheduler) = crate::concurrency::scheduler::current_scheduler() {
+        let timeout = timeout.cloned().unwrap_or(RubyValue::Nil);
+        let came = through(&scheduler, recv.clone(), events, timeout)?;
+        return Ok(came.unwrap_or(0) & events);
     }
     let timeout = interval(timeout)?;
     if events == PRIORITY {

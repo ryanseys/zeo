@@ -51,7 +51,7 @@ pub(crate) use handle::{
     check_writable, file_value, flush_io, io_is_closed, pipe_value, raw_fd, stream_of, uninit_io, with_file,
 };
 pub(crate) use input::check_readable;
-pub(crate) use output::{after_fork_in_child, flush_all, flush_before_fork};
+pub(crate) use output::{after_fork_in_child, flush_all, flush_before_fork, flush_stream};
 pub(crate) use open::{
     construct_subclass, initialize_file, nonblock_raises, open_path, set_fd_cloexec,
     set_fd_nonblock, would_block,

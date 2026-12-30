@@ -249,6 +249,17 @@ impl RubyObject for RIo {
 }
 
 impl RIo {
+    /// This stream as a Ruby value, for a hook that is handed the stream.
+    pub(super) fn value(&self) -> RubyValue {
+        // SAFETY: every stream lives in the `Arc` its constructor put it in,
+        // and the caller's borrow keeps that alive.
+        let me = unsafe {
+            Arc::increment_strong_count(self);
+            Arc::from_raw(self)
+        };
+        RubyValue::Object(me)
+    }
+
     /// This handle's live descriptor, or `None` once it is closed. A std
     /// stream's is its well-known number.
     pub(super) fn raw_fd(&self) -> Option<libc::c_int> {
