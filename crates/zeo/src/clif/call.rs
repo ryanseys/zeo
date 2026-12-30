@@ -283,6 +283,24 @@ pub(crate) fn implicit_send_ptr(
     })
 }
 
+/// Already evaluated `ops` as the contiguous argv array dispatch reads,
+/// borrowed. Null when empty.
+fn argv_of(fx: &mut Fx, ops: &[Operand]) -> cranelift_codegen::ir::Value {
+    if ops.is_empty() {
+        return fx.b.ins().iconst(fx.em.ptr, 0);
+    }
+    let ss = fx.b.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        VALUE_SIZE * ops.len() as u32,
+        3,
+    ));
+    for (i, op) in ops.iter().enumerate() {
+        let dst = fx.slot_addr(ss, i as i32 * VALUE_SIZE as i32);
+        ownership::write_borrow(fx, op, dst);
+    }
+    fx.slot_addr(ss, 0)
+}
+
 /// A contiguous argv array of borrowed copies (owned temps hand their
 /// value to the pool first). Null when empty.
 pub(crate) fn build_argv(
@@ -1028,48 +1046,146 @@ pub(crate) fn typed_direct_send(
     if recv_op.owned() {
         ownership::pool_owned(fx, recv_ptr, recv_op.tag());
     }
-    let argv_ptr = build_argv(fx, site, args)?;
+    let ops = arg_ops(fx, site, args, &[])?;
     super::stmt::stamp_call_line(fx, site);
 
+    let (n, name) = (args.len(), name.to_string());
+    guarded_body_call(fx, cid, recv_ptr, &ops, (body_id, has_blk), |fx, ops| {
+        // Dispatch takes its arguments side by side.
+        let argv_ptr = argv_of(fx, ops);
+        dynamic_send_argv(fx, recv_ptr, recv_class, &name, argv_ptr, n, bypass)
+    })
+    .map(Some)
+}
+
+/// `cid`'s compiled body called directly where [`guard_exact_class`] lets
+/// it, and `dispatch` over the same evaluated operands where it does not.
+fn guarded_body_call(
+    fx: &mut Fx,
+    cid: crate::compiler::ClassId,
+    recv_ptr: cranelift_codegen::ir::Value,
+    ops: &[Operand],
+    (body_id, has_blk): (cranelift_module::FuncId, bool),
+    dispatch: impl FnOnce(&mut Fx, &[Operand]) -> CResult<Operand>,
+) -> CResult<Operand> {
     let slow = fx.b.create_block();
-    let join = fx.b.create_block();
+    fx.b.set_cold_block(slow);
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
     guard_exact_class(fx, recv_ptr, cid, slow);
 
-    let fref = fx.em.module.declare_func_in_func(body_id, fx.b.func);
-    let mut call_args = Vec::with_capacity(args.len() + 3);
-    call_args.push(recv_ptr);
-    for i in 0..args.len() {
-        let p = if i == 0 {
-            argv_ptr
+    // With an int lane every arm meets on the answer's two words; without
+    // one, on the slot.
+    let lane = super::int_lane::try_call(fx, body_id, recv_ptr, ops, out);
+    let join = match &lane {
+        Some(l) => l.join,
+        None => fx.b.create_block(),
+    };
+    let meet = |fx: &mut Fx| {
+        if lane.is_some() {
+            let (tag, payload) = ownership::load_pair(fx, out);
+            fx.b.ins().jump(join, &[tag.into(), payload.into()]);
         } else {
-            fx.b.ins()
-                .iadd_imm_u(argv_ptr, i64::from(i as u32 * VALUE_SIZE))
-        };
-        call_args.push(p);
+            fx.b.ins().jump(join, &[]);
+        }
+    };
+    if lane.as_ref().is_none_or(|l| l.falls_through) {
+        let fref = fx.em.module.declare_func_in_func(body_id, fx.b.func);
+        let mut call_args = Vec::with_capacity(ops.len() + 3);
+        call_args.push(recv_ptr);
+        for op in ops {
+            call_args.push(ownership::borrow_ptr(fx, op));
+        }
+        if has_blk {
+            call_args.push(fx.b.ins().iconst(fx.em.ptr, 0));
+        }
+        call_args.push(out);
+        let inst = fx.b.ins().call(fref, &call_args);
+        let status = fx.b.func.dfg.inst_results(inst)[0];
+        fx.fallible(status);
+        meet(fx);
     }
-    if has_blk {
-        call_args.push(fx.b.ins().iconst(fx.em.ptr, 0));
-    }
-    call_args.push(out);
-    let inst = fx.b.ins().call(fref, &call_args);
-    let status = fx.b.func.dfg.inst_results(inst)[0];
-    fx.fallible(status);
-    fx.owned_created += 1;
-    fx.b.ins().jump(join, &[]);
 
     fx.b.switch_to_block(slow);
-    let r = dynamic_send_argv(fx, recv_ptr, recv_class, name, argv_ptr, args.len(), bypass)?;
+    let r = dispatch(fx, ops)?;
     ownership::write_move_into(fx, &r, out);
-    fx.b.ins().jump(join, &[]);
+    meet(fx);
 
+    if lane.is_some() {
+        return Ok(super::int_lane::joined(fx, join, ss));
+    }
+    fx.owned_created += 1;
     fx.b.switch_to_block(join);
-    Ok(Some(Operand::Slot {
+    Ok(Operand::Slot {
         ss,
         owned: true,
         tag: TagInfo::Unknown,
-    }))
+    })
+}
+
+/// A call on `self` -- `helper(x)`, `self.helper(x)` -- inside a method of
+/// a class whose own table already says which body it means. `None` = the
+/// site does not qualify.
+///
+/// The enclosing method's class only NOMINATES: the body may run on an
+/// instance of a subclass that overrides the name, and a block may be
+/// `instance_exec`ed on anything. [`guard_exact_class`] asks the live
+/// `self`, as it does for [`typed_direct_send`], so all of those dispatch.
+/// Visibility is not asked, because a call on `self` never asks it.
+pub(crate) fn self_direct_send(
+    fx: &mut Fx,
+    site: NodeId,
+    name: &str,
+    args: &[ArrayElem],
+) -> CResult<Option<Operand>> {
+    if crate::debug_flags::debug(crate::debug_flags::DebugFlag::NoTypedCalls)
+        || fx.self_is_class
+        || fx.box_id != 0
+        || fx.eval_mode.is_some()
+    {
+        return Ok(None);
+    }
+    let Some(cid) = fx.method_class else {
+        return Ok(None);
+    };
+    if cid.0 >= zeo_abi::abi::PATCHED_BITS_IDS {
+        return Ok(None);
+    }
+    let compiler = &fx.an.compiler;
+    let Some((_, scope)) = compiler.method_in_chain(cid, name) else {
+        return Ok(None);
+    };
+    if compiler.accessor_shape(cid, compiler.scope(scope)).is_some()
+        || compiler.may_be_undefined_at_runtime(cid, name)
+    {
+        return Ok(None);
+    }
+    let Some(decl) = fx.em.typed_methods.get(&(cid.0, name.to_string())) else {
+        return Ok(None);
+    };
+    if !decl.plain
+        || decl.reopen_flagged
+        || decl.concealed
+        || decl.arity != args.len()
+        || decl.kw_direct.is_some()
+        || args.iter().any(|a| matches!(a, ArrayElem::Splat(_)))
+    {
+        return Ok(None);
+    }
+    let callee = (decl.body, decl.has_blk);
+    let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
+    let ops = arg_ops(fx, site, args, &[])?;
+    super::stmt::stamp_call_line(fx, site);
+    let name = name.to_string();
+    guarded_body_call(fx, cid, self_ptr, &ops, callee, |fx, ops| {
+        // A bare name keeps the entry whose miss is a NameError.
+        if ops.is_empty() {
+            return implicit_send(fx, site, &name, &[]);
+        }
+        let argv_ptr = argv_of(fx, ops);
+        implicit_send_ptr(fx, &name, argv_ptr, ops.len())
+    })
+    .map(Some)
 }
 
 /// `a[i]` / `a[i] = v` under a run-time Array + Int guard: the aref/aset

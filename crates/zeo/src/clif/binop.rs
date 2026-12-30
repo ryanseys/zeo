@@ -289,6 +289,11 @@ impl Side {
 struct Join {
     block: Block,
     ss: StackSlot,
+    /// The arm that writes a heap answer hands it to the pool itself, so the
+    /// site's answer is a borrow and nothing after the join tests for one.
+    /// For arithmetic on two Ints, whose only heap answer is the bignum of a
+    /// rare overflow.
+    parks: bool,
 }
 
 impl Join {
@@ -299,6 +304,7 @@ impl Join {
         Join {
             block,
             ss: fx.temp_slot(),
+            parks: false,
         }
     }
 
@@ -309,6 +315,10 @@ impl Join {
 
     fn written(self, fx: &mut Fx) {
         let dst = self.dst(fx);
+        if self.parks {
+            fx.owned_created += 1;
+            ownership::pool_owned(fx, dst, TagInfo::Unknown);
+        }
         let (tag, payload) = ownership::load_pair(fx, dst);
         fx.b.ins().jump(self.block, &[tag.into(), payload.into()]);
     }
@@ -321,7 +331,9 @@ impl Join {
 
     fn answer(self, fx: &mut Fx) -> Operand {
         fx.b.switch_to_block(self.block);
-        fx.owned_created += 1;
+        if !self.parks {
+            fx.owned_created += 1;
+        }
         let [tag, payload] = *fx.b.block_params(self.block) else {
             unreachable!("the join takes the answer's two words");
         };
@@ -329,7 +341,7 @@ impl Join {
             tag,
             payload,
             ss: self.ss,
-            owned: true,
+            owned: !self.parks,
         }
     }
 }
@@ -552,7 +564,11 @@ fn boxed_binop(
         if let Some(answer) = int_total(fx, op, av, bv) {
             return Ok(answer);
         }
-        let join = Join::new(fx);
+        let mut join = Join::new(fx);
+        join.parks = matches!(
+            op.int_shape(),
+            IntShape::Overflow(_) | IntShape::Floored { .. }
+        );
         int_arm(fx, op, &mut a, &mut b, join);
         return Ok(join.answer(fx));
     }

@@ -96,6 +96,18 @@ fn clif_snapshot_typed_direct_call() {
     ));
 }
 
+/// A call on `self` inside a class: the same guard, asked of the live
+/// `self`, in front of the class's own body. An instance of a subclass takes
+/// the other arm and answers the same, so only the snapshot shows that
+/// `twice(n)` and the recursion have a direct arm. A name the class does not
+/// define (`other(n)`) keeps the plain dynamic send.
+#[test]
+fn clif_snapshot_self_direct_call() {
+    insta::assert_snapshot!(clif_of(
+        "class N\n  def down(n) = n < 1 ? twice(n) : self.down(n - 1)\n  def ask(n) = other(n)\n  private def twice(n) = n * 2\nend\nputs N.new.down(3)\n",
+    ));
+}
+
 /// A builtin reopen under its positional flag: the `zeo_reopen_flags` load,
 /// the forward to the row it replaced on one arm and the reopened body on the
 /// other, and the store at the `class Array ... end` marker.

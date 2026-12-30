@@ -1575,6 +1575,8 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                 && !native_backed
                 && class.box_id == 0
             {
+                let symbol = em.pkg_symbol(names::int_lane_symbol(&sym, &mname));
+                super::int_lane::declare(em, analyzed, body, &symbol, p, &scope.body, has_blk)?;
                 em.typed_methods.insert(
                     (idx as u32, mname.clone()),
                     super::module::MethodDecl {
