@@ -142,6 +142,75 @@ pub fn inspect(buf: &StrBuf) -> String {
     out
 }
 
+/// `rb_str_quote_unprintable`: the text an error message shows for a string
+/// that came from the program. It reads as itself when every character would
+/// print, and otherwise has its control characters AND everything outside
+/// ASCII escaped. Unlike `inspect` it adds no quotes, leaves `"` and `\` alone,
+/// and spells NUL and DEL `\0` and `\c?`.
+pub(crate) fn quote_unprintable(buf: &StrBuf) -> String {
+    let shown_in = crate::enc::default_internal().unwrap_or_else(crate::enc::default_external);
+    let text = buf.to_utf8_lossy();
+    if buf.valid_encoding()
+        && (buf.ascii_only() || buf.encoding() == shown_in)
+        && !text
+            .chars()
+            .any(|c| c.is_ascii_control() || crate::enc::printable::escapes(c as u32))
+    {
+        return text.into_owned();
+    }
+    let mut out = String::new();
+    let hex = |out: &mut String, bytes: &[u8]| {
+        for b in bytes {
+            out.push_str(&format!("\\x{b:02X}"));
+        }
+    };
+    let ascii = |out: &mut String, b: u8| match b {
+        0 => out.push_str("\\0"),
+        0x07 => out.push_str("\\a"),
+        0x08 => out.push_str("\\b"),
+        b'\t' => out.push_str("\\t"),
+        b'\n' => out.push_str("\\n"),
+        0x0B => out.push_str("\\v"),
+        0x0C => out.push_str("\\f"),
+        b'\r' => out.push_str("\\r"),
+        0x1B => out.push_str("\\e"),
+        0x7F => out.push_str("\\c?"),
+        b' '..=b'~' => out.push(b as char),
+        _ if buf.encoding().kind() == EncKind::Utf8 => out.push_str(&format!("\\u{b:04X}")),
+        _ => out.push_str(&format!("\\x{b:02X}")),
+    };
+    match buf.encoding().kind() {
+        EncKind::Utf8 => {
+            for unit in decode_utf8(buf.bytes()) {
+                match unit {
+                    Unit::Char(c) if c.is_ascii() => ascii(&mut out, c as u8),
+                    Unit::Char(c) if c as u32 > 0xFFFF => {
+                        out.push_str(&format!("\\u{{{:X}}}", c as u32));
+                    }
+                    Unit::Char(c) => out.push_str(&format!("\\u{:04X}", c as u32)),
+                    Unit::Invalid(bytes, _) | Unit::Unmapped(bytes) => hex(&mut out, &bytes),
+                }
+            }
+        }
+        EncKind::MultiByte(family) => {
+            for (r, _) in crate::enc::mb::mb_ranges(family, buf.bytes()) {
+                match &buf.bytes()[r] {
+                    [b] => ascii(&mut out, *b),
+                    bytes => {
+                        out.push_str("\\x{");
+                        for b in bytes {
+                            out.push_str(&format!("{b:02X}"));
+                        }
+                        out.push('}');
+                    }
+                }
+            }
+        }
+        _ => buf.bytes().iter().for_each(|b| ascii(&mut out, *b)),
+    }
+    out
+}
+
 /// Escapes one character for `String#inspect` (CRuby `rb_str_inspect`): the
 /// named control escapes, `\uXXXX`/`\xXX` for other control bytes (Unicode vs
 /// byte encoding), `\#` before an interpolation sigil, and every other

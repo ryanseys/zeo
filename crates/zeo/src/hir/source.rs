@@ -61,6 +61,11 @@ pub struct SourceFile {
     /// This file's OWN `# frozen_string_literal: true` magic comment (each
     /// required file carries its own, not the entry file's).
     pub frozen_string_literal: bool,
+    /// This file's OWN `# encoding:` magic comment, as the `Encoding::`
+    /// constant it names. `None` is UTF-8, which is also what a required
+    /// file naming an encoding zeo cannot read source in gets; only the main
+    /// file's comment is refused (`parse::parse_and_lower_with`).
+    pub script_encoding: Option<&'static str>,
     /// Byte offset of each line's start (`[0]` is always 0), built once at
     /// registration -- `line_at` answers in a binary search instead of
     /// re-counting newlines from byte 0, which made per-statement line
@@ -136,6 +141,8 @@ impl Hir {
     ) -> FileId {
         let source = source.into();
         let frozen_string_literal = magic_frozen_string_literal(&source);
+        let script_encoding = crate::parse::magic_encoding_comment(&source)
+            .and_then(|name| crate::lower::encoding_const_name(&name).ok().flatten());
         let mut line_starts = vec![0u32];
         for (i, b) in source.bytes().enumerate() {
             if b == b'\n' {
@@ -147,6 +154,7 @@ impl Hir {
             real_path: None,
             source,
             frozen_string_literal,
+            script_encoding,
             line_starts,
             line_offset,
         });
