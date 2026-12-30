@@ -7,63 +7,58 @@
 //! runtime's own pattern helpers, so the two cannot drift.
 
 use super::dispatch::status_out;
+use crate::builtins::type_error;
 use crate::{RubyValue, Symbol};
 use zeo_abi::ClassId;
 
-/// `#deconstruct`'s array-pattern protocol: a runtime Array is itself, a
-/// value that answers `#deconstruct` is asked, and anything else simply
-/// does not match (no raise) after recording why.
+/// `#deconstruct`'s array-pattern protocol: what the value answers to it, or
+/// a plain Array itself. A value that says it has no `deconstruct` simply does
+/// not match, and why is recorded.
 ///
-/// `matched` is written 1/0; the status is the ordinary signal protocol
-/// (a raising `#deconstruct` propagates).
+/// `cache` is null, or holds what an earlier branch of the same `case` got:
+/// `nil` for not asked yet, `false` for no such method, or the Array.
+///
+/// # Safety
+/// `v` is a live value, `cache` is null or one too, `out` is a fresh slot and
+/// `matched` a byte to write.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_pat_deconstruct(
     v: *const RubyValue,
+    cache: *const RubyValue,
     out: *mut RubyValue,
     matched: *mut u8,
 ) -> i32 {
-    let recv = unsafe { &*v };
-    let dec = Symbol::intern("deconstruct");
-    match recv {
-        RubyValue::Array(_) => {
-            unsafe { matched.write(1) };
-            status_out(|| Ok(recv.clone()), out)
-        }
-        other if crate::dispatch::responds_to(other.class_id(), dec, false) => {
-            match crate::dispatch::send_value(other, dec, &[], None) {
-                // The protocol's return value is CHECKED here, where it
-                // arrives. Written through unconditionally, `matched = 1`
-                // sent a non-Array on to `zeo_rt_pat_array_len`, whose
-                // `as_array_ref` panics -- and this is an `extern "C"`
-                // boundary, so the panic ended the process instead of
-                // raising. CRuby raises rather than falling through to the
-                // next `in` clause.
-                Ok(RubyValue::Array(a)) => {
-                    unsafe { matched.write(1) };
-                    status_out(|| Ok(RubyValue::Array(a)), out)
-                }
-                Ok(_) => {
-                    crate::signal::set_pending(crate::dispatch::raise_error(
-                        "TypeError",
-                        "deconstruct must return Array".to_string(),
-                    ));
-                    zeo_abi::abi::STATUS_SIGNAL
-                }
-                Err(sig) => {
-                    crate::signal::set_pending(sig);
-                    zeo_abi::abi::STATUS_SIGNAL
-                }
+    // SAFETY: the caller's contract.
+    let (recv, cache, matched) = unsafe { (&*v, cache.as_ref(), &mut *matched) };
+    *matched = 0;
+    let deconstruct = || {
+        let answer = match cache {
+            Some(RubyValue::Bool(false)) => None,
+            Some(answer @ RubyValue::Array(_)) => Some(answer.clone()),
+            _ => {
+                let plain = matches!(recv, RubyValue::Array(_));
+                let name = Symbol::intern("deconstruct");
+                crate::dispatch::deconstruct(recv, plain, name, Vec::new)?
+            }
+        };
+        match answer {
+            Some(RubyValue::Array(a)) => {
+                *matched = 1;
+                Ok(RubyValue::Array(a))
+            }
+            // CRuby raises rather than going on to the next `in` clause.
+            Some(_) => Err(type_error!("deconstruct must return Array")),
+            None => {
+                crate::builtins::exception::pattern_fail_deconstruct(recv, false);
+                Ok(RubyValue::Nil)
             }
         }
-        other => {
-            crate::builtins::exception::pattern_fail_deconstruct(other, false);
-            unsafe { matched.write(0) };
-            zeo_abi::abi::STATUS_OK
-        }
-    }
+    };
+    status_out(deconstruct, out)
 }
 
-/// [`zeo_rt_pat_deconstruct`]'s hash twin (`#deconstruct_keys`).
+/// [`zeo_rt_pat_deconstruct`]'s hash twin (`#deconstruct_keys`), which no
+/// branch shares.
 ///
 /// `keys`/`n_keys` are the keys the pattern NAMES, as interned symbol
 /// ids; a null pointer is CRuby's `nil`, which it passes for a pattern
@@ -72,6 +67,10 @@ pub unsafe extern "C" fn zeo_rt_pat_deconstruct(
 /// implementation that builds only what was asked for cannot tell the two
 /// cases apart otherwise, and one that BRANCHES on nil takes the wrong
 /// branch.
+///
+/// # Safety
+/// `v` is a live value, `keys` is null or holds `n_keys` ids, `out` is a fresh
+/// slot and `matched` a byte to write.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_pat_deconstruct_keys(
     v: *const RubyValue,
@@ -80,50 +79,35 @@ pub unsafe extern "C" fn zeo_rt_pat_deconstruct_keys(
     out: *mut RubyValue,
     matched: *mut u8,
 ) -> i32 {
-    let recv = unsafe { &*v };
-    let dec = Symbol::intern("deconstruct_keys");
-    let named = if keys.is_null() {
-        RubyValue::Nil
-    } else {
-        RubyValue::Array(crate::array_new(
-            (0..n_keys)
-                .map(|i| RubyValue::Symbol(Symbol::from_u32(unsafe { *keys.add(i) })))
-                .collect(),
-        ))
+    // SAFETY: the caller's contract.
+    let (recv, keys, matched) = unsafe {
+        let keys = (!keys.is_null()).then(|| std::slice::from_raw_parts(keys, n_keys));
+        (&*v, keys, &mut *matched)
     };
-    match recv {
-        RubyValue::Hash(_) => {
-            unsafe { matched.write(1) };
-            status_out(|| Ok(recv.clone()), out)
-        }
-        other if crate::dispatch::responds_to(other.class_id(), dec, false) => {
-            match crate::dispatch::send_value(other, dec, &[named], None) {
-                // Checked where it arrives, as the array twin above is, and
-                // for the same reason: a non-Hash reached an accessor that
-                // panics on a non-unwinding boundary.
-                Ok(RubyValue::Hash(h)) => {
-                    unsafe { matched.write(1) };
-                    status_out(|| Ok(RubyValue::Hash(h)), out)
-                }
-                Ok(_) => {
-                    crate::signal::set_pending(crate::dispatch::raise_error(
-                        "TypeError",
-                        "deconstruct_keys must return Hash".to_string(),
-                    ));
-                    zeo_abi::abi::STATUS_SIGNAL
-                }
-                Err(sig) => {
-                    crate::signal::set_pending(sig);
-                    zeo_abi::abi::STATUS_SIGNAL
-                }
+    *matched = 0;
+    let named = || {
+        let symbols = |ids: &[u32]| {
+            let symbol = |&id| RubyValue::Symbol(Symbol::from_u32(id));
+            RubyValue::Array(crate::array_new(ids.iter().map(symbol).collect()))
+        };
+        vec![keys.map_or(RubyValue::Nil, symbols)]
+    };
+    let deconstruct = || {
+        let plain = matches!(recv, RubyValue::Hash(_));
+        let name = Symbol::intern("deconstruct_keys");
+        match crate::dispatch::deconstruct(recv, plain, name, named)? {
+            Some(RubyValue::Hash(h)) => {
+                *matched = 1;
+                Ok(RubyValue::Hash(h))
+            }
+            Some(_) => Err(type_error!("deconstruct_keys must return Hash")),
+            None => {
+                crate::builtins::exception::pattern_fail_deconstruct(recv, true);
+                Ok(RubyValue::Nil)
             }
         }
-        other => {
-            crate::builtins::exception::pattern_fail_deconstruct(other, true);
-            unsafe { matched.write(0) };
-            zeo_abi::abi::STATUS_OK
-        }
-    }
+    };
+    status_out(deconstruct, out)
 }
 
 /// The deconstructed array's length.

@@ -118,7 +118,15 @@ impl BindingScope {
     fn names(&self) -> Vec<String> {
         let mut out: Vec<String> = self.added.lock().iter().map(|(n, _)| n.clone()).collect();
         out.extend(self.frame.iter().map(|(n, _)| n.clone()));
+        out.retain(|n| implicit_param(n).is_none());
         out
+    }
+
+    /// The implicit parameters of the block this Binding was taken in, as
+    /// written.
+    fn implicit_names(&self) -> Vec<&str> {
+        let written = self.frame.iter().filter_map(|(n, _)| implicit_param(n));
+        written.collect()
     }
 
     /// A CHILD of this scope: the same cells, so a write to a local that
@@ -147,6 +155,38 @@ impl BindingScope {
     }
 }
 
+/// The name a program writes for the implicit block parameter stored under
+/// `slot`: `_1` is its own, and `it` has a slot no program can name, because an
+/// ordinary local may be called `it`.
+fn implicit_param(slot: &str) -> Option<&str> {
+    match slot.as_bytes() {
+        [b'_', b'1'..=b'9'] => Some(slot),
+        _ if slot == zeo_abi::IT_SLOT => Some("it"),
+        _ => None,
+    }
+}
+
+/// `name`, for the methods that take an ordinary local.
+fn ordinary_local(name: &RubyValue) -> Result<String, Signal> {
+    let name = var_name(name)?;
+    match implicit_param(&name) {
+        Some(_) => Err(name_error!(
+            "numbered parameter '{name}' is not a local variable"
+        )),
+        None => Ok(name),
+    }
+}
+
+/// The slot of the implicit parameter `name`, for the methods that take one.
+fn implicit_slot(name: &RubyValue) -> Result<String, Signal> {
+    let name = var_name(name)?;
+    match name.as_str() {
+        "it" => Ok(zeo_abi::IT_SLOT.to_string()),
+        n if implicit_param(n).is_some() => Ok(name),
+        _ => Err(name_error!("'{name}' is not an implicit parameter")),
+    }
+}
+
 pub struct RBinding {
     /// What `self` means inside this scope -- `Binding#receiver`, and the
     /// receiver an implicit-self call in `Binding#eval` dispatches on.
@@ -167,6 +207,9 @@ pub struct RBinding {
     /// makes `binding.eval("K")` inside `module M` find `M::K`. `None` at the
     /// top level.
     pub cref: Option<ClassId>,
+    /// Whether a `def` evaluated here lands on the singleton class of
+    /// `self_val`: the scope is a method written under `class << self`.
+    pub(crate) defines_on_singleton: AtomicBool,
     pub(crate) frozen: AtomicBool,
 }
 
@@ -201,6 +244,9 @@ impl RubyObject for RBinding {
             label: self.label,
             box_id: self.box_id,
             cref: self.cref,
+            defines_on_singleton: AtomicBool::new(
+                self.defines_on_singleton.load(Ordering::Relaxed),
+            ),
             frozen: AtomicBool::new(false),
         };
         if copy_frozen {
@@ -258,6 +304,7 @@ pub(crate) fn binding_value(
         label,
         box_id,
         cref,
+        defines_on_singleton: AtomicBool::new(false),
         frozen: AtomicBool::new(false),
     }))
 }
@@ -342,22 +389,26 @@ ruby_class! {
             names.iter().map(|n| RubyValue::Symbol(Symbol::intern(n))).collect(),
         )))
     }
-    // The implicit block parameters (`it`, `_1`..`_9`). zeo compiles them to
-    // ordinary block parameters, so a Binding carries no separate implicit
-    // set -- which is the empty answer CRuby gives for every binding taken
-    // outside such a block.
-    def "implicit_parameters"(_recv) {
-        Ok(RubyValue::Array(crate::array_new(Vec::new())))
+    // The implicit block parameters (`it`, `_1`..`_9`), which are not locals:
+    // the frame keeps them, and every other method here passes them over.
+    def "implicit_parameters"(recv) {
+        let names = recv_binding(recv).scope.implicit_names();
+        Ok(RubyValue::Array(crate::array_new(
+            names.iter().map(|n| RubyValue::Symbol(Symbol::intern(n))).collect(),
+        )))
     }
-    def "implicit_parameter_defined?"(_recv, _name) {
-        Ok(RubyValue::Bool(false))
+    def "implicit_parameter_defined?"(recv, name) {
+        let slot = implicit_slot(name)?;
+        Ok(RubyValue::Bool(recv_binding(recv).scope.defined(&slot)))
     }
     def "implicit_parameter_get"(recv, name) {
-        Err(crate::builtins::name_error!(
-            "implicit parameter '{}' is not defined for {}",
-            var_name(name)?,
-            recv.inspect_string()
-        ))
+        recv_binding(recv).scope.get(&implicit_slot(name)?).ok_or_else(|| {
+            name_error!(
+                "implicit parameter '{}' is not defined for {}",
+                var_name(name).unwrap_or_default(),
+                inspect_of(recv)
+            )
+        })
     }
     // `Binding#irb` opens an IRB session on this scope. zeo ships no irb, and
     // a `require` for it is the LoadError a caller can rescue.
@@ -365,16 +416,16 @@ ruby_class! {
         Err(crate::builtins::load_error!("cannot load such file -- irb"))
     }
     def "local_variable_defined?"(recv, arg) {
-        Ok(RubyValue::Bool(recv_binding(recv).scope.defined(&var_name(arg)?)))
+        Ok(RubyValue::Bool(recv_binding(recv).scope.defined(&ordinary_local(arg)?)))
     }
     def "local_variable_get"(recv, arg) {
-        let name = var_name(arg)?;
+        let name = ordinary_local(arg)?;
         recv_binding(recv).scope.get(&name).ok_or_else(|| {
             name_error!("local variable '{name}' is not defined for {}", inspect_of(recv))
         })
     }
     def "local_variable_set"(recv, arg1, arg2) {
-        let name = var_name(arg1)?;
+        let name = ordinary_local(arg1)?;
         recv_binding(recv).scope.set(&name, (*arg2).clone());
         Ok((*arg2).clone())
     }

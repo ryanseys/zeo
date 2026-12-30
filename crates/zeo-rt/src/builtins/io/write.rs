@@ -122,7 +122,10 @@ pub fn write_value(target: &RubyValue, v: &RubyValue) -> Result<i64, Signal> {
 /// `print`/`puts` family accumulates through this so binary strings
 /// survive to the fd byte-for-byte.
 pub fn display_bytes(v: &RubyValue, buf: &mut Vec<u8>) -> Result<(), Signal> {
-    match v {
+    static TO_S: crate::dispatch::CallSite = crate::dispatch::CallSite::new(crate::dispatch::FCALL);
+    // An object that may have a `to_s` of its own is asked for it.
+    let asked = crate::value::own_to_s(&TO_S, v)?;
+    match asked.as_ref().unwrap_or(v) {
         RubyValue::Str(s) => buf.extend_from_slice(s.lock().bytes()),
         // Fallible: a user `to_s` that raises propagates out of the
         // `print`/`puts` family as a catchable exception (CRuby's rule).

@@ -12,7 +12,7 @@
 use super::fastpath::is_inline_block_fast_path;
 use crate::compiler::Compiler;
 use crate::compiler::{FMap, FSet};
-use crate::hir::{ArrayElem, HirNode, NodeId, Params, ScopeKind};
+use crate::hir::{ArrayElem, CREF_LOCAL, HirNode, NodeId, Params, ScopeKind};
 
 #[derive(Default)]
 pub struct Captures {
@@ -321,11 +321,13 @@ pub fn binding_scope_names(
     // cell, and the destructure that reads it runs in the prologue -- ahead
     // of the promotion -- so the read found a plain value where the cell was
     // promised.
-    let mut names: Vec<String> = params
-        .bound_names()
-        .into_iter()
-        .filter(|n| !crate::hir::is_internal_local(n))
-        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for n in params.bound_names() {
+        // `|_, (_, z)|` binds one local called `_`.
+        if !crate::hir::is_internal_local(&n) && !names.contains(&n) {
+            names.push(n);
+        }
+    }
     let mut assigned = super::local_storage::Locals::default();
     for &n in body {
         super::local_storage::collect_locals(compiler, n, &mut assigned);
@@ -694,6 +696,18 @@ fn walk(
     caps: &mut Captures,
     self_class: Option<crate::compiler::ClassId>,
 ) {
+    if let Some(classes) = compiler.hir.runtime_class_reads.get(&id) {
+        for &class in classes {
+            walk(
+                compiler,
+                class,
+                escaping_at,
+                param_exclusions,
+                caps,
+                self_class,
+            );
+        }
+    }
     match &compiler.hir[id] {
         // An FFI wrapper body has no escaping block, so nothing of the
         // enclosing scope is captured through it.
@@ -1087,6 +1101,17 @@ fn walk(
                     param_exclusions.union(&own_param_names(params)).cloned().collect();
                 for n in scope_nodes(params, body) {
                     walk(compiler, n, deepen(escaping_at, || start_of(compiler, id)), &next_exclusions, caps, self_class);
+                }
+            } else if let Some((file, start)) = start_of(compiler, id) {
+                // The one thing it sees of this scope is the class it is
+                // written in, where only the run time knows which that is.
+                let mut stack = scope_nodes(params, body);
+                while let Some(n) = stack.pop() {
+                    if matches!(&compiler.hir[n], HirNode::LocalRead(name) if name.starts_with(CREF_LOCAL)) {
+                        walk(compiler, n, Some((file, start, false)), param_exclusions, caps, self_class);
+                    }
+                    stack.extend(compiler.hir.runtime_class_reads.get(&n).into_iter().flatten());
+                    compiler.hir[n].for_each_child(&mut |c| stack.push(c));
                 }
             }
         }

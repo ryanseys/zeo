@@ -561,10 +561,5 @@ fn call_singleton_super_target_at(
             return with_class_resume(resume(target), || f(&recv, args, block));
         }
     }
-    Err(raise_method_missing(
-        &recv,
-        &method_name,
-        args,
-        MissingReason::Super,
-    ))
+    missing_or_raise(&recv, name, args, block, MissingReason::Super)
 }

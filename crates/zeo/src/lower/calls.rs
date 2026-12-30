@@ -38,7 +38,7 @@ pub(crate) fn lower_block_like_params(
         // `it` -- `ItParametersNode` carries no fields (the body just
         // references bare `it`); synthesize a single required param.
         Some(p) if p.as_it_parameters_node().is_some() => Ok(Params {
-            required: vec!["it".to_string()],
+            required: vec![zeo_abi::IT_SLOT.to_string()],
             ..Params::default()
         }),
         Some(p) => {
@@ -297,7 +297,7 @@ pub(crate) fn try_lower(
 /// reaching a local of ours and the walk stops there. Over-reporting is the
 /// safe direction (the runtime path is correct, just less direct), so any
 /// scope-maker this misses costs optimization rather than correctness.
-fn closes_over_an_enclosing_local(block: &Node<'_>) -> bool {
+pub(super) fn closes_over_an_enclosing_local(block: &Node<'_>) -> bool {
     struct Free {
         nesting: u32,
         found: bool,
@@ -789,7 +789,7 @@ fn lower_ruby2_keywords(
             && only.as_def_node().is_some()
         {
             let id = lower_node(result, hir, only)?;
-            hir.set_flag(id, crate::hir::NodeFlag::RUBY2_KEYWORDS);
+            hir.collects_ruby2_keywords(id);
             return Ok(Some(id));
         }
     }
@@ -971,6 +971,7 @@ fn lower_loop_call(
                 return Ok(Some(hir.push(HirNode::Begin {
                     body: vec![native_loop],
                     rescues: vec![crate::hir::RescueClause {
+                        span: crate::hir::Span::SYNTH,
                         classes: vec!["StopIteration".to_string()],
                         splats: Vec::new(),
                         binding: Some(stop_name),
@@ -1638,6 +1639,9 @@ fn lower_generic_call(
     let node = hir.push(built);
     if is_vcall {
         hir.set_flag(node, crate::hir::NodeFlag::VCALL);
+        if hir.is_in_def_body() || hir.is_in_runtime_class_body() {
+            hir.set_flag(node, crate::hir::NodeFlag::SEES_NO_OUTER_LOCAL);
+        }
     }
     // A literal block on a re-homing call runs under the RECEIVER's
     // `self` -- see `NodeFlag::REHOMED_BLOCK`.

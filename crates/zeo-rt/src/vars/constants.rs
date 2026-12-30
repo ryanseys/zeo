@@ -59,6 +59,8 @@ pub(crate) fn bump_const_epoch() {
 pub struct ConstSite {
     cached: OnceLock<RubyValue>,
     epoch: AtomicU64,
+    /// The class the value was found from, at a site that runs for several.
+    from: std::sync::atomic::AtomicU32,
 }
 
 impl Default for ConstSite {
@@ -72,7 +74,29 @@ impl ConstSite {
         Self {
             cached: OnceLock::new(),
             epoch: AtomicU64::new(UNFILLED),
+            from: std::sync::atomic::AtomicU32::new(0),
         }
+    }
+
+    /// [`Self::get`] at a site whose lookup starts from a class that can differ
+    /// from one read to the next. It keeps the answer for the first.
+    pub fn get_for(
+        &self,
+        class: u32,
+        resolve: impl FnOnce() -> Option<RubyValue>,
+    ) -> Option<RubyValue> {
+        if self.cached.get().is_some() && self.from.load(Ordering::Acquire) != class {
+            return resolve();
+        }
+        if self.cached.get().is_none() {
+            let filling = self
+                .from
+                .compare_exchange(0, class, Ordering::AcqRel, Ordering::Acquire);
+            if filling.is_err_and(|first| first != class) {
+                return resolve();
+            }
+        }
+        self.get(resolve)
     }
 
     /// `resolve` runs the site's real lookup. It is a closure rather than a
@@ -292,12 +316,11 @@ static CONCEALED_CLASSES: LazyLock<Mutex<std::collections::HashSet<u32>>> =
 /// program, which conceals nothing -- and the common program that DOES
 /// conceal reveals everything early (a require-gated builtin's feature is
 /// required near the top), so it is cleared again the moment the set empties.
-/// Nothing conceals after the registration prologue, so a cleared flag stays
-/// cleared unless a later program run sets it.
+/// Only a `remove_const` conceals after the registration prologue.
 static ANY_CONCEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Registers `id` as concealed. Called from `main`'s registration prologue,
-/// before any Ruby statement runs.
+/// Registers `id` as concealed: from `main`'s registration prologue, before any
+/// Ruby statement runs, and when the constant is removed.
 pub fn conceal_class(id: u32) {
     CONCEALED_CLASSES.lock().insert(id);
     ANY_CONCEALED.store(true, Ordering::Release);
@@ -399,7 +422,7 @@ pub fn conditional_class_ref(
         if crate::dispatch::user_const_missing(owner) {
             return crate::dispatch::const_miss(owner, leaf);
         }
-        Err(crate::Signal::Raise(crate::dispatch::stamp_backtrace(
+        Err(crate::Signal::Raise(crate::dispatch::raise_with_cause(
             crate::dispatch::make_name_error(
                 format!("uninitialized constant {fq_name}"),
                 leaf,
@@ -428,6 +451,18 @@ pub fn const_names_of(owner_class_id: u32) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Gives the class `to`, a copy of `from`, the constants `from` owns.
+pub(crate) fn copy_constants(from: crate::ClassId, to: crate::ClassId) {
+    for name in const_names_of(from.0) {
+        if let Some(v) = const_get_own(from.0, &name) {
+            const_set(to.0, &name, v);
+            if const_is_private(from.0, &name) {
+                const_set_private(to.0, &[&name], true);
+            }
+        }
+    }
+}
+
 /// Drops `owner`'s OWN binding for `name`, returning it. An inherited
 /// constant is left alone -- `Module#remove_const` only removes its own.
 pub fn const_remove(owner_class_id: u32, name: &str) -> Option<RubyValue> {
@@ -435,10 +470,16 @@ pub fn const_remove(owner_class_id: u32, name: &str) -> Option<RubyValue> {
     if let Some(m) = LOCATIONS.lock().get_mut(&owner_class_id) {
         m.remove(name);
     }
-    let removed = CONSTANTS
+    let bound = CONSTANTS
         .lock()
         .get_mut(&owner_class_id)
-        .and_then(|m| m.remove(name))?;
+        .and_then(|m| m.remove(name));
+    // A class is found by its name as well, where that is this constant's.
+    let named = nested_class_of(crate::ClassId(owner_class_id), name);
+    if let Some(class) = named {
+        conceal_class(class.0);
+    }
+    let removed = bound.or(named.map(RubyValue::Class))?;
     if let RubyValue::Class(cid) = &removed
         && crate::dispatch::class_name(*cid)
             .is_some_and(|full| full.rsplit("::").next() == Some(name))
@@ -446,6 +487,78 @@ pub fn const_remove(owner_class_id: u32, name: &str) -> Option<RubyValue> {
         crate::runtime_meta::set_name_bound(*cid, false);
     }
     Some(removed)
+}
+
+/// Name `cid` after the constant that now holds it. Under a module that has no
+/// lasting name of its own the name is temporary: the first constant path from
+/// the top replaces it, there and in everything below.
+pub fn name_bound_class(owner_class_id: u32, name: &str, cid: crate::ClassId) {
+    let owner = crate::ClassId(owner_class_id);
+    let singleton = crate::runtime_meta::singleton_owner_value(owner).is_some();
+    let path = match crate::dispatch::class_name(owner) {
+        // What is under a singleton class has a temporary name, with the
+        // address of the class and not the object it belongs to.
+        Some(_) if singleton => {
+            let addr = crate::runtime_meta::overlay_class_address(owner).unwrap_or(0);
+            format!("#<Class:0x{addr:016x}>::{name}")
+        }
+        Some(owner) if owner_class_id != 0 => format!("{owner}::{name}"),
+        _ => name.to_string(),
+    };
+    let lasting =
+        owner_class_id == 0 || !(singleton || crate::runtime_meta::class_name_is_temporary(owner));
+    let renamed = if lasting {
+        crate::runtime_meta::name_runtime_class_if_anonymous(cid, &path)
+    } else {
+        crate::dispatch::class_real_name(cid).is_none()
+            && crate::runtime_meta::set_temporary_class_name(cid, Some(path))
+    };
+    if renamed {
+        rename_nested_classes(cid);
+    }
+}
+
+/// Carry a new name of `owner` into the names of the classes bound under it
+/// that have no lasting name yet.
+pub fn rename_nested_classes(owner: crate::ClassId) {
+    rename_nested_past(owner, &mut vec![owner]);
+}
+
+/// `named` holds the classes this change has named already: a module can be
+/// bound inside itself.
+fn rename_nested_past(owner: crate::ClassId, named: &mut Vec<crate::ClassId>) {
+    let nested: Vec<(Box<str>, crate::ClassId)> = CONSTANTS
+        .lock()
+        .get(&owner.0)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| match value {
+            RubyValue::Class(cid) => Some((name.clone(), *cid)),
+            _ => None,
+        })
+        .collect();
+    let Some(path) = crate::dispatch::class_name(owner) else {
+        return;
+    };
+    let unnamed = crate::dispatch::class_real_name(owner).is_none();
+    let lasting = !crate::runtime_meta::class_name_is_temporary(owner);
+    for (name, cid) in nested {
+        if named.contains(&cid) || !crate::runtime_meta::class_name_is_temporary(cid) {
+            continue;
+        }
+        named.push(cid);
+        let path = format!("{path}::{name}");
+        let renamed = if unnamed {
+            crate::runtime_meta::set_temporary_class_name(cid, None)
+        } else if lasting {
+            crate::runtime_meta::name_runtime_class_if_anonymous(cid, &path)
+        } else {
+            crate::runtime_meta::set_temporary_class_name(cid, Some(path))
+        };
+        if renamed {
+            rename_nested_past(cid, named);
+        }
+    }
 }
 
 pub fn const_set(owner_class_id: u32, name: &str, value: RubyValue) {
@@ -459,11 +572,7 @@ pub fn const_set(owner_class_id: u32, name: &str, value: RubyValue) {
     // Bound inside a namespace (`NS::Item = Class.new`), the name CRuby gives
     // it is the qualified path, not the bare constant.
     if let RubyValue::Class(cid) = &value {
-        let qualified = match crate::dispatch::class_name(crate::ClassId(owner_class_id)) {
-            Some(owner) if owner_class_id != 0 => format!("{owner}::{name}"),
-            _ => name.to_string(),
-        };
-        crate::runtime_meta::name_runtime_class_if_anonymous(*cid, &qualified);
+        name_bound_class(owner_class_id, name, *cid);
         crate::runtime_meta::set_name_bound(*cid, true);
     }
     CONSTANTS

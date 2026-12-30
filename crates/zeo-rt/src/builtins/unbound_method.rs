@@ -381,12 +381,15 @@ ruby_class! {
             true => definition.owner,
             false => um.owner().unwrap_or(um.home),
         };
+        let named = |c| crate::dispatch::class_name(c).unwrap_or_else(|| "Object".to_string());
+        // An alias of an inherited method belongs to the class that made it,
+        // and says where its body is from beside it.
+        let seat = um.owner().filter(|&seat| original.is_some() && seat != owner);
         Ok(RubyValue::Str(crate::collections::string_new(
             crate::method_meta::Inspect {
                 label: "UnboundMethod",
-                home: crate::dispatch::class_name(owner)
-                    .unwrap_or_else(|| "Object".to_string()),
-                owner: None,
+                home: named(seat.unwrap_or(owner)),
+                owner: seat.map(|_| named(owner)),
                 separator: if um.kind == MethodKind::Singleton { '.' } else { '#' },
                 name: um.name,
                 original,

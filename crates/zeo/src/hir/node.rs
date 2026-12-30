@@ -189,6 +189,9 @@ pub enum LastMatch {
 /// front, same treatment as `Pattern::for_each_bound_name`'s callers.
 #[derive(Debug, Clone)]
 pub struct RescueClause {
+    /// Where the class list is written (`SYNTH` for a bare `rescue`): an
+    /// error matching it raises is on that line.
+    pub span: crate::hir::Span,
     /// The clause's STATIC exception classes -- plain constant references
     /// (`rescue Foo, Bar => e`), resolved to `ClassId`s and matched with a
     /// compile-time `is_a` ancestry check.

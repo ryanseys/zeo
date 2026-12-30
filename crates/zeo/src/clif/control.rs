@@ -87,7 +87,8 @@ pub(crate) fn lower_begin(
     };
     let jumps_before = fx.ensure_jumps;
 
-    // The body (and `else`) lower against the begin's landing; a direct
+    // The body lowers against the begin's landing, and `else` past it: what
+    // it raises is no clause's to rescue. A direct
     // jump out of an ensure-carrying begin becomes a signal (the depth
     // stamp) so the bracket below runs before it reaches its target.
     fx.land = begin_land;
@@ -97,6 +98,7 @@ pub(crate) fn lower_begin(
     let body_result = if else_body.is_some() { None } else { result };
     lower_section(fx, body, body_result)?;
     if let Some(else_body) = else_body {
+        fx.land = propagate;
         lower_section(fx, else_body, result)?;
     }
     fx.land = outer_land;
@@ -132,7 +134,31 @@ pub(crate) fn lower_begin(
 
     let no_match = fx.b.create_block();
     for (clause, matchers) in rescues.iter().zip(&clause_ids.clone()) {
-        let m = clause_match(fx, site, exc, &matchers.0, &matchers.1)?;
+        // The line the body stopped on is not known here.
+        fx.prev_line = None;
+        let m = match matchers.1.is_empty() {
+            true => clause_match(fx, site, exc, &matchers.0, &[])?,
+            false => {
+                // A class expression runs with the exception as `$!`: it is
+                // the cause of one that raises there.
+                fx.call("zeo_rt_handling_push", &[exc]);
+                fx.handling_depth += 1;
+                super::stmt::stamp_clause_line(fx, clause.span);
+                let match_land = fx.b.create_block();
+                let saved_land = std::mem::replace(&mut fx.land, match_land);
+                let m = clause_match(fx, site, exc, &matchers.0, &matchers.1)?;
+                fx.land = saved_land;
+                fx.call("zeo_rt_handling_pop", &[]);
+                fx.handling_depth -= 1;
+                let matched = fx.b.create_block();
+                fx.b.ins().jump(matched, &[]);
+                fx.b.switch_to_block(match_land);
+                fx.call("zeo_rt_handling_pop", &[]);
+                fx.b.ins().jump(propagate, &[]);
+                fx.b.switch_to_block(matched);
+                m
+            }
+        };
         let clause_blk = fx.b.create_block();
         let next = fx.b.create_block();
         fx.b.ins().brif(m, clause_blk, &[], next, &[]);

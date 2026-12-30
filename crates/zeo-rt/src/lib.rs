@@ -117,7 +117,7 @@ pub use builtins::rstruct::register_compiled_struct;
 pub use builtins::value_subclass::{
     register_recv_honouring_subclass, register_value_subclass, value_super,
 };
-pub use builtins::warning::emit_parse_warnings;
+pub use builtins::warning::{emit_eval_warnings, emit_parse_warnings};
 pub use builtins::weak::register_weakmap_subclass;
 pub use builtins::weak::run_finalizers;
 pub use catch::kernel_catch;
@@ -151,8 +151,8 @@ pub use dispatch::{
     reject_marked_kwargs, rescue_matches_any, responds_to, responds_to_or_missing,
     responds_to_value, run_initialize, send, send_class_cached, send_in, send_super_class_from,
     send_super_from, send_value, send_value_cached, send_value_dyn_cached, send_value_explicit_in,
-    send_value_in, send_value_public_in, send_value_vcall_in, stamp_backtrace, super_defined,
-    validate_alias_source, value_class, wrong_arity,
+    send_value_in, send_value_public_in, send_value_vcall_in, super_defined, validate_alias_source,
+    value_class, wrong_arity,
 };
 pub use encoding::{EncodingId, StrBuf};
 pub use eval::{eval_string, eval_value, eval_value_in_scope};
@@ -221,7 +221,7 @@ pub use runtime_meta::{
     runtime_define_method, runtime_define_singleton_method, runtime_replace_method,
     runtime_set_visibility, send_super_dynamic, value_extends, with_pending_defs,
 };
-pub use signal::{Signal, catch_break, home_pop, home_push, return_targets_here};
+pub use signal::{Signal, home_pop, home_push, return_targets_here};
 pub use stack_guard::stack_check;
 pub use symbol::Symbol;
 pub use thread::{

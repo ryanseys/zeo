@@ -469,6 +469,34 @@ fn define_bound_trampoline(
     em.define(spec.tramp, func, "a trampoline", false)
 }
 
+/// A callee without keywords takes the ones it is called with as a Hash, an
+/// ordinary argument from here on: `argv[n - 1]`, when it is one, loses the
+/// mark the call site gave it.
+pub(crate) fn settle_kwargs(
+    em: &mut Emitter,
+    b: &mut FunctionBuilder<'_>,
+    argv: ir::Value,
+    n: usize,
+) {
+    let id = em.import("zeo_rt_settle_kwargs");
+    let settle = em.module.declare_func_in_func(id, b.func);
+    let last = (n as u32 - 1) * super::ctx::VALUE_SIZE;
+    let tag = b
+        .ins()
+        .load(types::I8, ir::MemFlagsData::trusted(), argv, last as i32);
+    let hash = i64::from(zeo_abi::abi::ValueTag::Hash as u8);
+    let is_hash = b.ins().icmp_imm_u(IntCC::Equal, tag, hash);
+    let marked = b.create_block();
+    let cont = b.create_block();
+    b.set_cold_block(marked);
+    b.ins().brif(is_hash, marked, &[], cont, &[]);
+    b.switch_to_block(marked);
+    let argc = b.ins().iconst(em.ptr, n as i64);
+    b.ins().call(settle, &[argv, argc]);
+    b.ins().jump(cont, &[]);
+    b.switch_to_block(cont);
+}
+
 /// The lean trampoline for a required-params-only method.
 fn define_plain_trampoline(
     em: &mut Emitter,
@@ -537,6 +565,9 @@ fn define_plain_trampoline(
     b.ins().return_(&[status]);
 
     b.switch_to_block(ok);
+    if arity > 0 {
+        settle_kwargs(em, &mut b, argv, arity);
+    }
     let mut args = Vec::with_capacity(arity + 3);
     args.push(recv);
     for i in 0..arity {

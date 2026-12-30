@@ -893,19 +893,24 @@ pub(super) fn record_activation(
     cref: &[ClassId],
     box_id: u32,
     end: u32,
-) {
+) -> bool {
     let (Some(module), Some(span)) = (
         compiler.resolve_class(module, cref, box_id),
         compiler.hir.span(stmt).and_then(|s| s.known()),
     ) else {
-        return;
+        return false;
     };
+    if super::usings::refines_at_run_time(compiler, module) {
+        return false;
+    }
     compiler.activations.push(crate::compiler::Activation {
+        marker: stmt,
         module,
         file: span.file,
         start: span.start,
         end,
     });
+    true
 }
 
 /// [`defer_unresolved_directive`] for a directive inside a `class`/`module`
@@ -1077,13 +1082,6 @@ pub(super) fn register_method(
         unit: compiler
             .unit_walk
             .then_some(crate::compiler::Compiler::UNIT_UNRESOLVED),
-        // `ruby2_keywords def fwd(*a)`: the directive marked the `def` node at
-        // lowering; carry it onto the scope, where codegen reads it.
-        ruby2_keywords: def_node.is_some_and(|n| {
-            compiler
-                .hir
-                .has_flag(n, crate::hir::NodeFlag::RUBY2_KEYWORDS)
-        }),
         accessor,
         extern_symbol: None,
     }))

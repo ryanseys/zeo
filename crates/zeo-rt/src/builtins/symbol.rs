@@ -227,6 +227,29 @@ pub(crate) fn symbol_to_proc(name: Symbol) -> RubyValue {
     RubyValue::Proc(p)
 }
 
+/// `&:name` where a `using` covers it: each call asks `candidates` first, and
+/// asks again every time, since a `using` may fill its slot after the proc was
+/// made. No [`symbol_origin`](crate::rproc::ProcBuilder::symbol_origin): that
+/// invites callers to send the name themselves.
+pub(crate) fn refined_symbol_to_proc(
+    name: Symbol,
+    candidates: impl Fn() -> Vec<(zeo_abi::ClassId, zeo_abi::ClassId, bool)> + Send + Sync + 'static,
+) -> RubyValue {
+    let p: RProc = crate::rproc::ProcBuilder::from_rust(
+        move |_self: &RubyValue, args: &[RubyValue], block: Option<RubyValue>| {
+            let Some((recv, rest)) = args.split_first() else {
+                return Err(arg_error!("no receiver given"));
+            };
+            crate::dispatch::refined_send_in(0, recv, name, rest, block, &candidates(), true)
+        },
+        RubyValue::Nil,
+        -2,
+        true,
+    )
+    .build();
+    RubyValue::Proc(p)
+}
+
 ruby_class! {
     Symbol = zeo_abi::SYMBOL_CLASS < zeo_abi::OBJECT_CLASS;
     include zeo_abi::COMPARABLE_CLASS;

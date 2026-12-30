@@ -308,7 +308,9 @@ pub fn class_name(id: ClassId) -> Option<String> {
 /// The name `Module#name` reports: `None` unless the class is really reachable
 /// by a CONSTANT PATH. [`class_name`] always answers something printable, so an
 /// anonymous or singleton class gets a `#<Class:...>` rendering there -- which
-/// is exactly what tells the two apart, since no constant path begins with `#`.
+/// is exactly what tells the two apart: that rendering is closed by its `>`,
+/// where a constant under an anonymous module has its own name after it
+/// (`#<Module:0x...>::N`).
 pub fn class_real_name(id: ClassId) -> Option<String> {
-    class_name(id).filter(|n| !n.starts_with('#'))
+    class_name(id).filter(|n| !(n.starts_with('#') && n.ends_with('>')))
 }

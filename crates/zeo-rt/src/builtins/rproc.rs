@@ -66,25 +66,7 @@ ruby_class! {
         // Forward the call-site block to the proc's own `&block` param
         // (`->(&b) { b.call }.call { ... }`); `None` when no block, exactly
         // like a plain `#call`.
-        match p.call_with_block(args, block) {
-            // A `break` inside a non-lambda proc invoked via `#call` has no
-            // iterator to unwind to, so CRuby raises LocalJumpError (`#reason`
-            // `:break`). An iterator yielding to a block reaches `RProc::call`
-            // directly, NOT this dispatch row, so a legitimate iterator break
-            // still propagates as `Signal::Break`. (A lambda folds its own
-            // `break` into a normal return and never surfaces one here.)
-            Err(crate::Signal::Break(v)) if !p.is_lambda() => {
-                Err(crate::dispatch::raise_error_details(
-                    "LocalJumpError",
-                    "break from proc-closure".to_string(),
-                    &[
-                        ("reason", RubyValue::Symbol(crate::Symbol::intern("break"))),
-                        ("exit_value", v),
-                    ],
-                ))
-            }
-            other => other,
-        }
+        p.call_with_block(args, block)
     }
     def "to_proc"(recv) {
         Ok(recv.clone())
@@ -118,10 +100,9 @@ ruby_class! {
     // `*rest` and NO post/keyword/keyword-rest parameters, and warns (naming
     // the reason) otherwise. The receiver is answered either way.
     //
-    // Setting the flag is a no-op here: zeo's forwarding mark rides on the
-    // trailing hash and a proc has no compiled forwarding site to re-mark, so
-    // only the refusal and its warning are observable. See
-    // `RHashData::kw_marked`.
+    // Setting the flag is a no-op here: which bodies collect flagged keywords
+    // is fixed when they are compiled (`mark_ruby2_keywords_defs`), so only
+    // the refusal and its warning are observable.
     def "ruby2_keywords"(recv) {
         crate::builtins::check_frozen(recv)?;
         let params = recv_proc(recv).parameters();

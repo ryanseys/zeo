@@ -192,6 +192,15 @@ pub(super) fn user_hook(recv: &RubyValue, mm: Symbol) -> bool {
     live && crate::runtime_meta::overlay_has_instance_method(owner, mm)
 }
 
+/// Whether a receiverless call of the Kernel method `name` under `recv`
+/// reaches a method the program wrote.
+pub(crate) fn overrides_kernel(recv: &RubyValue, name: Symbol) -> bool {
+    match recv {
+        RubyValue::Class(cid) if class_defines_user_hook(*cid, name) => true,
+        _ => user_hook(recv, name),
+    }
+}
+
 /// A refusal that must still go through the `method_missing` protocol.
 ///
 /// CRuby refuses an explicit-receiver call to a private or protected method by
@@ -224,6 +233,7 @@ pub(crate) fn missing_or_raise(
                 let mut full = Vec::with_capacity(args.len() + 1);
                 full.push(RubyValue::Symbol(name));
                 full.extend_from_slice(args);
+                note_missing(reason);
                 return send_class_chain(*cid, mm, &full, block);
             }
             _ => {}
@@ -834,6 +844,7 @@ fn send_value_in_reason_inner(
             let mut full_args = Vec::with_capacity(args.len() + 1);
             full_args.push(RubyValue::Symbol(name));
             full_args.extend_from_slice(args);
+            note_missing(reason);
             return send_class_chain(*cid, mm, &full_args, block);
         }
     }

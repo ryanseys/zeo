@@ -654,6 +654,7 @@ pub(super) fn lower_main_file(
     // store append, the precedence sort and the root promotion have all run,
     // and the main file has not parsed yet.
     loader.seed_load_faithful_packages();
+    hir.note_removed_consts(source);
     let result = ruby_prism::parse(source.as_bytes());
     // What `__FILE__` and every span report. A source with no path on
     // disk can still have a NAME -- a run-time `eval`'s is
@@ -678,7 +679,7 @@ pub(super) fn lower_main_file(
             ),
         ));
     }
-    collect_parse_warnings(hir, &result, &main_name, source);
+    collect_parse_warnings(hir, &result, &main_name, line_offset, opts.mode.is_eval());
     hir.data_section = input_path.and_then(|p| data_section(&result, p));
     let program = result
         .node()
@@ -1940,7 +1941,8 @@ impl Loader {
             };
             hir.warnings.push(crate::diagnostics::CompileWarning {
                 file,
-                line,
+                line: Some(line),
+                verbose: false,
                 message: format!(
                     "`require \"{feature}\"` is provided by multiple gems ({}); resolved to {}",
                     providers.join(", "),

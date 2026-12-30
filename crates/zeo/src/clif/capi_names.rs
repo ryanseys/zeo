@@ -118,6 +118,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: Some(I32),
     },
     CapiSig {
+        name: "zeo_rt_binding_defines_on_singleton",
+        params: &[Ptr],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_binding_new",
         params: &[Ptr, Ptr, Ptr, Usize, Ptr, Usize, U32, U32, U32, Ptr],
         ret: None,
@@ -136,6 +141,16 @@ pub const CAPI: &[CapiSig] = &[
         name: "zeo_rt_box_handle",
         params: &[U32, Ptr],
         ret: Some(I32),
+    },
+    CapiSig {
+        name: "zeo_rt_call_land",
+        params: &[Ptr],
+        ret: Some(U8),
+    },
+    CapiSig {
+        name: "zeo_rt_call_push",
+        params: &[],
+        ret: None,
     },
     CapiSig {
         name: "zeo_rt_call_singleton_super_target_args",
@@ -233,6 +248,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: Some(I32),
     },
     CapiSig {
+        name: "zeo_rt_const_defined_cref_in",
+        params: &[Ptr, Usize, Ptr, Usize, Ptr, Usize, U32],
+        ret: Some(I8),
+    },
+    CapiSig {
         name: "zeo_rt_const_get_at",
         params: &[U32, Ptr, Usize, Ptr],
         ret: Some(I32),
@@ -249,7 +269,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_const_get_cref_in",
-        params: &[Ptr, Ptr, Ptr, Usize, Ptr, Usize, U8, U32, Ptr],
+        params: &[Ptr, Usize, Ptr, Ptr, Usize, Ptr, Usize, U8, U32, Ptr],
         ret: Some(I32),
     },
     CapiSig {
@@ -325,6 +345,11 @@ pub const CAPI: &[CapiSig] = &[
     CapiSig {
         name: "zeo_rt_define_in_default_definee",
         params: &[Ptr, Ptr, U32, Ptr, U8, U8, Ptr],
+        ret: Some(I32),
+    },
+    CapiSig {
+        name: "zeo_rt_define_singleton",
+        params: &[Ptr, U32, Ptr, Ptr],
         ret: Some(I32),
     },
     CapiSig {
@@ -643,6 +668,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: Some(I32),
     },
     CapiSig {
+        name: "zeo_rt_home_enter",
+        params: &[Ptr],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_home_pop",
         params: &[],
         ret: None,
@@ -804,7 +834,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_pat_deconstruct",
-        params: &[Ptr, Ptr, Ptr],
+        params: &[Ptr, Ptr, Ptr, Ptr],
         ret: Some(I32),
     },
     CapiSig {
@@ -941,7 +971,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_ractor_new",
-        params: &[Ptr, Ptr, Usize, Ptr, Ptr, Usize, Ptr],
+        params: &[Ptr, Ptr, Usize, Ptr, Ptr, Ptr, Usize, Ptr],
         ret: Some(I32),
     },
     CapiSig {
@@ -956,7 +986,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_raise_with_explicit_cause",
-        params: &[Ptr, Usize, Ptr],
+        params: &[Ptr, Ptr, Usize, Ptr, Ptr],
         ret: Some(I32),
     },
     CapiSig {
@@ -975,6 +1005,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: None,
     },
     CapiSig {
+        name: "zeo_rt_refine_slot_set",
+        params: &[U32],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_refined_send_args_in",
         params: &[U32, Ptr, U32, Ptr, U8, Ptr, Ptr, Ptr, Usize, U8, Ptr],
         ret: Some(I32),
@@ -983,6 +1018,11 @@ pub const CAPI: &[CapiSig] = &[
         name: "zeo_rt_refined_send_in",
         params: &[U32, Ptr, U32, Ptr, Usize, Ptr, Ptr, Ptr, Usize, U8, Ptr],
         ret: Some(I32),
+    },
+    CapiSig {
+        name: "zeo_rt_refined_sym_proc",
+        params: &[U32, Ptr, Usize, U8, Ptr],
+        ret: None,
     },
     CapiSig {
         name: "zeo_rt_reflect_dispatch_in",
@@ -1090,6 +1130,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: Some(I32),
     },
     CapiSig {
+        name: "zeo_rt_self_overrides",
+        params: &[Ptr, U32],
+        ret: Some(I8),
+    },
+    CapiSig {
         name: "zeo_rt_send_class_cached",
         params: &[Ptr, U32, Ptr, U32, Ptr, Usize, Ptr, U32, Ptr],
         ret: Some(I32),
@@ -1175,6 +1220,16 @@ pub const CAPI: &[CapiSig] = &[
         ret: None,
     },
     CapiSig {
+        name: "zeo_rt_set_line_untraced",
+        params: &[U32],
+        ret: None,
+    },
+    CapiSig {
+        name: "zeo_rt_settle_kwargs",
+        params: &[Ptr, Usize],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_signal_drop",
         params: &[Ptr],
         ret: None,
@@ -1205,6 +1260,11 @@ pub const CAPI: &[CapiSig] = &[
         ret: Some(U8),
     },
     CapiSig {
+        name: "zeo_rt_singleton_class",
+        params: &[Ptr, Ptr],
+        ret: Some(I32),
+    },
+    CapiSig {
         name: "zeo_rt_splat_any_truthy",
         params: &[Ptr, Ptr],
         ret: Some(I32),
@@ -1226,7 +1286,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_str_append_value",
-        params: &[Ptr, Ptr],
+        params: &[Ptr, Ptr, Ptr],
         ret: Some(I32),
     },
     CapiSig {
@@ -1305,6 +1365,16 @@ pub const CAPI: &[CapiSig] = &[
         ret: Some(U8),
     },
     CapiSig {
+        name: "zeo_rt_using_send",
+        params: &[Ptr, Ptr, U32, U32, Ptr],
+        ret: Some(I32),
+    },
+    CapiSig {
+        name: "zeo_rt_using_slot_fill",
+        params: &[U32, U32],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_using_slots_ensure",
         params: &[U32],
         ret: None,
@@ -1331,7 +1401,7 @@ pub const CAPI: &[CapiSig] = &[
     },
     CapiSig {
         name: "zeo_rt_yield_args",
-        params: &[Ptr, Ptr, Ptr, Ptr],
+        params: &[Ptr, Ptr, U8, Ptr, Ptr],
         ret: Some(I32),
     },
 ];

@@ -59,9 +59,6 @@ pub fn resolve(compiler: &mut Compiler, units: u32) {
     names.dedup();
 
     for (cid, name, singleton) in names {
-        if an_ancestor_defines(compiler, cid, &name, singleton) {
-            continue;
-        }
         // A USER class's compiled row is the only row the name has, and a
         // concealed row falls through to the ancestors -- which is the answer
         // ruby gives for an inherited name. A BUILTIN carries native rows
@@ -75,6 +72,9 @@ pub fn resolve(compiler: &mut Compiler, units: u32) {
         let Some((si, def_at, def_seq)) = first_position(compiler, cid, &name, singleton) else {
             continue;
         };
+        if an_ancestor_defines(compiler, cid, &name, singleton, reopens(compiler, cid, si)) {
+            continue;
+        }
         let g = group;
         group += 1;
         compiler
@@ -111,34 +111,47 @@ fn eligible(compiler: &Compiler, cid: ClassId) -> bool {
             && !compiler.is_immediate_subclass(cid))
 }
 
-/// Whether an ANCESTOR of `cid` writes `name` itself.
+/// Whether an ANCESTOR of `cid` writes `name` itself, and the row is better
+/// left in place.
 ///
-/// A concealed row falls through to the ancestors, so holding one back gains
-/// nothing when an ancestor answers the name -- ruby says the method is there
-/// above the line too. It also costs: the boot install of a module's first
+/// Above the line the inherited method is the one that answers, so a REOPEN
+/// that overrides one holds its row back like any other. In the class's first
+/// body only that body can look, and the name is there either way.
+///
+/// An ancestor that defines the name TWICE keeps the row even then: the boot install of a module's first
 /// body names the hosts carrying a copy of that row with `method_owner`, and
 /// a concealed row reads as the MODULE's copy. The host's position is then
 /// emptied for good, and the reveal has nothing left to lift -- `class D;
 /// include M; def m_helper` answered `M`'s body for the whole run.
-fn an_ancestor_defines(compiler: &Compiler, cid: ClassId, name: &str, singleton: bool) -> bool {
+fn an_ancestor_defines(
+    compiler: &Compiler,
+    cid: ClassId,
+    name: &str,
+    singleton: bool,
+    reopen: bool,
+) -> bool {
     let ci = compiler.class(cid);
+    let holds = |c: ClassId, class_side: bool| {
+        let ci = compiler.class(c);
+        if !reopen && !class_side {
+            return ci.own_method_at.contains_key(name);
+        }
+        let bodies = ci
+            .method_history
+            .iter()
+            .filter(|(m, s, _, _)| *s == class_side && m == name)
+            .count();
+        bodies >= if reopen { 2 } else { 1 }
+    };
     if !singleton {
         // The chain carries `cid` itself first, prepends ahead of it.
-        return ci.ancestors.iter().any(|&a| {
-            a != cid
-                && compiler.classes[a.0 as usize]
-                    .own_method_at
-                    .contains_key(name)
-        });
+        return ci.ancestors.iter().any(|&a| a != cid && holds(a, false));
     }
     // A class method comes from a parent's own `def self.x`, or from a module
     // seated on the singleton chain.
     let mut parent = ci.parent;
     while let Some(c) = parent {
-        if compiler.classes[c.0 as usize]
-            .own_class_method_at
-            .contains_key(name)
-        {
+        if holds(c, true) {
             return true;
         }
         parent = compiler.class(c).parent;
@@ -146,11 +159,7 @@ fn an_ancestor_defines(compiler: &Compiler, cid: ClassId, name: &str, singleton:
     ci.extends
         .iter()
         .chain(ci.class_method_prepends.iter())
-        .any(|&m| {
-            compiler.classes[m.0 as usize]
-                .own_method_at
-                .contains_key(name)
-        })
+        .any(|&m| holds(m, false))
 }
 
 /// Whether ruby's own `cid` answers `name` already. Only a definitive absence
@@ -188,6 +197,18 @@ fn name_is_new_to_the_builtin(
         false => crate::compiler::CLASS_CLASS,
     };
     crate::guard_fold::builtin_provides_instance_method(compiler, meta, name) == Some(false)
+}
+
+/// Whether the builtin `cid` has a class method `name` before any library or
+/// program adds one.
+pub(super) fn answers_natively(compiler: &Compiler, cid: ClassId, name: &str) -> bool {
+    let ci = compiler.class(cid);
+    ci.is_builtin
+        && ci.builtin_overlay.is_none()
+        && !crate::builtin_surface::class_method_is_gated(cid, name)
+        && (crate::builtin_surface::provides_class_method(cid, name)
+            // `Warning` extends itself, and `warn` is an instance method.
+            || (cid.0, name) == (zeo_abi::WARNING_MODULE.0, "warn"))
 }
 
 /// The site and statement index of the one body of `name`, or `None` when the
@@ -259,6 +280,11 @@ fn anything_runs_above(compiler: &Compiler, cid: ClassId, si: usize, at: usize) 
         return true;
     }
     // ... or an EARLIER body already ran, which is what names the constant.
+    reopens(compiler, cid, si)
+}
+
+/// Whether the body at `si` is not `cid`'s first.
+fn reopens(compiler: &Compiler, cid: ClassId, si: usize) -> bool {
     compiler
         .class_body_sites
         .iter()

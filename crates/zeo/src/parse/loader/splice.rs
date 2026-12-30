@@ -369,6 +369,11 @@ impl Loader {
                 let mut files = Vec::new();
                 collect_rb_files(&root, &mut files);
                 files.sort();
+                // A sweep lowers by file name, so a class can be reopened before
+                // its definition is seen, and that before the `remove_const`.
+                let sources: Vec<String> =
+                    files.iter().filter_map(|f| read_source(f).ok()).collect();
+                hir.note_removed_consts_of_sweep(&sources);
                 for path in files {
                     let Ok(canonical) = path.canonicalize() else {
                         continue;
@@ -481,6 +486,7 @@ impl Loader {
         let box_id = file.box_id;
         let idx = hir.loader.loaded_files.len();
         hir.loader.loaded_files.push(file);
+        hir.note_removed_consts(&source);
         let result = ruby_prism::parse(source.as_bytes());
         if let Some(err) = result.errors().next() {
             return Err(LowerError::syntax(format!(
@@ -497,7 +503,7 @@ impl Loader {
         // vendored copy may not even be the one CRuby would have parsed --
         // so only files outside a package report.
         if hir.loader.loaded_files[idx].package.is_none() {
-            collect_parse_warnings(hir, &result, &canonical.display().to_string(), &source);
+            collect_parse_warnings(hir, &result, &canonical.display().to_string(), 0, false);
         }
         self.splicing.push(canonical.to_path_buf());
         // A PACKAGE build respells its own source paths against a virtual

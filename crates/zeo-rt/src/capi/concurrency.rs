@@ -9,7 +9,8 @@ use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
 use crate::RubyValue;
 
 /// `Ractor.new(*args, name: ...) { ... }`. `blk` is the already-built
-/// Proc, MOVED in; `name` is the `name:` keyword's value (null = absent,
+/// Proc, MOVED in; `list` holds the arguments instead of `argv` where one is
+/// splatted (null otherwise); `name` is the `name:` keyword's value (null = absent,
 /// `nil` = unnamed as in CRuby); `loc` is the literal block's own
 /// `file:line` for `#inspect` (empty = read the current frame, the shape
 /// a dynamic proc takes).
@@ -18,6 +19,7 @@ pub unsafe extern "C" fn zeo_rt_ractor_new(
     blk: *mut RubyValue,
     argv: *const RubyValue,
     argc: usize,
+    list: *const RubyValue,
     name: *const RubyValue,
     loc: *const u8,
     loc_len: usize,
@@ -34,7 +36,10 @@ pub unsafe extern "C" fn zeo_rt_ractor_new(
             crate::signal::set_pending(crate::builtins::arg_error!("must be called with a block"));
             return STATUS_SIGNAL;
         }
-        let args: Vec<RubyValue> = if argc == 0 {
+        // SAFETY: null, or the caller's array of the arguments.
+        let args: Vec<RubyValue> = if let Some(RubyValue::Array(list)) = unsafe { list.as_ref() } {
+            list.lock().iter().cloned().collect()
+        } else if argc == 0 {
             Vec::new()
         } else {
             unsafe { std::slice::from_raw_parts(argv, argc) }.to_vec()

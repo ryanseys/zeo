@@ -262,6 +262,36 @@ fn value_constant_clash(
     ))
 }
 
+/// How `inspect` shows the value of the constant `path`, when the program sets
+/// it to a literal that is no class and that is short to spell.
+fn literal_constant(
+    compiler: &Compiler,
+    path: &str,
+    cref: &[ClassId],
+    box_id: u32,
+) -> Option<String> {
+    if compiler.resolve_class(path, cref, box_id).is_some() {
+        return None;
+    }
+    let scoped = cref
+        .iter()
+        .rev()
+        .map(|&scope| format!("{}::{path}", compiler.fq_name(scope)));
+    let value = scoped
+        .chain(std::iter::once(path.to_string()))
+        .find_map(|key| compiler.const_aliases.get(&(box_id, key)))?;
+    Some(match &compiler.hir[*value] {
+        HirNode::IntegerLit(n) => n.to_string(),
+        HirNode::NilLit => "nil".to_string(),
+        HirNode::BoolLit(b) => b.to_string(),
+        HirNode::StringLit(parts) => match &parts[..] {
+            [crate::hir::StrPart::Lit(text)] => format!("{text:?}"),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
 /// What a definition site names, resolved before any registration state is
 /// written: the superclass, the lexical container, and the slot (if any)
 /// this definition attaches to. `resolve_definition_target` answers `None`
@@ -392,6 +422,11 @@ fn resolve_definition_target(
                     defer_unresolved_directive(compiler, def_node, prefix);
                 }
                 return Ok(None);
+            }
+            if let Some(value) = literal_constant(compiler, prefix, cref, box_id) {
+                let msg = format!("{value} is not a class/module");
+                super::top_stmts::ruby_raises(compiler, def_node, "TypeError", &msg);
+                return Err(msg.into());
             }
             let parent = compiler
                 .resolve_class(prefix, cref, box_id)
@@ -847,6 +882,7 @@ fn walk_class_body(
             // Only inside it: a directive written straight in the class body is
             // registered at compile time, and rewriting it here would throw
             // that away.
+            usings::send_guarded_usings(compiler, stmt);
             stmt = crate::lower::defs::transform_conditional_class_body(&mut compiler.hir, &[stmt])
                 .pop()
                 .expect("one statement in, one out");
@@ -914,18 +950,31 @@ fn walk_class_body(
                 // the reopen's body must install at run time, where the
                 // install also patches the class and deoptimizes the
                 // package's own guarded sites.
-                // A def after this body's own `undef` of the name installs at
+                // A def after this class's own `undef` of the name installs at
                 // its position too: the retirement runs there, and the new
-                // row has to come after it.
-                let after_undef = !*is_class_method
-                    && compiler.class_body_sites[site_idx].defs.iter().any(|d| {
-                        d.event == crate::compiler::DefEvent::Undefined && d.name == *name
-                    });
+                // row has to come after it. So does a `def self.x` in a REOPEN
+                // of a class that inherited `x` until then: a class method's
+                // row is a flat copy, with no inherited one behind it to
+                // answer above this line. One over a builtin's own class
+                // method is the same: `Math.sqrt` stays ruby's until then.
+                let positional = match *is_class_method {
+                    false => compiler.class_body_sites.iter().any(|site| {
+                        site.class == class_id
+                            && site.defs.iter().any(|d| {
+                                d.event == crate::compiler::DefEvent::Undefined && d.name == *name
+                            })
+                    }),
+                    true => {
+                        is_reopen_site(compiler, class_id, site_idx)
+                            && inherits_class_method(compiler, class_id, name)
+                            || super::builtin_reveals::answers_natively(compiler, class_id, name)
+                    }
+                };
                 if conditional == Conditional::Yes
                     || compiler.class(class_id).imported_pkg.is_some()
-                    || after_undef
+                    || positional
                 {
-                    let conditional = if after_undef {
+                    let conditional = if positional {
                         Conditional::Yes
                     } else {
                         conditional
@@ -1103,7 +1152,13 @@ fn walk_class_body(
                 let end = def_node
                     .and_then(|n| compiler.hir.span(n))
                     .map_or(u32::MAX, |s| s.end);
-                record_activation(compiler, stmt, &m, &child_cref, box_id, end);
+                if !record_activation(compiler, stmt, &m, &child_cref, box_id, end) {
+                    usings::send_guarded_usings(compiler, stmt);
+                    compiler.classes[class_id.0 as usize]
+                        .class_body_stmts
+                        .push(stmt);
+                    compiler.class_body_sites[site_idx].stmts.push(stmt);
+                }
             }
             // `undef foo, bar` -- recorded here, honored by
             // `mro::materialize_methods`. See `HirNode::Undef`.
@@ -1124,7 +1179,11 @@ fn walk_class_body(
                         ..
                     } if names.contains(name))
                 });
-                let in_unit = compiler.unit_walk || redefined_later;
+                // ...and so does one in a REOPEN: a call written between the
+                // two bodies still answers.
+                let in_unit = compiler.unit_walk
+                    || redefined_later
+                    || is_reopen_site(compiler, class_id, site_idx);
                 if in_unit {
                     for n in &names {
                         compiler.runtime_patches.insert(n.clone());
@@ -1257,8 +1316,10 @@ fn walk_class_body(
                     .any(|&s| compiler.scope(s).name == name);
                 // A FEATURE UNIT's body may never run (or run late), so its
                 // re-marks cannot join the start-of-program override rows --
-                // they stay positional, applied if and when the unit loads.
-                if own || compiler.unit_walk {
+                // they stay positional, applied if and when the unit loads. A
+                // REOPEN's have a position for the plainer reason: a call
+                // written above it still meets the inherited visibility.
+                if own || compiler.unit_walk || is_reopen_site(compiler, class_id, site_idx) {
                     compiler.runtime_patches.insert(name);
                     compiler.class_body_sites[site_idx].stmts.push(stmt);
                 } else {
@@ -1284,7 +1345,7 @@ fn walk_class_body(
                     .own_class_methods
                     .iter()
                     .any(|&s| compiler.scope(s).name == *name);
-                if (own || compiler.unit_walk)
+                if (own || compiler.unit_walk || is_reopen_site(compiler, class_id, site_idx))
                     && !matches!(visibility, crate::hir::Visibility::Protected)
                 {
                     compiler.runtime_patches.insert(name.clone());
@@ -1889,6 +1950,23 @@ fn is_reopen_site(compiler: &Compiler, class_id: ClassId, site_idx: usize) -> bo
         .any(|s| s.class == class_id)
 }
 
+/// Whether `class_id` answers `name` with an ancestor's `def self.x`, and has
+/// none of its own yet.
+fn inherits_class_method(compiler: &Compiler, class_id: ClassId, name: &str) -> bool {
+    let own = |c: ClassId| compiler.class(c).own_class_method_at.contains_key(name);
+    let mut parent = compiler.class(class_id).parent;
+    if own(class_id) {
+        return false;
+    }
+    while let Some(c) = parent {
+        if own(c) {
+            return true;
+        }
+        parent = compiler.class(c).parent;
+    }
+    false
+}
+
 /// Whether this mixin has to be spliced at RUN time rather than recorded in
 /// the compile-time tables.
 ///
@@ -1902,39 +1980,101 @@ fn is_positional_mixin_site(compiler: &Compiler, class_id: ClassId, site_idx: us
         || is_reopen_site(compiler, class_id, site_idx)
 }
 
-/// Sets [`crate::hir::NodeFlag::RUBY2_KEYWORDS`] on every `def` a
-/// `ruby2_keywords` directive names as its argument.
+/// Marks what every `ruby2_keywords` directive names: the `def` written as its
+/// argument, or -- `ruby2_keywords :fwd` -- each definition of that name in
+/// the same class body.
 ///
-/// The CALL stays exactly where it was -- it is an ordinary
+/// The CALL stays exactly where it was: it is an ordinary
 /// `Module#ruby2_keywords` send, and the class-body walk's treatment of the
-/// statement must not change. Only the flag is added, and only the codegen
-/// that decides whether a splat clears a captured keyword mark reads it.
+/// statement must not change.
 pub(super) fn mark_ruby2_keywords_defs(hir: &mut Hir) {
-    let mut defs: Vec<NodeId> = Vec::new();
-    for (_, node) in hir.iter_with_ids() {
-        let HirNode::Call {
+    let mut marked: Vec<NodeId> = Vec::new();
+    let directive = |hir: &Hir, id: NodeId| match &hir[id] {
+        HirNode::Call {
             receiver: None,
             name,
             args,
             ..
-        } = node
-        else {
-            continue;
-        };
-        if name != "ruby2_keywords" {
-            continue;
-        }
-        for a in args {
-            if let ArrayElem::Single(n) = a
-                && matches!(hir[*n], HirNode::DefMethod { .. })
-            {
-                defs.push(*n);
+        } if name == "ruby2_keywords" => Some(args.clone()),
+        _ => None,
+    };
+    for (id, node) in hir.iter_with_ids() {
+        let body = match node {
+            HirNode::ClassDef { body, .. } => body,
+            _ => {
+                for a in directive(hir, id).into_iter().flatten() {
+                    if let ArrayElem::Single(n) = a
+                        && matches!(hir[n], HirNode::DefMethod { .. })
+                    {
+                        marked.push(n);
+                    }
+                }
+                continue;
             }
+        };
+        let stmts = guarded_statements(hir, body);
+        let named: Vec<String> = stmts
+            .iter()
+            .filter_map(|&s| directive(hir, s))
+            .flatten()
+            .filter_map(|a| match a {
+                ArrayElem::Single(n) => match &hir[n] {
+                    HirNode::SymbolLit(name) => Some(name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        if named.is_empty() {
+            continue;
+        }
+        marked.extend(stmts.into_iter().filter(|&s| {
+            matches!(&hir[s], HirNode::DefMethod { name, .. } if named.contains(name))
+                || defines_from_block(hir, s).is_some_and(|name| named.contains(name))
+        }));
+    }
+    for def in marked {
+        hir.collects_ruby2_keywords(def);
+    }
+}
+
+/// The name a `define_method(:name) { ... }` statement gives its block.
+fn defines_from_block(hir: &Hir, id: NodeId) -> Option<&String> {
+    match &hir[id] {
+        HirNode::Call {
+            receiver: None,
+            name,
+            args,
+            block: Some(_),
+            ..
+        } if name == "define_method" => match args.first() {
+            Some(ArrayElem::Single(n)) => match &hir[*n] {
+                HirNode::SymbolLit(name) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `body`'s statements, with those under an `if` or a `begin` among them.
+fn guarded_statements(hir: &Hir, body: &[NodeId]) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack: Vec<NodeId> = body.iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        out.push(id);
+        match &hir[id] {
+            HirNode::If {
+                then_body,
+                else_body,
+                ..
+            } => stack.extend(then_body.iter().chain(else_body)),
+            HirNode::Begin { body, .. } => stack.extend(body),
+            _ => {}
         }
     }
-    for d in defs {
-        hir.set_flag(d, crate::hir::NodeFlag::RUBY2_KEYWORDS);
-    }
+    out
 }
 
 /// The verbs that read a namespace's constant LIST, so a class declared later

@@ -37,6 +37,30 @@ fn body_contains_return(hir: &crate::hir::Hir, body: &[NodeId]) -> bool {
     body.iter().any(|&n| scan(hir, n))
 }
 
+/// Whether `body` has a `break` of its own, which ends the call the block is
+/// given to. A loop inside it may be what the `break` ends instead; entering
+/// the call for nothing costs little.
+fn body_contains_break(hir: &crate::hir::Hir, body: &[NodeId]) -> bool {
+    fn scan(hir: &crate::hir::Hir, id: NodeId) -> bool {
+        let block = match &hir[id] {
+            HirNode::Break(_) => return true,
+            HirNode::DefMethod { .. } | HirNode::ClassDef { .. } | HirNode::Lambda { .. } => {
+                return false;
+            }
+            HirNode::Call { block, .. }
+            | HirNode::New { block, .. }
+            | HirNode::SuperCall { block, .. } => *block,
+            _ => None,
+        };
+        let mut found = false;
+        hir[id].for_each_child(&mut |n| {
+            found = found || (Some(n) != block && scan(hir, n));
+        });
+        found
+    }
+    body.iter().any(|&n| scan(hir, n))
+}
+
 /// Whether `body` takes a `binding` of its own -- the question
 /// `captures::binding_scope_names` answers, asked here without keeping its
 /// result (the block's own context recomputes it).
@@ -136,6 +160,7 @@ fn mentioned_names(
     let mut stack: Vec<NodeId> = body.to_vec();
     while let Some(id) = stack.pop() {
         hir[id].for_each_child(&mut |c| stack.push(c));
+        stack.extend(hir.runtime_class_reads.get(&id).into_iter().flatten());
         match &hir[id] {
             crate::hir::HirNode::LocalRead(name) => {
                 out.insert(name.clone());
@@ -211,16 +236,11 @@ pub(crate) fn build_proc_rehomed(
             rehomed,
         );
     }
-    build_closure_with(
-        fx,
-        site,
-        &params,
-        &body,
-        false,
-        None,
-        FrameName::Block,
-        rehomed,
-    )
+    let frame = match fx.an.compiler.hir.class_body_blocks.get(&block) {
+        Some(label) => FrameName::Method(label.clone()),
+        None => FrameName::Block,
+    };
+    build_closure_with(fx, site, &params, &body, false, None, frame, rehomed)
 }
 
 /// A lambda literal (`->() {}` and friends): the same closure machinery
@@ -305,6 +325,8 @@ fn block_label(base: &str, depth: usize) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MethodBody {
     Def,
+    /// A `def obj.x`. A `def` inside it lands where one beside it would.
+    ObjectDef,
     DefineMethod,
 }
 
@@ -372,10 +394,17 @@ fn build_closure_with(
         }
         (true, None, None) => None,
     };
-    // A body that can raise `Signal::Return` at its own level captures its
-    // home (dead home -> LocalJumpError, the runtime's resolution). A
-    // lambda folds its own returns and needs none.
-    let wants_home = !is_lambda && body_contains_return(&fx.an.compiler.hir, body);
+    // A body with a `return` in it, or in a block inside it, captures the
+    // method that ends. A lambda's end the lambda.
+    let wants_home =
+        !is_lambda && (publishes_eval_home || body_contains_return(&fx.an.compiler.hir, body));
+    // The call this block is written at, entered here because nothing between
+    // the proc and the call can raise; [`catch_break`] leaves it.
+    let breaks = !is_lambda && body_contains_break(&fx.an.compiler.hir, body);
+    if breaks {
+        fx.call("zeo_rt_call_push", &[]);
+        fx.entered_call = true;
+    }
     // The frame label ruby gives this block. It is the SAME string
     // `define_block_fn` puts on the closure's backtrace frame, taken here as
     // well because `RubyVM::InstructionSequence#label` asks the Proc VALUE,
@@ -427,8 +456,8 @@ fn build_closure_with(
     let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
     let null = fx.b.ins().iconst(ptr_ty, 0);
     let lex_blk = lexical_blk.unwrap_or(null);
-    // PROC_LAMBDA = 1, PROC_HOME = 2 (the runtime's bits).
-    let flag_bits = u32::from(is_lambda) | (u32::from(wants_home) << 1);
+    // PROC_LAMBDA = 1, PROC_HOME = 2, PROC_CALL = 4 (the runtime's bits).
+    let flag_bits = u32::from(is_lambda) | (u32::from(wants_home) << 1) | (u32::from(breaks) << 2);
     // `Proc#parameters`, `#arity`, `#source_location`, the Ractor
     // outer-capture verdict: all compile-time constants, baked into ONE
     // `ProcShapeC` row in `zeo_proc_shapes` instead of being rebuilt and
@@ -555,15 +584,6 @@ fn define_block_fn(
     let an = fx.an;
     let method_class = fx.method_class;
     let self_is_dynamic = fx.self_is_dynamic;
-    // `ruby2_keywords def fwd(*a)` whose `def` installs at RUN time (a class
-    // body consumes the directive's argument, so the def never registers
-    // statically): the mark rides on the `def` node itself, and without it
-    // the forwarding splat cleared the keyword mark it exists to keep.
-    let marked_forwarder = fx
-        .an
-        .compiler
-        .hir
-        .has_flag(site, crate::hir::NodeFlag::RUBY2_KEYWORDS);
     // A NATIVE-BACKED owner has no compiled slot layout, so its ivars are
     // name-keyed -- and a block written in one of its methods reads the same
     // storage (`@items` inside `synchronize { }` answered nil).
@@ -573,8 +593,12 @@ fn define_block_fn(
     // (`class_eval("def m = HOST_C")` reads the CLASS's constant), a `def`
     // it contains installs the way the eval's own would, and a bare name
     // that is one of the caller's locals is still that local.
-    let (eval_cref, eval_mode, flip_flop_base) =
-        (fx.eval_cref.clone(), fx.eval_mode, fx.flip_flop_base);
+    let (eval_cref, eval_mode, flip_flop_base, using_base) = (
+        fx.eval_cref.clone(),
+        fx.eval_mode,
+        fx.flip_flop_base,
+        fx.using_base,
+    );
     // A `super` written inside a block targets the ENCLOSING method (ruby:
     // blocks have no `super` of their own), so the block fn carries that
     // method's identity -- its defining class, name and parameter list.
@@ -583,7 +607,6 @@ fn define_block_fn(
         fx.method_name.clone(),
         fx.method_params.clone(),
         fx.self_is_class,
-        fx.ruby2_keywords,
     );
 
     let desc_id = super::statics::define_param_desc(
@@ -633,6 +656,8 @@ fn define_block_fn(
     bfx.self_ptr = Some(self_p);
     bfx.method_class = method_class;
     bfx.dyn_ivars = dyn_ivars;
+    bfx.in_runtime_def = method_body.map_or(fx.in_runtime_def, |kind| kind == MethodBody::Def);
+    bfx.in_object_def = fx.in_object_def || method_body == Some(MethodBody::ObjectDef);
     match method_body {
         // A RUNTIME-installed method is a scope of its own: its defining
         // class is minted at run time, so a `super` inside it reads the
@@ -642,7 +667,6 @@ fn define_block_fn(
             bfx.runtime_method_body = true;
             bfx.define_method_body = kind == MethodBody::DefineMethod;
             bfx.self_is_dynamic = true;
-            bfx.ruby2_keywords = marked_forwarder;
         }
         None => {
             (
@@ -650,12 +674,12 @@ fn define_block_fn(
                 bfx.method_name,
                 bfx.method_params,
                 bfx.self_is_class,
-                bfx.ruby2_keywords,
             ) = enclosing;
         }
     }
     bfx.eval_cref = eval_cref;
     bfx.flip_flop_base = flip_flop_base;
+    bfx.using_base = using_base;
     bfx.eval_mode = eval_mode;
     bfx.frame_label = base;
     bfx.block_depth = depth;
@@ -713,7 +737,7 @@ fn define_block_fn(
             |own| {
                 let mut names = (*own).clone();
                 for n in fx.binding_names.iter().flat_map(|outer| outer.iter()) {
-                    if !names.contains(n) {
+                    if !names.contains(n) && !crate::hir::is_implicit_param(n) {
                         names.push(n.clone());
                     }
                 }
@@ -790,6 +814,18 @@ fn define_block_fn(
             &[home_blk, null, zero8, null, zero32, zero32],
         );
     }
+    // Where a `return` in the blocks inside this body lands: a lambda is an
+    // activation of its own, as a method is; a block's are its own home's.
+    let nested_return =
+        publishes_eval_home || captures::body_contains_escaping_return(&an.compiler, &body);
+    let catches_return =
+        is_lambda && (nested_return || captures::body_contains_begin(&an.compiler, &body));
+    let enters_home = catches_return || nested_return;
+    if catches_return {
+        bfx.call("zeo_rt_home_push", &[]);
+    } else if enters_home {
+        bfx.call("zeo_rt_home_enter", &[env]);
+    }
     // The caller-cref half of the same publication: a string `*_eval`
     // written in this block resolves constants against the block's OWN
     // lexical chain, wherever the proc is eventually called from.
@@ -811,6 +847,7 @@ fn define_block_fn(
         && params.post.is_empty()
         && params.keywords.is_empty()
         && params.keyword_rest.is_none()
+        && !params.no_keywords
         && params.block.is_none()
         && params.destructures.is_empty();
     if simple_bind {
@@ -821,6 +858,7 @@ fn define_block_fn(
             let join = bfx.b.create_block();
             bfx.b.ins().brif(has, take, &[], none, &[]);
             bfx.b.switch_to_block(take);
+            super::params::settle_kwargs(bfx.em, &mut bfx.b, argv, 1);
             let op = Operand::Ptr {
                 addr: argv,
                 owned: false,
@@ -1055,6 +1093,9 @@ fn define_block_fn(
         if has_frame {
             super::frames::emit_frame_pop(bfx);
         }
+        if enters_home {
+            bfx.call("zeo_rt_home_pop", &[]);
+        }
         if publishes_eval_home {
             bfx.call("zeo_rt_eval_home_pop", &[]);
         }
@@ -1068,26 +1109,11 @@ fn define_block_fn(
     epilogue(&mut bfx, 0);
     let land = bfx.land;
     bfx.b.switch_to_block(land);
-    if is_lambda {
-        // A lambda folds a propagating `Return`/`Break` (a nested block's)
-        // into its own normal return -- the value lands in `out` and the
-        // ok-epilogue runs.
-        let kind = bfx.call_status("zeo_rt_signal_kind", &[]);
-        let is_ret =
-            bfx.b
-                .ins()
-                .icmp_imm_u(IntCC::Equal, kind, i64::from(SignalKind::Return as u8));
-        let is_brk = bfx
-            .b
-            .ins()
-            .icmp_imm_u(IntCC::Equal, kind, i64::from(SignalKind::Break as u8));
-        let folds = bfx.b.ins().bor(is_ret, is_brk);
-        let fold = bfx.b.create_block();
+    if catches_return {
+        // A `return` that a block inside the lambda, or an `ensure`, carried
+        // here ends the lambda with its value.
         let normal = bfx.b.create_block();
-        bfx.b.ins().brif(folds, fold, &[], normal, &[]);
-        bfx.b.switch_to_block(fold);
-        bfx.call("zeo_rt_signal_take", &[out]);
-        bfx.b.ins().jump(ret_ok, &[]);
+        fold_return(&mut bfx, out, ret_ok, normal);
         bfx.b.switch_to_block(normal);
         epilogue(&mut bfx, 1);
     } else {
@@ -1192,6 +1218,11 @@ pub(crate) fn literal_block_ptr_rehomed(
 /// null blk), anything else converts through `to_proc` and moves to the
 /// callee.
 pub(crate) fn block_arg_ptr(fx: &mut Fx, block_arg: NodeId) -> CResult<ir::Value> {
+    if let Some(proc) = super::refine::symbol_proc(fx, block_arg) {
+        fx.owned_created += 1;
+        fx.owned_consumed += 1; // moved to the callee
+        return Ok(proc);
+    }
     let op = super::expr::lower_expr(fx, block_arg)?;
     let vp = ownership::borrow_ptr(fx, &op);
     if op.owned() {
@@ -1358,25 +1389,44 @@ pub(crate) fn send_with_block_ptr_ops(
     })
 }
 
-/// The block-passing send's landing: a `Break` signal's value IS the
-/// send's value (ruby's `break` out of a block), everything else
-/// propagates. Every send that opened a block channel needs it -- the
-/// plain shape, and the keyword and splat entries alike.
+/// The landing of a send that was given a block: a `break` in the block ends
+/// the send with its value, and everything else propagates. Only a literal
+/// block with a `break` in it entered the call.
 pub(crate) fn catch_break(fx: &mut Fx, status: ir::Value, out: ir::Value) {
-    let ok = fx.b.create_block();
+    if !std::mem::take(&mut fx.entered_call) {
+        fx.fallible(status);
+        return;
+    }
+    let done = fx.b.create_block();
+    let returned = fx.b.create_block();
     let signalled = fx.b.create_block();
-    fx.b.ins().brif(status, signalled, &[], ok, &[]);
+    fx.b.ins().brif(status, signalled, &[], returned, &[]);
     fx.b.switch_to_block(signalled);
+    let broke = fx.call_status("zeo_rt_call_land", &[out]);
+    fx.b.ins().brif(broke, done, &[], fx.land, &[]);
+    fx.b.switch_to_block(returned);
+    fx.call("zeo_rt_home_pop", &[]);
+    fx.b.ins().jump(done, &[]);
+    fx.b.switch_to_block(done);
+}
+
+/// The catch of an activation that entered a home of its own: a
+/// `Signal::Return` aimed at it -- asked before the home pops -- becomes its
+/// value and goes to `ret_ok`; anything else goes to `normal`.
+pub(super) fn fold_return(fx: &mut Fx, out: ir::Value, ret_ok: ir::Block, normal: ir::Block) {
     let kind = fx.call_status("zeo_rt_signal_kind", &[]);
-    let is_break =
+    let is_ret =
         fx.b.ins()
-            .icmp_imm_u(IntCC::Equal, kind, i64::from(SignalKind::Break as u8));
-    let take = fx.b.create_block();
-    fx.b.ins().brif(is_break, take, &[], fx.land, &[]);
-    fx.b.switch_to_block(take);
+            .icmp_imm_u(IntCC::Equal, kind, i64::from(SignalKind::Return as u8));
+    let ask = fx.b.create_block();
+    fx.b.ins().brif(is_ret, ask, &[], normal, &[]);
+    fx.b.switch_to_block(ask);
+    let mine = fx.call_status("zeo_rt_return_targets_here", &[]);
+    let fold = fx.b.create_block();
+    fx.b.ins().brif(mine, fold, &[], normal, &[]);
+    fx.b.switch_to_block(fold);
     fx.call("zeo_rt_signal_take", &[out]);
-    fx.b.ins().jump(ok, &[]);
-    fx.b.switch_to_block(ok);
+    fx.b.ins().jump(ret_ok, &[]);
 }
 
 /// The name a `Ractor.new` isolation check reports for this block, or the

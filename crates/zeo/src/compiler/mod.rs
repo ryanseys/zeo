@@ -11,7 +11,7 @@ mod sites;
 pub(crate) use class_info::MAX_NESTING;
 pub use class_info::{ClassInfo, MethodEntry};
 pub use names::{NameId, Names, SINGLETON_SURROGATE};
-pub(crate) use sites::{Activation, EvalActivation, Refinement};
+pub(crate) use sites::{Activation, EvalActivation, Refinement, UsingSlots};
 pub use sites::{ClassBodySite, DefEvent, MarkerStream, SiteDef};
 
 use crate::hir::{Hir, NodeId, Params, Visibility};
@@ -117,9 +117,6 @@ pub struct Scope {
     /// it. Materialization clones the scope, so a module method carries the
     /// mark onto every class that mixed it in.
     pub unit: Option<u32>,
-    /// The `ruby2_keywords` directive marked this `def` -- see
-    /// [`crate::hir::NodeFlag::RUBY2_KEYWORDS`].
-    pub ruby2_keywords: bool,
     /// `Some` when the whole body is one ivar access and nothing else, so
     /// every caller can replace the call with the access -- see
     /// [`AccessorShape`]. Computed from the body's SHAPE, not from having
@@ -525,6 +522,12 @@ pub struct Compiler {
     pub(crate) activations: Vec<Activation>,
     /// A snippet's `using` sites, in source order -- see [`EvalActivation`].
     pub(crate) eval_activations: Vec<EvalActivation>,
+    /// The slots each run-time `using` call fills -- see `analyze::usings`.
+    pub(crate) using_slots: FMap<NodeId, UsingSlots>,
+    /// Where every `refine` that is a real call is written, once asked for.
+    pub(crate) run_time_refines: Option<Vec<(NodeId, crate::hir::Span)>>,
+    /// The names a run-time refinement can define, `None` for any name.
+    pub(crate) refinable_names: Option<FSet<String>>,
     /// Block call sites whose receiver's STATIC type admits a native inline
     /// loop (`analyze::mark_inline_iter_sites`), keyed by the BLOCK node.
     /// Soundness lives in the emitted match GUARD (a mistyped receiver takes
@@ -763,6 +766,9 @@ impl Compiler {
             redefined_float_ops: FSet::default(),
             activations: Vec::new(),
             eval_activations: Vec::new(),
+            using_slots: FMap::default(),
+            run_time_refines: None,
+            refinable_names: None,
             inline_iter_sites: FMap::default(),
             accessor_sites: FMap::default(),
             typed_call_sites: FMap::default(),

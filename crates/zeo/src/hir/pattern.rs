@@ -34,7 +34,8 @@ pub enum Pattern {
     /// `FalseClass`, checked via a runtime tag) and user-defined classes
     /// (checked via the same linearized `ancestors` list `is_a?`/`super`
     /// already consult).
-    ClassCheck(String),
+    /// The span is where the constant is written.
+    ClassCheck(String, crate::hir::Span),
     /// `1..10` / `..5` / `1..` as a pattern -- "does the scrutinee fall
     /// inside this range", not `rb_eq`. Lowered as a real `Range` value
     /// matched via `===` -- see `clif/patterns.rs`'s
@@ -117,7 +118,7 @@ impl Pattern {
     /// logic lives in exactly one place.
     pub fn for_each_node(&self, visit: &mut impl FnMut(NodeId)) {
         match self {
-            Pattern::Bind(_) | Pattern::ClassCheck(_) => {}
+            Pattern::Bind(_) | Pattern::ClassCheck(..) => {}
             Pattern::Value(n) | Pattern::Pin(n) => visit(*n),
             Pattern::Range { start, end, .. } => {
                 if let Some(n) = start {
@@ -164,7 +165,7 @@ impl Pattern {
             Pattern::Bind(name) => visit(name),
             Pattern::Value(_)
             | Pattern::Pin(_)
-            | Pattern::ClassCheck(_)
+            | Pattern::ClassCheck(..)
             | Pattern::Range { .. } => {}
             Pattern::Or(pats) => {
                 // No-op in practice -- lowering rejects any binding pattern
@@ -225,6 +226,9 @@ impl Pattern {
 /// One `in PATTERN [if/unless GUARD]` arm of a `case/in`.
 #[derive(Debug, Clone)]
 pub struct PatternArm {
+    /// Where the pattern is written: an error from taking the subject apart is
+    /// on that line.
+    pub span: crate::hir::Span,
     pub pattern: Pattern,
     /// `(condition, is_unless)` -- `unless` negates the same way `HirNode::While`'s
     /// `negate` flag does, rather than being a separate boolean-inverted

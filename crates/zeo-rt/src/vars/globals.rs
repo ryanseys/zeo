@@ -221,6 +221,8 @@ enum Special {
     PostMatch,
     /// `$+`
     LastGroup,
+    /// `$-W` -- `$VERBOSE` as a number.
+    WarningLevel,
 }
 
 fn special_of(name: &str) -> Option<Special> {
@@ -233,6 +235,7 @@ fn special_of(name: &str) -> Option<Special> {
         "$`" => Special::PreMatch,
         "$'" => Special::PostMatch,
         "$+" => Special::LastGroup,
+        "$-W" => Special::WarningLevel,
         // `$1`.. -- and NOT `$0`, which is the program name.
         _ => match name.strip_prefix('$')?.parse::<usize>() {
             Ok(n) if n > 0 => Special::Group(n),
@@ -257,6 +260,11 @@ fn special_get(special: Special) -> RubyValue {
         Special::PreMatch => crate::last_match_pre(),
         Special::PostMatch => crate::last_match_post(),
         Special::LastGroup => crate::last_match_last_group(),
+        Special::WarningLevel => RubyValue::Int(match global_get(0, "$VERBOSE") {
+            RubyValue::Nil => 0,
+            RubyValue::Bool(true) => 2,
+            _ => 1,
+        }),
     }
 }
 
@@ -377,6 +385,8 @@ pub fn seed_default_globals() {
     // `$VERBOSE` is FALSE by default, not nil: nil is the third state (`-W0`,
     // "suppress even the ordinary warnings"), and an unset read would answer it.
     global_set(0, "$VERBOSE", RubyValue::Bool(false));
+    global_alias(0, "$-v", "$VERBOSE");
+    global_alias(0, "$-w", "$VERBOSE");
     let prog = crate::exec::program_args()
         .into_iter()
         .next()

@@ -794,6 +794,8 @@ pub fn class_new_cached(
             // Resolve BEFORE the call fills anything (`CallSite`'s rule),
             // so a recursive constructor hits its own site on the way down.
             None => match resolve_new_hit(class) {
+                // A reopen further down may still bring another `initialize`.
+                Some(_) if super::concealed::name_is_pending(Symbol::intern("initialize")) => None,
                 Some(h) => {
                     let _ = site.hit.set(h);
                     site.hit.get()

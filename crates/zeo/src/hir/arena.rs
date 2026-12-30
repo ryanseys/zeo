@@ -20,6 +20,9 @@ impl NodeFlag {
     /// local). A miss on one raises `NameError`, not `NoMethodError`; codegen
     /// routes these through `send_value_vcall_in`.
     pub const VCALL: NodeFlag = NodeFlag(1 << 0);
+    /// A VCALL in a `def` or a class body, which see no local of the code
+    /// around them: `eval` must not take it for one of its caller's.
+    pub const SEES_NO_OUTER_LOCAL: NodeFlag = NodeFlag(1 << 14);
     /// A literal block handed to a RE-HOMING call (`recv.instance_eval { }` and
     /// the exec/class_eval family): its `self` becomes the receiver at run
     /// time, so codegen forces the self capture (`procs`) and its call sites
@@ -71,12 +74,6 @@ impl NodeFlag {
     /// The receiver of a call the SOURCE wrote no receiver for -- see
     /// [`Hir::note_implicit_self_receiver`].
     pub const IMPLICIT_SELF_RECEIVER: NodeFlag = NodeFlag(1 << 8);
-    /// A `def` the `ruby2_keywords` directive marked. Its `*rest` keeps the
-    /// KEYWORD mark on a trailing hash it captured, so forwarding it through a
-    /// splat re-promotes it to keywords instead of passing it positionally.
-    /// That is the whole point of the directive: a method written before ruby
-    /// 3 separated them can still forward either kind unchanged.
-    pub const RUBY2_KEYWORDS: NodeFlag = NodeFlag(1 << 9);
     /// An `If` that `try_conditional_reopen` SYNTHESIZED around a whole class
     /// body when it pushed a `class X ... end if cond` guard inside. The
     /// condition was written OUTSIDE the body, so `clif::collect::split_guard`
@@ -108,6 +105,70 @@ pub fn is_internal_local(name: &str) -> bool {
     Hir::INTERNAL_LOCAL_PREFIXES
         .iter()
         .any(|p| name.starts_with(p))
+}
+
+/// The locals in scope at one place of a file whose own were renamed apart.
+#[derive(Debug, Default, Clone)]
+pub struct LocalView {
+    /// What stands before the name of every local of that file.
+    pub prefix: String,
+    /// The parameters of the blocks around the place, which kept their names.
+    pub params: Vec<String>,
+}
+
+/// Which of the locals `stored` a place with `view` sees, each with the name
+/// the program wrote for it.
+pub fn visible_locals<'a>(
+    view: Option<&LocalView>,
+    stored: impl Iterator<Item = &'a String>,
+) -> Vec<(&'a str, &'a str)> {
+    stored
+        .filter_map(|name| {
+            let written = match view {
+                Some(view) if view.params.contains(name) || is_implicit_param(name) => name,
+                Some(view) => {
+                    let written = name.strip_prefix(&view.prefix)?;
+                    let shadowed = view.params.iter().any(|p| p == written);
+                    if shadowed || is_internal_local(written) {
+                        return None;
+                    }
+                    written
+                }
+                None => name,
+            };
+            (!is_isolated_local(written)).then_some((written, name.as_str()))
+        })
+        .collect()
+}
+
+/// Whether `name` is a local that `rename` set apart: `__f3_x`, `__rc12_x`.
+fn is_isolated_local(name: &str) -> bool {
+    ["__f", "__rc"].iter().any(|scope| {
+        name.strip_prefix(scope).is_some_and(|rest| {
+            let id = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            id.len() < rest.len() && id.starts_with('_')
+        })
+    })
+}
+
+/// Whether `name` is a block's implicit parameter (`it`, `_1` to `_9`), which
+/// belongs to that block alone and is no local variable.
+pub fn is_implicit_param(name: &str) -> bool {
+    name == zeo_abi::IT_SLOT || matches!(name.as_bytes(), [b'_', b'1'..=b'9'])
+}
+
+/// The slot of the `i`th parameter, whose name `_x` an earlier one already
+/// took: the name reads the first, and this one is only passed on.
+pub fn repeated_param_slot(i: usize, name: &str) -> String {
+    format!("__dup{i}{name}")
+}
+
+/// The name a program wrote for the parameter in `slot`, if it wrote one.
+pub fn written_param_name(slot: &str) -> Option<&str> {
+    if let Some(rest) = slot.strip_prefix("__dup") {
+        return Some(rest.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    (!slot.starts_with("__")).then_some(slot)
 }
 
 #[derive(Clone, Default)]
@@ -203,6 +264,17 @@ pub struct Hir {
     /// The bare name, unqualified: that is what ruby prints for a PER-OBJECT
     /// singleton, where `def self.x` in a class body prints `C.x`.
     pub singleton_def_names: crate::compiler::FMap<NodeId, String>,
+    /// The `singleton_class` calls that stand for a `class << obj` the program
+    /// wrote. Ruby opens the singleton class itself there, so neither an
+    /// object without the method nor one that redefines it is asked.
+    pub singleton_reads: crate::compiler::FSet<NodeId>,
+    /// The calls that stand for `class C < Super` over a constant that holds
+    /// something: the receiver owns it, the call's name is the constant, its
+    /// argument the superclass written. The value says whether it is a `module`.
+    pub class_reopens: crate::compiler::FMap<NodeId, bool>,
+    /// Each nested `def`, `eval` and `binding` written inside a method of a
+    /// `class << self` body, where a `def` lands on the singleton class.
+    pub singleton_homed: crate::compiler::FSet<NodeId>,
     /// Every `DefMethod` the `attr_*` fold generated, mapped to the macro that
     /// wrote it. A class can `extend` a module defining its own
     /// `attr_accessor`, and then the macro is an ordinary method call ruby
@@ -223,14 +295,27 @@ pub struct Hir {
     /// on is a run-time fact (`subclass.const_set(:Node, ...)` in an
     /// `inherited` hook), so a `class X < NAME` asks when it runs.
     pub const_set_names: std::collections::HashSet<String>,
+    /// Every constant a `remove_const` in the sources read so far spells out.
+    /// A class under such a name may be defined again as another class, so
+    /// each definition of it is made when it runs.
+    pub removed_const_names: std::collections::HashSet<String>,
     /// The classes the `begin ... rescue` statements being lowered define
     /// twice, under different parents. See `lower::defs::rival_parents`.
     pub rival_parent_classes: Vec<String>,
-    /// A bare constant read written in the body of a class the run time
-    /// builds (`class C < expr`), mapped to the expression that answers that
-    /// class. What the read means is decided at codegen: a name nothing
-    /// static answers may be a constant the class INHERITS.
-    pub runtime_class_reads: crate::compiler::FMap<NodeId, NodeId>,
+    /// A bare constant read (or `Module.nesting`) written in the body of a class
+    /// the run time builds, mapped to expressions that answer that class and the
+    /// ones like it around it, innermost first. What the read means is decided
+    /// at codegen: a name nothing at compile time answers is looked up there
+    /// before the scopes the compiler knows.
+    pub runtime_class_reads: crate::compiler::FMap<NodeId, Vec<NodeId>>,
+    /// The blocks that are the body of such a class, with ruby's name for the
+    /// frame: `<class:C>`, `<module:M>` or `singleton class`.
+    pub class_body_blocks: crate::compiler::FMap<NodeId, String>,
+    /// What a backtrace calls each `def` in such a body: `Outer::C#m`, `C.m`,
+    /// or `m` alone for a method of an object that is no class.
+    pub runtime_def_labels: crate::compiler::FMap<NodeId, String>,
+    /// Every `using` that can activate something, and how far it reaches.
+    pub(crate) using_sites: Vec<crate::lower::defs::UsingSite>,
     /// The source between a `class`/`module` header and its `end`, for a
     /// `ClassDef` lowered from a run-time snippet. The emitter runs that text
     /// as the body (`clif::eval`), so it has to be the range the parser saw:
@@ -248,6 +333,12 @@ pub struct Hir {
     /// [`CompileWarning`](crate::diagnostics::CompileWarning). Codegen emits
     /// them into the binary's startup.
     pub warnings: Vec<crate::diagnostics::CompileWarning>,
+    /// The locals each `binding`, `eval` and call with a block sees, in a scope
+    /// whose own were renamed apart (`crate::rename`). A node without a row
+    /// stands in the main file, or in a body whose locals kept their names.
+    pub local_views: crate::compiler::FMap<NodeId, std::sync::Arc<LocalView>>,
+    /// What `-w` and `-W` have the program start with.
+    pub warning_flags: zeo_abi::WarningFlags,
     /// The main script's `__END__` DATA section: its absolute path and the
     /// byte offset of the first byte AFTER the marker line. `None` when the
     /// script has no `__END__`, which is what leaves `DATA` undefined.
@@ -341,6 +432,10 @@ pub struct Hir {
     /// singleton, one level beyond the enclosing-class retagging -- see
     /// [`in_singleton_body`](Self::in_singleton_body).
     in_singleton_body: bool,
+    /// Whether the class body being lowered runs as a block of a class the run
+    /// time builds. See
+    /// [`in_runtime_class_body`](Self::in_runtime_class_body).
+    in_runtime_class_body: bool,
     /// How many `def` bodies enclose the node being lowered -- see
     /// [`is_in_def_body`](Self::is_in_def_body).
     def_depth: u32,
@@ -758,6 +853,20 @@ impl Hir {
         out
     }
 
+    /// Lowers `body` as the body of a class only the run time knows. No
+    /// compile-time class is its `self`, so a `class << self` in it is
+    /// `class << obj`.
+    pub(crate) fn in_runtime_class_body<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.in_runtime_class_body, true);
+        let out = body(self);
+        self.in_runtime_class_body = saved;
+        out
+    }
+
+    pub(crate) fn is_in_runtime_class_body(&self) -> bool {
+        self.in_runtime_class_body
+    }
+
     /// Claims the right to emit the inline-array proxy classes: true for the
     /// FIRST `FFI::Struct` in the program with an array field, false for every
     /// one after it. They are one pair of classes per program, and redefining
@@ -786,7 +895,7 @@ impl Hir {
     }
 
     /// Lowers `body` outside any `class << self` run -- see `in_class_body`
-    /// and `desugar_singleton_class_defs`, the two constructs that end one.
+    /// and `lower_singleton_class`, the two constructs that end one.
     pub(crate) fn end_singleton_body<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
         let saved = std::mem::replace(&mut self.in_singleton_body, false);
         let out = body(self);
@@ -908,6 +1017,68 @@ impl Hir {
             .any(|candidate| self.class_def_paths.contains(&candidate))
     }
 
+    /// Note the constants `source` names in a `remove_const`, before any of it
+    /// is lowered: the class is usually defined above its removal.
+    pub(crate) fn note_removed_consts(&mut self, source: &str) {
+        for (at, verb) in source.match_indices("remove_const") {
+            let name =
+                source[at + verb.len()..].trim_start_matches([' ', ',', '(', ':', '"', '\'']);
+            let end = name
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(name.len());
+            if name.starts_with(char::is_uppercase) {
+                self.removed_const_names.insert(name[..end].to_string());
+                // Whether it is defined is the run time's to say as well.
+                let asked = &mut self.loader.unrun_unit_consts;
+                asked.insert(name[..end].to_string());
+            }
+        }
+    }
+
+    /// [`Self::note_removed_consts`] over files that are lowered together, in no
+    /// order the program chose. A subclass of a removable class is made at run
+    /// time too, so a `class Sub` reopening it in another file has to be.
+    pub(crate) fn note_removed_consts_of_sweep(&mut self, sources: &[String]) {
+        for source in sources {
+            self.note_removed_consts(source);
+        }
+        if self.removed_const_names.is_empty() {
+            return;
+        }
+        let base = |path: &str| path.rsplit("::").next().unwrap_or(path).to_string();
+        let headers: Vec<(String, String)> = sources
+            .iter()
+            .flat_map(|source| source.lines())
+            .filter_map(|line| line.trim_start().strip_prefix("class "))
+            .filter_map(|header| header.split_once('<'))
+            .filter_map(|(name, parent)| {
+                let parent = parent
+                    .split([' ', ';', '#'])
+                    .find(|word| !word.is_empty())?;
+                Some((base(name.trim()), base(parent)))
+            })
+            .collect();
+        loop {
+            let known = self.removed_const_names.len();
+            for (name, parent) in &headers {
+                if self.removed_const_names.contains(parent) {
+                    self.removed_const_names.insert(name.clone());
+                    let asked = &mut self.loader.unrun_unit_consts;
+                    asked.insert(name.clone());
+                }
+            }
+            if self.removed_const_names.len() == known {
+                return;
+            }
+        }
+    }
+
+    /// Whether `name` lands on the top level when written in the cref being
+    /// lowered.
+    pub(crate) fn writes_at_top_level(&self, name: &str) -> bool {
+        self.cref_path(name) == name
+    }
+
     /// Whether an already-lowered `class`/`module` definition binds `name` IN
     /// the cref being lowered -- the one scope a `class Name` statement
     /// consults. Ruby's `vm_define_class` asks the cref's own constant table
@@ -972,6 +1143,10 @@ impl std::ops::Index<NodeId> for Hir {
         &self.nodes[id.0 as usize]
     }
 }
+
+/// What the local that holds the class of a run-time class body starts with. No
+/// name of the program's own has it, and a `def` in that body can read it.
+pub const CREF_LOCAL: &str = "__cref";
 
 /// What a constant name binds to in one lexical scope -- see
 /// [`Hir::const_binding_in_scope`].
@@ -1047,6 +1222,27 @@ impl Hir {
     /// this is the raw table access behind it.
     pub fn const_write_values(&self, name: &str) -> &[NodeId] {
         self.const_writes.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// A `ruby2_keywords` directive names `def`: a `def`, or a
+    /// `define_method` with its block. Ruby refuses one whose parameters are
+    /// not a plain `*rest`.
+    pub fn collects_ruby2_keywords(&mut self, def: NodeId) {
+        let body = match &self[def] {
+            HirNode::Call { block: Some(b), .. } => *b,
+            _ => def,
+        };
+        match &mut self[body] {
+            HirNode::DefMethod { params, .. }
+            | HirNode::Lambda { params, .. }
+            | HirNode::Block { params, .. } => {
+                params.ruby2_keywords = params.rest.is_some()
+                    && params.post.is_empty()
+                    && params.keywords.is_empty()
+                    && params.keyword_rest.is_none();
+            }
+            _ => {}
+        }
     }
 
     /// Records `flag` about `id` -- see [`NodeFlag`].
@@ -1302,7 +1498,8 @@ impl Hir {
     /// [`is_internal_local`], which is what keeps them out of
     /// `local_variables`.
     pub const INTERNAL_LOCAL_PREFIXES: &'static [&'static str] = &[
-        "__recv", "__idx", "__asgn", "__mval", "__destr", "__cscope", "__resc", "__loop",
+        "__recv", "__idx", "__asgn", "__mval", "__destr", "__cscope", "__resc", "__loop", "__anon",
+        "__fwd", "__named", "__dup",
     ];
 
     pub fn gensym(&self, prefix: &str) -> String {

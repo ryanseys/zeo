@@ -73,132 +73,244 @@ pub struct Thrown {
     pub value: RubyValue,
 }
 
-/// Catches a `break`/`break value` that unwound out of a real `Proc` (see
-/// `crate::rproc`'s docs) back to the call site that attached the block --
-/// exactly where real Ruby's own `break` semantics land: it makes the WHOLE
-/// method call (the one the block was passed to) evaluate to the break
-/// value, not just the block invocation. Every call site whose callee might
-/// invoke a block wraps its result in this (`clif::blocks::catch_break`
-/// and every `send`/`public_send` call site) -- a no-op match when no
-/// `Break` was actually raised, so it's safe to apply unconditionally even
-/// when the specific call didn't pass a block this time.
-pub fn catch_break(result: Result<RubyValue, Signal>) -> Result<RubyValue, Signal> {
-    match result {
-        Err(Signal::Break(v)) => Ok(v),
-        other => other,
-    }
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A place a jump out of a block lands: a method or lambda activation, which
+/// a `return` ends, or a call that was given a block with a `break` in it,
+/// which the `break` ends. Never reused, so a `Proc` that outlives its place
+/// can still ask whether it is there.
+pub type JumpHome = u64;
+
+/// The home of a block written where no `return` can land (a class body): no
+/// entry ever has it.
+const NOWHERE: JumpHome = 1;
+/// The mark of a jump that compiled code has just armed. The `Proc` it leaves
+/// replaces it with the home it captured.
+const ARMED: JumpHome = 1;
+const FIRST_HOME: JumpHome = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// A method or lambda activation.
+    Activation,
+    /// A block running under the home its `Proc` captured, for the blocks
+    /// written inside it to capture in turn. Nothing lands here.
+    Inherited,
+    /// A call whose literal block contains a `break`.
+    Call,
 }
 
-use std::cell::RefCell;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// A method activation's "home is still on the stack" flag. A non-lambda
-/// `Proc` constructed while that method runs captures a clone of it (see
-/// `RProc::with_home`); the method marks it dead the moment its body finishes
-/// -- normally OR via a signal/exception (`home_pop`). A `return` in the Proc
-/// then consults it (`RProc::call`): live home -> a real `Signal::Return` that
-/// unwinds to the method (CRuby non-local return); dead home -> `LocalJumpError`,
-/// rather than a `Signal::Return` longjmping into a freed frame.
-pub type ProcHome = Arc<AtomicBool>;
-
-// The per-coroutine stack of live method-activation homes, innermost on top.
+// The per-coroutine stack of the places a jump can land, innermost on top.
 // Coroutine-local (each `Thread`/`Fiber` is its own coroutine, so its frames
 // never mingle with another's); the top-level program is itself a coroutine.
-std::thread_local!(static HOME_STACK: RefCell<Vec<ProcHome>> = const { RefCell::new(Vec::new()) });
+std::thread_local!(static HOME_STACK: RefCell<HomeStack> = const { RefCell::new(Vec::new()) });
 
-/// Enter a method activation: push a fresh live home. Balanced by `home_pop`.
+/// One coroutine's [`HOME_STACK`], as the fiber switch moves it.
+pub type HomeStack = Vec<(JumpHome, HomeKind)>;
+
+/// The opaque second half of a [`HomeStack`] entry.
+#[derive(Clone, Copy)]
+pub struct HomeKind(Entry);
+
+/// A fresh home. Threads take ids in blocks, so entering a method that needs
+/// one touches no shared memory.
+fn next_home() -> JumpHome {
+    const BLOCK: u64 = 1 << 20;
+    static NEXT_BLOCK: AtomicU64 = AtomicU64::new(1);
+    std::thread_local!(static NEXT: Cell<u64> = const { Cell::new(0) });
+    NEXT.with(|n| {
+        let mut id = n.get();
+        if id % BLOCK == 0 {
+            id = NEXT_BLOCK.fetch_add(1, Ordering::Relaxed) * BLOCK + FIRST_HOME;
+        }
+        n.set(id + 1);
+        id
+    })
+}
+
+fn push(home: JumpHome, kind: Entry) {
+    HOME_STACK.with(|s| s.borrow_mut().push((home, HomeKind(kind))));
+}
+
+/// Enter a method or lambda activation. Balanced by `home_pop`.
 pub fn home_push() {
-    HOME_STACK.with(|s| s.borrow_mut().push(Arc::new(AtomicBool::new(true))));
+    push(next_home(), Entry::Activation);
 }
 
-/// Leave a method activation: mark its home dead (any `Proc` that captured it
-/// now sees a dead home) and pop it.
+/// Enter a call whose block has a `break`. Balanced by `home_pop`.
+pub fn call_push() {
+    push(next_home(), Entry::Call);
+}
+
+/// Enter a body under a home captured earlier, or under none. Balanced by
+/// `home_pop`.
+pub fn home_enter(home: Option<JumpHome>) {
+    push(home.unwrap_or(NOWHERE), Entry::Inherited);
+}
+
+/// Leave whatever was entered last.
 pub fn home_pop() {
-    HOME_STACK.with(|s| {
-        if let Some(home) = s.borrow_mut().pop() {
-            home.store(false, Ordering::Relaxed);
-            // A `Signal::Return` aimed at this activation can no longer be
-            // absorbed by anyone, so the mark must not outlive it and mislead
-            // the next unwind.
-            RETURN_TARGET.with(|t| {
-                let mut t = t.borrow_mut();
-                if t.as_ref().is_some_and(|h| Arc::ptr_eq(h, &home)) {
-                    *t = None;
-                }
-            });
-        }
-    });
+    HOME_STACK.with(|s| s.borrow_mut().pop());
 }
 
-// Which method activation the `Signal::Return` currently unwinding is aimed at.
-// A `Signal` is a value with nowhere to carry that, and only one return can be
-// in flight per coroutine at a time, so one slot is the whole record. `None`
-// means "unmarked" -- read as "the nearest catcher", which is what every
-// `Signal::Return` this runtime did not raise itself has always meant.
-std::thread_local!(static RETURN_TARGET: RefCell<Option<ProcHome>> = const { RefCell::new(None) });
+// Which place the `Signal::Return` or `Signal::Break` in flight is aimed at. A
+// `Signal` is a value with nowhere to carry that, and only one is in flight per
+// coroutine at a time, so one slot is the whole record; what parks a signal
+// aside parks its target too ([`take_target`]). Zero is a signal the runtime
+// raised itself: it belongs to the nearest catcher that asks for one.
+std::thread_local!(static TARGET: Cell<JumpHome> = const { Cell::new(0) });
 
-/// A `return` from a non-lambda `Proc`, aimed at the activation the Proc
-/// captured -- which may be several frames below the one it is unwinding
-/// through.
-///
-/// Marks only an UNMARKED return, which is what tells the proc that raised it
-/// apart from every proc it then unwinds through: the innermost one always gets
-/// here first, and a relay must leave the real target alone. A return raised
-/// anywhere else stays unmarked and so belongs, as it always has, to the
-/// nearest catcher.
-pub(crate) fn signal_return_to(home: &ProcHome, value: RubyValue) -> Signal {
-    RETURN_TARGET.with(|t| {
-        let mut t = t.borrow_mut();
-        if t.is_none() {
-            *t = Some(home.clone());
-        }
-    });
-    Signal::Return(value)
+/// Record that the signal being armed is a jump compiled code wrote, or that
+/// it is no jump at all.
+pub(crate) fn arm(is_jump: bool) {
+    TARGET.with(|t| t.set(if is_jump { ARMED } else { 0 }));
+}
+
+/// The in-flight target, leaving the slot empty.
+pub(crate) fn take_target() -> JumpHome {
+    TARGET.with(|t| t.replace(0))
+}
+
+pub(crate) fn set_target(home: JumpHome) {
+    TARGET.with(|t| t.set(home));
+}
+
+/// Whether the jump in flight was armed by the body that just returned, rather
+/// than relayed through it.
+pub(crate) fn is_armed() -> bool {
+    TARGET.with(|t| t.get() == ARMED)
 }
 
 /// Whether the in-flight `Signal::Return` belongs to the activation on top of
-/// the home stack -- asked by a method's catch BEFORE its `home_pop`. An
-/// unmarked return belongs to the nearest catcher, which is the behaviour every
-/// caller had before the mark existed.
+/// the home stack -- asked by its catch BEFORE its `home_pop`. One with no
+/// target belongs to the nearest catcher.
 pub fn return_targets_here() -> bool {
-    RETURN_TARGET.with(|t| {
-        let mine = match t.borrow().as_ref() {
-            None => true,
-            Some(target) => {
-                HOME_STACK.with(|s| s.borrow().last().is_some_and(|h| Arc::ptr_eq(h, target)))
-            }
+    lands_on_top(Entry::Activation)
+}
+
+/// Whether the in-flight `Signal::Break` belongs to the call on top of the
+/// home stack, asked BEFORE its `home_pop`.
+pub(crate) fn break_targets_here() -> bool {
+    lands_on_top(Entry::Call)
+}
+
+fn lands_on_top(kind: Entry) -> bool {
+    TARGET.with(|t| {
+        let mine = match t.get() {
+            0 | ARMED => kind == Entry::Activation,
+            target => HOME_STACK.with(|s| {
+                s.borrow()
+                    .last()
+                    .is_some_and(|&(h, k)| h == target && k.0 == kind)
+            }),
         };
         if mine {
-            *t.borrow_mut() = None;
+            t.set(0);
         }
         mine
     })
 }
 
-/// The innermost live home, captured by a `Proc` at construction so its
-/// `return` knows which method to unwind to (`None` at the top level -- a
-/// `return` from such a `Proc` is an unconditional `LocalJumpError`).
-pub fn home_current() -> Option<ProcHome> {
-    HOME_STACK.with(|s| s.borrow().last().cloned())
+/// The home a `return` in a block built here unwinds to.
+pub fn home_current() -> JumpHome {
+    HOME_STACK.with(|s| {
+        let s = s.borrow();
+        let innermost = s.iter().rev().find(|(_, k)| k.0 != Entry::Call);
+        innermost.map_or(NOWHERE, |&(h, _)| h)
+    })
 }
 
-/// Whether a captured home's method is still on the stack.
-pub fn proc_home_alive(home: &ProcHome) -> bool {
-    home.load(Ordering::Relaxed)
+/// The call a `break` in the block being built ends.
+pub(crate) fn call_current() -> JumpHome {
+    HOME_STACK.with(|s| {
+        let s = s.borrow();
+        match s.last() {
+            Some(&(h, k)) if k.0 == Entry::Call => h,
+            _ => NOWHERE,
+        }
+    })
+}
+
+/// Whether a captured home is still on THIS coroutine's stack: a method that
+/// has returned is gone, and one another thread or fiber runs is out of reach.
+pub(crate) fn home_reachable(home: JumpHome) -> bool {
+    HOME_STACK.with(|s| {
+        s.borrow()
+            .iter()
+            .rev()
+            .any(|&(h, k)| h == home && k.0 != Entry::Inherited)
+    })
 }
 
 /// Install `new` as this context's home stack, returning the previous one
 /// -- the fiber ec-swap's slice of this cell (see `crate::ec`).
-pub fn swap_home_stack(other: &mut Vec<ProcHome>) {
+pub fn swap_home_stack(other: &mut HomeStack) {
     HOME_STACK.with_borrow_mut(|s| std::mem::swap(s, other));
+}
+
+/// A `Signal::Break` that the runtime's own block raises to end the iteration
+/// it drives. The nearest [`stopped`] takes it.
+pub fn stop() -> Signal {
+    stop_with(RubyValue::Nil)
+}
+
+/// [`stop`], with a value for the driver.
+pub fn stop_with(value: RubyValue) -> Signal {
+    TARGET.with(|t| t.set(0));
+    Signal::Break(value)
+}
+
+/// Whether `sig` is a [`stop`] nobody has claimed for a particular driver.
+pub fn stopped(sig: &Signal) -> bool {
+    matches!(sig, Signal::Break(_)) && TARGET.with(|t| t.get() == 0)
+}
+
+/// One driver's own [`stop`]: what it raises, only it takes, so a driver that
+/// runs inside its iteration does not end instead of it.
+#[derive(Clone, Copy)]
+pub struct Stop(JumpHome);
+
+impl Stop {
+    #[expect(clippy::new_without_default, reason = "each one is a new identity")]
+    pub fn new() -> Stop {
+        Stop(next_home())
+    }
+
+    /// Claim an unclaimed [`stop`] on its way out of this driver's block.
+    pub fn claim(self, sig: Signal) -> Signal {
+        if stopped(&sig) {
+            set_target(self.0);
+        }
+        sig
+    }
+
+    /// `result`, with this driver's stop as the answer it carries.
+    pub fn catch(self, result: Result<RubyValue, Signal>) -> Result<RubyValue, Signal> {
+        match result {
+            Err(sig) if self.took(&sig) => match sig {
+                Signal::Break(v) => Ok(v),
+                other => Err(other),
+            },
+            other => other,
+        }
+    }
+
+    /// Whether `sig` is this driver's.
+    pub fn took(self, sig: &Signal) -> bool {
+        let mine = matches!(sig, Signal::Break(_)) && TARGET.with(|t| t.get() == self.0);
+        if mine {
+            set_target(0);
+        }
+        mine
+    }
 }
 
 // The pending-signal slot of the C-ABI status protocol: a compiled function
 // that returns `STATUS_SIGNAL` has parked its `Signal` here for the caller
 // to read back (`zeo_rt_signal_take`/`_kind`, arriving with `capi/`). One
 // slot per coroutine -- exactly one signal is in flight at a time, the same
-// invariant `RETURN_TARGET` rests on -- and fiber-swapped through `Ec` so a
+// invariant `TARGET` rests on -- and fiber-swapped through `Ec` so a
 // fiber switch never observes another fiber's signal.
 std::thread_local!(static PENDING: RefCell<Option<Signal>> = const { RefCell::new(None) });
 
@@ -232,12 +344,10 @@ pub fn swap_pending(other: &mut Option<Signal>) {
     PENDING.with_borrow_mut(|p| std::mem::swap(p, other));
 }
 
-/// Install `new` as this context's in-flight `Signal::Return` target,
-/// returning the previous one -- the fiber ec-swap's slice of this cell (see
-/// `crate::ec`). Per-coroutine by its own definition ("only one return can
-/// be in flight per coroutine"): a `Fiber.yield` inside an `ensure` running
-/// under a propagating return must not let another fiber's return retarget
-/// this one.
-pub fn swap_return_target(other: &mut Option<ProcHome>) {
-    RETURN_TARGET.with_borrow_mut(|t| std::mem::swap(t, other));
+/// Exchange this context's in-flight target with `other` -- the fiber
+/// ec-swap's slice of this cell (see `crate::ec`): a `Fiber.yield` inside an
+/// `ensure` running under a propagating jump must not let another fiber's jump
+/// retarget this one.
+pub fn swap_target(other: &mut JumpHome) {
+    *other = TARGET.with(|t| t.replace(*other));
 }

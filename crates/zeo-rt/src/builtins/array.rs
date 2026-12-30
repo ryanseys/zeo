@@ -310,6 +310,7 @@ ruby_class! {
         // return: `array_push` re-locked and built a throwaway
         // `RubyValue::Array` per element. Clones under the lock are Arc
         // bumps only -- no user code can run.
+        crate::collections::settle_kwargs_tail(args, false);
         let mut g = arr.lock();
         for a in args {
             g.push(a.clone());
@@ -521,6 +522,7 @@ ruby_class! {
     def "unshift" | "prepend"(recv, *args, &_block) {
         let handle = rary;
         check_frozen(handle, recv)?;
+        crate::collections::settle_kwargs_tail(args, false);
         let mut guard = handle.lock();
         for (i, a) in args.iter().enumerate() {
             guard.insert(i, a.clone());
@@ -947,6 +949,7 @@ ruby_class! {
         // `rb_ary_modify_check` sits at the top of every mutator, so a frozen
         // receiver is a FrozenError whatever the index turns out to be.
         check_frozen(handle, recv)?;
+        crate::collections::settle_kwargs_tail(args, false);
         let orig = arg_int!(args, 0);
         let mut guard = handle.lock();
         let n = guard.len() as i64;
@@ -2069,6 +2072,7 @@ fn take_items_via_each(src: &RubyValue, n: usize) -> Result<Vec<RubyValue>, crat
     }
     let out = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
     let sink = out.clone();
+    let stop = crate::signal::Stop::new();
     let collector = crate::RProc::new(move |a: &[RubyValue]| {
         let mut g = sink.lock();
         // A multi-value yield arrives as one row, like a block's array param.
@@ -2077,14 +2081,13 @@ fn take_items_via_each(src: &RubyValue, n: usize) -> Result<Vec<RubyValue>, crat
             many => RubyValue::Array(crate::array_new(many.to_vec())),
         });
         if g.len() >= n {
-            return Err(crate::Signal::Break(RubyValue::Nil));
+            return Err(stop.claim(crate::signal::stop()));
         }
         Ok(RubyValue::Nil)
     });
     match crate::dispatch::send_value(src, each, &[], Some(RubyValue::Proc(collector))) {
-        // The break either surfaces here or was absorbed by the iterator's
-        // own block-attach site -- both mean "stopped at n", not an error.
-        Ok(_) | Err(crate::Signal::Break(_)) => {}
+        Ok(_) => {}
+        Err(e) if stop.took(&e) => {}
         Err(e) => return Err(e),
     }
     let items = out.lock().clone();

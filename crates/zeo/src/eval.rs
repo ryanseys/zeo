@@ -192,6 +192,8 @@ struct Compiled {
     /// new objects each time; the compile is cached here, so [`run`] clears
     /// these sites instead.
     regexp_sites: (u32, u32),
+    /// What ruby warns about each time it parses this source.
+    warnings: Vec<String>,
 }
 
 /// Everything `build` reads, owned and `Send`: captured ON THE CALLER, so
@@ -420,6 +422,10 @@ fn build(inputs: &BuildInputs) -> Result<Compiled, Refusal> {
             n => zeo_rt::eval::reserve_using_slots(n as u32),
         },
     };
+    let warnings = analyzed.compiler.hir.warnings.iter();
+    let warnings = warnings
+        .map(crate::diagnostics::CompileWarning::row)
+        .collect();
     let site_base = zeo_rt::capi::literals::peek_eval_sites();
     let program = crate::clif::eval::compile(&analyzed, &spec)
         .map_err(|e| Refusal::NotCompiled(located_message(e, &analyzed)))?;
@@ -445,6 +451,7 @@ fn build(inputs: &BuildInputs) -> Result<Compiled, Refusal> {
         entry,
         cells,
         regexp_sites,
+        warnings,
     })
 }
 
@@ -549,6 +556,7 @@ fn run(req: &EvalRequest<'_>, c: &Compiled) -> Result<RubyValue, Signal> {
     // Each eval parses its source again in ruby, so a literal in it is a new
     // object and a `/o` literal builds again. This snippet's compile is
     // cached, so its literal sites start empty here instead.
+    zeo_rt::emit_eval_warnings(&c.warnings);
     zeo_rt::capi::literals::forget_regexp_sites(c.regexp_sites.0, c.regexp_sites.1);
     // One reference per cell, handed back below: the Binding owns them.
     let cells: Vec<*mut Cell> = match req.binding {

@@ -203,10 +203,13 @@ pub(crate) fn lower_pattern(
     // `clif::patterns::class_check`.
     if let Some(c) = node.as_constant_read_node() {
         let name = String::from_utf8_lossy(c.name().as_slice()).into_owned();
-        return Ok(Pattern::ClassCheck(name));
+        return Ok(Pattern::ClassCheck(name, super::span_of(hir, node)));
     }
     if node.as_constant_path_node().is_some() {
-        return Ok(Pattern::ClassCheck(constant_path_name(node)?));
+        return Ok(Pattern::ClassCheck(
+            constant_path_name(node)?,
+            super::span_of(hir, node),
+        ));
     }
     // Fallback: an ordinary expression (literal or otherwise), matched via
     // `rb_eq` -- see `Pattern::Value`'s docs. Lowering this through the

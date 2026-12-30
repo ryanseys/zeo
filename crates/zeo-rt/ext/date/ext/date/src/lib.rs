@@ -660,10 +660,7 @@ fn walk(
     let delta = step as i128 * NS_PER_DAY;
     while (step > 0 && cur <= limit_ns) || (step < 0 && cur >= limit_ns) {
         let v = RubyValue::Object(d.at_ns(cur));
-        match block.call(std::slice::from_ref(&v)) {
-            Err(Signal::Break(bv)) => return Ok(bv),
-            other => other?,
-        };
+        block.call(std::slice::from_ref(&v))?;
         cur += delta;
     }
     Ok(recv.clone())

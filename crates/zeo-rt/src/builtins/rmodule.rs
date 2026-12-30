@@ -7,7 +7,7 @@
 //! keywords. The shared `recv_cid` helper is `pub(crate)` for `rclass` to use.
 
 use crate::RubyValue;
-use crate::builtins::{inherited_row, name_error, not_impl_error, type_error};
+use crate::builtins::{inherited_row, name_error, type_error};
 use zeo_macros::ruby_class;
 
 pub(crate) fn recv_cid(recv: &RubyValue) -> crate::ClassId {
@@ -73,6 +73,14 @@ fn const_name_arg(v: &RubyValue) -> Result<String, crate::Signal> {
     crate::builtins::convert::to_id_text(v)
 }
 
+/// Whether a name reads as a path of constants: `A`, `A::B`, `::A`.
+fn is_constant_path(name: &str) -> bool {
+    name.strip_prefix("::")
+        .unwrap_or(name)
+        .split("::")
+        .all(crate::dispatch::names::is_const_segment)
+}
+
 /// `wrong constant name`, carrying the name as it was given and the module
 /// that was asked.
 fn wrong_const_name(name: RubyValue, scope: &RubyValue) -> crate::Signal {
@@ -86,7 +94,7 @@ fn wrong_const_name(name: RubyValue, scope: &RubyValue) -> crate::Signal {
         scope.clone(),
     );
     crate::builtins::exception::set_exception_detail(&exc, "name", name);
-    crate::Signal::Raise(crate::dispatch::stamp_backtrace(exc))
+    crate::Signal::Raise(crate::dispatch::raise_with_cause(exc))
 }
 
 /// One segment of a [`ConstPath`]: where to look, for what, and how.
@@ -403,6 +411,20 @@ fn scope_cid(scope: &RubyValue) -> Result<crate::ClassId, crate::Signal> {
     }
 }
 
+/// The class or module among `cid` and its ancestors whose private constant
+/// `name` is.
+fn private_owner(cid: crate::ClassId, name: &str) -> Option<crate::ClassId> {
+    for &owner in std::iter::once(&cid).chain(crate::dispatch::ancestors_of_value(cid)) {
+        if crate::constants::const_is_private(owner.0, name) {
+            return Some(owner);
+        }
+        if const_lookup(owner, name, Search::Own).is_some() {
+            return None;
+        }
+    }
+    None
+}
+
 /// `obj::NAME` -- the scope operator on a value. The same search a compile-time
 /// `Scope::NAME` runs (`Search::Scoped`, so a constant `Object` owns stays out
 /// of reach), the same `private_constant` gate, and the same `const_missing`
@@ -410,8 +432,11 @@ fn scope_cid(scope: &RubyValue) -> Result<crate::ClassId, crate::Signal> {
 /// a private mark, and which a class may override.
 pub fn scope_const_get(scope: &RubyValue, name: &str) -> Result<RubyValue, crate::Signal> {
     let cid = scope_cid(scope)?;
-    if crate::constants::const_is_private(cid.0, name) {
-        let owner = crate::dispatch::class_name(cid).unwrap_or_else(|| "Object".to_string());
+    if let Some(owner) = private_owner(cid, name) {
+        if crate::dispatch::user_const_missing(cid) {
+            return crate::dispatch::const_miss(cid, name);
+        }
+        let owner = crate::dispatch::class_name(owner).unwrap_or_else(|| "Object".to_string());
         return Err(name_error!("private constant {owner}::{name} referenced"));
     }
     match const_lookup(cid, name, Search::Scoped) {
@@ -665,7 +690,7 @@ pub fn const_miss_signal(owner: crate::ClassId, name: &str, message: &str) -> cr
         return crate::builtins::kernel::missing_feature_error(path);
     }
     drop(pending);
-    crate::Signal::Raise(crate::dispatch::stamp_backtrace(
+    crate::Signal::Raise(crate::dispatch::raise_with_cause(
         crate::dispatch::make_name_error(message.to_string(), name, RubyValue::Class(owner)),
     ))
 }
@@ -677,6 +702,14 @@ fn syms_to_array(names: Vec<crate::Symbol>) -> RubyValue {
     ))
 }
 
+/// `Refinement` gave these two up: a refinement copies methods in instead.
+fn refuse_refinement(recv: &RubyValue, name: &str) -> Result<(), crate::Signal> {
+    if crate::dispatch::class_is_refinement(recv_cid(recv)) {
+        return Err(type_error!("Refinement#{name} has been removed"));
+    }
+    Ok(())
+}
+
 ruby_class! {
     Module = zeo_abi::MODULE_CLASS < zeo_abi::OBJECT_CLASS;
 
@@ -685,10 +718,18 @@ ruby_class! {
     // singleton class are nameless, so they answer nil -- while `#to_s`
     // still renders each of them, which is the whole distinction.
     def "name" (recv) {
-        Ok(match crate::dispatch::class_real_name(recv_cid(recv)) {
-            Some(n) => RubyValue::Str(crate::string_new(n)),
-            None => RubyValue::Nil,
-        })
+        let cid = recv_cid(recv);
+        let Some(name) = crate::dispatch::class_real_name(cid) else {
+            return Ok(RubyValue::Nil);
+        };
+        // One frozen String per name. A name that may still change is not
+        // worth a place in the pool, which never lets go.
+        if crate::runtime_meta::class_name_is_temporary(cid) {
+            let name = crate::string_new(name);
+            name.set_frozen();
+            return Ok(RubyValue::Str(name));
+        }
+        Ok(RubyValue::Str(crate::intern_frozen(crate::encoding::StrBuf::from_utf8(name))))
     }
     def "to_s" (recv) {
         let cid = recv_cid(recv);
@@ -969,12 +1010,9 @@ ruby_class! {
             _ => Ok(RubyValue::Nil),
         }
     }
-    // Named classes/modules are never singleton (metaclass) classes; zeo
-    // doesn't model per-object singleton classes as first-class ids, so this
-    // is `false` for every reachable `RubyValue::Class` receiver.
     def "singleton_class?" (recv) {
-        let _ = recv_cid(recv);
-        Ok(RubyValue::Bool(false))
+        let owner = crate::runtime_meta::singleton_owner_value(recv_cid(recv));
+        Ok(RubyValue::Bool(owner.is_some()))
     }
     // Reflection over a CLASS OBJECT's own ivars -- the `@x` a `def self.x`
     // or a class body writes (see `civars`' docs). Really `Kernel`'s
@@ -1109,9 +1147,11 @@ ruby_class! {
     // module's instance methods into the receiver's runtime ancestry. The plain
     // class-body form resolves statically; this serves the runtime shapes.
     def "include" (recv, *args, &_block) {
+        refuse_refinement(recv, "include")?;
         crate::runtime_meta::runtime_include(recv, args)
     }
     def "prepend" (recv, *args, &_block) {
+        refuse_refinement(recv, "prepend")?;
         crate::runtime_meta::runtime_prepend(recv, args)
     }
     // The PRIMITIVES `include`/`Object#extend` are defined in terms of, private
@@ -1181,9 +1221,8 @@ ruby_class! {
         };
         crate::runtime_meta::runtime_attr(recv_cid(recv), names, kind)
     }
-    // A no-op by construction: it flags a method to pass a bare `*args`
-    // trailing hash through as keywords, and zeo's keyword arguments are
-    // already carried separately from the positionals.
+    // The compiler reads the directive (`mark_ruby2_keywords_defs`) and the
+    // method's own binder does what it asks, so nothing is left to run.
     private def "ruby2_keywords" (_recv, *_args, &_block) {
         Ok(RubyValue::Nil)
     }
@@ -1436,7 +1475,7 @@ ruby_class! {
         };
         // Carries `#name` and `#receiver` exactly as the pre-hook baked
         // raise did -- every const miss now funnels through this row.
-        Err(crate::Signal::Raise(crate::dispatch::stamp_backtrace(
+        Err(crate::Signal::Raise(crate::dispatch::raise_with_cause(
             crate::dispatch::make_name_error(qualified, &name, recv.clone()),
         )))
     }
@@ -1500,7 +1539,7 @@ ruby_class! {
                 if text.is_empty() {
                     return Err(crate::builtins::arg_error!("empty class/module name"));
                 }
-                if text.contains("::") || text.starts_with(|c: char| c.is_ascii_uppercase()) {
+                if is_constant_path(&text) {
                     return Err(crate::builtins::arg_error!(
                         "the temporary name must not be a constant path to avoid confusion"
                     ));
@@ -1511,6 +1550,7 @@ ruby_class! {
         if !crate::runtime_meta::set_temporary_class_name(cid, name) {
             return Err(crate::builtins::runtime_error!("can't change permanent name"));
         }
+        crate::constants::rename_nested_classes(cid);
         Ok(recv.clone())
     }
     // Private `Module#refine` reached at RUNTIME -- `Module.new { refine(C)
@@ -1529,27 +1569,17 @@ ruby_class! {
         };
         crate::runtime_meta::runtime_refine(recv_cid(recv), *target_id, b)
     }
-    // Private `Module#using` reached at RUNTIME. zeo resolves `using` at
-    // compile time by rewriting the call sites inside its lexical range; a
-    // dynamically dispatched `using` has no lexical range to rewrite, so it
-    // refuses loudly rather than activate nothing.
-    private def "using" (_recv, _module) {
-        // `main.using` inside a METHOD is ruby's own RuntimeError, and it is
-        // the reason this row is reached at all: the compile-time rewrite
-        // covers a lexical `using`, so a call that lands here either came
-        // from a method body -- which ruby refuses too -- or through a
-        // dynamic send, which has no lexical range to rewrite.
-        //
-        // A frame label starting with `<` is a genuine toplevel or class
-        // body (`<main>`, `<class:K>`); anything else is a method.
-        if crate::frames::current_frame_label().is_some_and(|l| !l.starts_with('<')) {
-            return Err(crate::dispatch::raise_error(
-                "RuntimeError",
-                "main.using is permitted only at toplevel".to_string(),
-            ));
+    // A `using` the compiler could not decide is a call, and reaches this row
+    // with the slots its site fills. One sent any other way has no lexical
+    // range to activate over: ruby refuses it from a method, and zeo from a
+    // `send` too, rather than activate nothing.
+    private def "using" (recv, module) {
+        if crate::eval::using_called(module, false)? {
+            return Ok(recv.clone());
         }
-        Err(not_impl_error!(
-            "Module#using cannot be reached through a runtime send: zeo activates refinements at compile time"
+        Err(crate::dispatch::raise_error(
+            "RuntimeError",
+            "Module#using is not permitted in methods".to_string(),
         ))
     }
     // `Module#refinements` -- the `Refinement` modules THIS module's `refine`

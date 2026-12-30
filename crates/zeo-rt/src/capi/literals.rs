@@ -393,11 +393,15 @@ pub unsafe extern "C" fn zeo_rt_str_append_bytes(s: *const RubyValue, ptr: *cons
 /// interpolation UTF-8, so `"#{latin1}"` came back re-encoded and
 /// `"#{utf8}#{latin1}"` silently produced mojibake where ruby raises.
 ///
-/// A non-String `to_s` result still goes in as text. Every renderer zeo has
-/// answers UTF-8 or ASCII, so only a user `to_s` returning a differently
-/// encoded String is left flattened -- `display_with` flattens it first.
+/// An object that may have a `to_s` of its own is asked for it, and what it
+/// answers goes in as the String it is. Anything but a String falls back to
+/// the default `#<C:0x...>`, as `rb_obj_as_string_result` has it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn zeo_rt_str_append_value(s: *const RubyValue, v: *const RubyValue) -> i32 {
+pub unsafe extern "C" fn zeo_rt_str_append_value(
+    site: &'static crate::dispatch::CallSite,
+    s: *const RubyValue,
+    v: *const RubyValue,
+) -> i32 {
     super::dispatch::caught(|| {
         use zeo_abi::abi::{STATUS_OK, STATUS_SIGNAL};
         let RubyValue::Str(rs) = (unsafe { &*s }) else {
@@ -407,7 +411,17 @@ pub unsafe extern "C" fn zeo_rt_str_append_value(s: *const RubyValue, v: *const 
             crate::signal::set_pending(sig);
             STATUS_SIGNAL
         };
-        if let RubyValue::Str(other) = unsafe { &*v } {
+        // SAFETY: `v` is a live value slot, by the caller's contract.
+        let v = unsafe { &*v };
+        if let Some(digits) = crate::value::plain_digits(v, &mut [0; 20]) {
+            rs.lock().push_str(digits);
+            return STATUS_OK;
+        }
+        let asked = match crate::value::own_to_s(site, v) {
+            Ok(asked) => asked,
+            Err(sig) => return fail(sig),
+        };
+        if let RubyValue::Str(other) = asked.as_ref().unwrap_or(v) {
             // The source is copied out and its guard ended before the destination
             // is locked -- for the same-object case (`s = "x"; s << "#{s}"`),
             // where the two locks are one, and equally for two distinct strings,
@@ -425,7 +439,7 @@ pub unsafe extern "C" fn zeo_rt_str_append_value(s: *const RubyValue, v: *const 
                 }
             };
         }
-        match unsafe { &*v }.try_display_string() {
+        match v.try_display_string() {
             Ok(text) => {
                 rs.lock().push_str(&text);
                 STATUS_OK

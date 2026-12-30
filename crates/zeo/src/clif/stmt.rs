@@ -274,11 +274,12 @@ fn lower_tail_expr(fx: &mut Fx, tail: NodeId) -> CResult<super::operand::Operand
             Ok(ownership::read_local(fx, &name).expect("just assigned"))
         }
         HirNode::While { .. } | HirNode::For { .. } | HirNode::Loop { .. } => loop_value(fx, tail),
+        // `raise` answers when the class has one of its own.
+        HirNode::Raise(..) => super::expr::lower_expr(fx, tail),
         HirNode::Break(..)
         | HirNode::Next(..)
         | HirNode::Redo
         | HirNode::Retry
-        | HirNode::Raise(..)
         | HirNode::Return(..) => {
             // The jump/signal leaves this block unreachable; the nil is
             // never read.
@@ -558,8 +559,10 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
                 // from the method: the block became the method, so there is
                 // no yielding call left to break out of, and CRuby's rule
                 // for a block-turned-method is the lambda one.
-                if fx.define_method_body
-                    && let Some((out, ret_ok)) = fx.ret.or(fx.block_next.map(|(out, b)| (Dest::Mem(out), b)))
+                // A lambda's own body follows it too.
+                if (fx.define_method_body || fx.ret.is_some())
+                    && let Some((out, ret_ok)) =
+                        fx.ret.or(fx.block_next.map(|(out, b)| (Dest::Mem(out), b)))
                 {
                     if fx.ensure_depth != 0 {
                         return signal_jump(fx, value, zeo_abi::abi::SignalKind::Next);
@@ -574,8 +577,8 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
                     fx.continue_unreachable();
                     return Ok(());
                 }
-                // In an escaping block, `break` arms the Break signal the
-                // send-site's catch_break receives.
+                // In a block, `break` arms the Break signal that ends the
+                // call the block was written at (`blocks::catch_break`).
                 if fx.block_next.is_some() {
                     let op = match value {
                         Some(v) => lower_expr(fx, v)?,
@@ -722,6 +725,19 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
             fx.b.switch_to_block(ctl.end);
             Ok(())
         }
+        // Ruby takes it only in a block, and the block was inlined here.
+        HirNode::Return(value) if fx.is_class_body => {
+            if let Some(value) = *value {
+                let op = lower_expr(fx, value)?;
+                ownership::discard(fx, op);
+            }
+            let cid = i64::from(zeo_abi::LOCAL_JUMP_ERROR_CLASS.0);
+            let cid = fx.b.ins().iconst(types::I32, cid);
+            let (mptr, mlen) = super::expr::rodata_name(fx, "unexpected return");
+            let status = fx.call_status("zeo_rt_raise_error", &[cid, mptr, mlen]);
+            fx.fallible(status);
+            Ok(())
+        }
         HirNode::Return(value) => {
             let value = *value;
             // A top-level `return` inside a SPLICED file ends that FILE:
@@ -825,29 +841,8 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
                 None,
             )
         }
-        HirNode::Raise(args, cause) => {
-            // `raise ..., cause: c`: the cause is explicit, so the automatic
-            // `$!` chaining the row does is skipped and the runtime builds,
-            // causes and stamps the exception in one entry.
-            if let crate::hir::RaiseCause::Explicit(node) = cause {
-                let (args, node) = (args.clone(), *node);
-                let elems: Vec<ArrayElem> = args.iter().map(|&a| ArrayElem::Single(a)).collect();
-                let argv = super::call::build_argv(fx, stmt, &elems)?;
-                let cause_op = super::expr::lower_expr(fx, node)?;
-                let cause_ptr = ownership::borrow_ptr(fx, &cause_op);
-                if cause_op.owned() {
-                    ownership::pool_owned(fx, cause_ptr, cause_op.tag());
-                }
-                let argc = fx.b.ins().iconst(fx.em.ptr, args.len() as i64);
-                let status =
-                    fx.call_status("zeo_rt_raise_with_explicit_cause", &[argv, argc, cause_ptr]);
-                fx.fallible(status);
-                return Ok(());
-            }
-            let elems: Vec<ArrayElem> = args.iter().map(|&a| ArrayElem::Single(a)).collect();
-            // `raise` IS `Kernel#raise` -- the builtin row constructs,
-            // stamps, and signals; the Ok arm is unreachable.
-            let op = super::call::implicit_send(fx, stmt, "raise", &elems)?;
+        HirNode::Raise(..) => {
+            let op = super::expr::lower_expr(fx, stmt)?;
             ownership::discard(fx, op);
             Ok(())
         }
@@ -1076,6 +1071,13 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
         // the site resolves it and fills its activation slot. Every call
         // site the `using` covers reads that slot -- which outlives the
         // call, so a `def` written after it here still sees the refinement.
+        // A compile-time `using` rewrote the calls it covers and runs nothing.
+        HirNode::Using(_)
+            if fx.eval_mode.is_none()
+                && fx.an.compiler.activations.iter().any(|a| a.marker == stmt) =>
+        {
+            Ok(())
+        }
         HirNode::Using(module) if fx.eval_mode.is_some() => {
             let module = module.clone();
             let Some(slot) = fx.an.compiler.eval_activation_slot(stmt) else {
@@ -1858,7 +1860,7 @@ pub(crate) fn stamp_call_line(fx: &mut Fx, site: NodeId) {
     }
     fx.prev_line = Some(line);
     let v = fx.b.ins().iconst(types::I32, i64::from(line));
-    super::frames::emit_set_line(fx, v);
+    super::frames::emit_untraced_line(fx, v);
 }
 
 /// The line `body`'s first statement would stamp, claimed for the frame push
@@ -1869,8 +1871,11 @@ pub(crate) fn stamp_call_line(fx: &mut Fx, site: NodeId) {
 pub(super) fn claim_first_line(fx: &mut Fx, body: &[NodeId], file: &str) -> Option<u32> {
     let &first = body.first()?;
     if fx.em.cov_active
-        || fx.skip_line_stamps
-        || matches!(fx.an.compiler.hir[first], HirNode::FileEnd(_))
+        || fx.first_line_untraced
+        || matches!(
+            fx.an.compiler.hir[first],
+            HirNode::FileEnd(_) | HirNode::Begin { .. }
+        )
         || fx
             .an
             .compiler
@@ -1905,11 +1910,11 @@ pub(super) fn stamp_line(fx: &mut Fx, stmt: NodeId) {
         let loc = debug.srcloc(&file, line);
         fx.b.set_srcloc(loc);
     }
-    // An ENDLESS def's body carries no line trace in ruby, so it stamps none
-    // here either -- the DWARF row above still describes it.
-    if fx.skip_line_stamps {
+    // A `begin` is no statement of its own in ruby: what is in it reports.
+    if matches!(fx.an.compiler.hir[stmt], HirNode::Begin { .. }) {
         return;
     }
+    let untraced = std::mem::take(&mut fx.first_line_untraced);
     if fx.prev_line == Some(line) && fx.prev_file.as_deref() == Some(file.as_str()) {
         return;
     }
@@ -1928,6 +1933,10 @@ pub(super) fn stamp_line(fx: &mut Fx, stmt: NodeId) {
     fx.prev_line = Some(line);
     fx.prev_file = Some(file.clone());
     let v = fx.b.ins().iconst(types::I32, i64::from(line));
+    if untraced {
+        super::frames::emit_untraced_line(fx, v);
+        return;
+    }
     super::frames::emit_set_line(fx, v);
     // Line coverage's one hit per stamped statement -- a program without
     // the `require` emits nothing here at all.
@@ -1939,6 +1948,20 @@ pub(super) fn stamp_line(fx: &mut Fx, stmt: NodeId) {
         fx.call("zeo_rt_cov_line", &[fptr, flen, v]);
         fx.em.cov_lines.entry(file).or_default().insert(line);
     }
+}
+
+/// Stamp the line of a `when`, `in` or `rescue` clause whose test can raise.
+/// Ruby counts no coverage for one.
+pub(super) fn stamp_clause_line(fx: &mut Fx, span: crate::hir::Span) {
+    let Some((file, line)) = crate::analyze::source::span_location(&fx.an.compiler, span) else {
+        return;
+    };
+    if fx.prev_file.as_deref() != Some(file) || fx.prev_line == Some(line) {
+        return;
+    }
+    fx.prev_line = Some(line);
+    let v = fx.b.ins().iconst(types::I32, i64::from(line));
+    super::frames::emit_untraced_line(fx, v);
 }
 
 /// One class-body site's marker-time emission: record the declaration's

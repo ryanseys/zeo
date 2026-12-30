@@ -26,7 +26,7 @@ use io::*;
 pub(crate) use convert::{
     array_impl, complex_impl, float_impl, hash_impl, integer_impl, rational_impl, string_impl,
 };
-pub(crate) use exit::build_raise_exception;
+pub(crate) use exit::{build_raise_exception, raise_with_explicit_cause};
 pub use exit::{kernel_abort, kernel_exit, kernel_exit_bang, system_exit_status};
 pub use io::{
     kernel_format, kernel_p, kernel_pp, kernel_print, kernel_printf, kernel_puts, kernel_warn,
@@ -239,31 +239,21 @@ ruby_module! {
     module_function def "require_relative" (_recv, arg1) {
         dynamic_require_relative(arg1)
     }
-    // `main.using` inside a METHOD is ruby's RuntimeError, and it is the
-    // only way this row is reached: the compile-time rewrite covers a
-    // lexical `using`, so a call landing here came from a method body --
-    // which ruby refuses too -- or from a dynamic send, which has no
-    // lexical range to rewrite. Without the row at all, the method-body
-    // case answered `NoMethodError: undefined method 'using' for main`.
-    //
-    // A frame label starting with `<` is a genuine toplevel or class body
-    // (`<main>`, `<class:K>`); anything else is a method.
-    private def "using" hidden (_recv, _module) {
-        if crate::frames::current_frame_label().is_some_and(|l| !l.starts_with('<')) {
-            return Err(crate::dispatch::raise_error(
-                "RuntimeError",
-                "main.using is permitted only at toplevel".to_string(),
-            ));
+    // `main.using` -- see `Module#using`, whose rules these are.
+    private def "using" hidden (recv, module) {
+        if crate::eval::using_called(module, true)? {
+            return Ok(recv.clone());
         }
-        Err(crate::builtins::not_impl_error!(
-            "Kernel#using cannot be reached through a runtime send: zeo activates refinements at compile time"
+        Err(crate::dispatch::raise_error(
+            "RuntimeError",
+            "main.using is permitted only at toplevel".to_string(),
         ))
     }
     private def "pp" params "*objs" (_recv, *args, &_block) {
         kernel_pp(args)
     }
-    module_function def "warn" params "*msgs, uplevel: nil, category: nil" (_recv, *args, &_block) {
-        kernel_warn(args)
+    module_function def "warn" params "*msgs, uplevel: nil, category: nil" (recv, *args, &_block) {
+        kernel_warn(recv, args)
     }
     // Spawning a child. `system` inherits stdout/stderr and answers a
     // true/false/nil verdict; the backtick captures stdout and answers it as a
@@ -410,23 +400,25 @@ ruby_module! {
     // subclass's `initialize`), a String implies `RuntimeError`, an
     // exception OBJECT with no message raises as-is, anything else is
     // `TypeError: exception class/object expected`. A third argument is a
-    // CUSTOM backtrace and replaces the stamped one; an explicit `cause:`
-    // doesn't reach this row (kwargs ride as a trailing Hash that 2-arg
-    // shapes would misread; the automatic `$!` chaining below is what
-    // dynamic callers get).
-    module_function def "raise" | "fail"(_recv, exception?, message?, backtrace?) {
-        let args: Vec<RubyValue> = [exception, message]
-            .iter()
-            .take_while(|p| p.is_some())
-            .filter_map(|p| p.cloned())
-            .collect();
-        let exc = build_raise_exception(&args)?;
-        let exc = crate::dispatch::raise_with_cause(exc);
+    // CUSTOM backtrace and replaces the stamped one.
+    module_function def "raise" | "fail"(_recv, *args) {
+        let (args, cause) = crate::builtins::exception::take_cause(args);
+        crate::builtins::check_arity(args.len(), 0, Some(3))?;
+        let exc = match cause {
+            Some(_) if args.is_empty() => {
+                return Err(arg_error!("only cause is given with no arguments"));
+            }
+            Some(cause) => match raise_with_explicit_cause(&args, cause)? {
+                Signal::Raise(exc) => exc,
+                other => return Err(other),
+            },
+            None => crate::dispatch::raise_with_cause(build_raise_exception(&args)?),
+        };
         // The innermost frame's label names the method this raise is IN, and
         // that name has no call on the raise's own line. The verb does.
         crate::builtins::exception::mark_explicitly_raised(&exc, "raise");
         // After the stamp, so the custom lines WIN over the real stack.
-        if let Some(bt) = backtrace {
+        if let Some(bt) = args.get(2) {
             crate::builtins::exception::apply_custom_backtrace(&exc, bt)?;
         }
         Err(Signal::Raise(exc))
@@ -670,7 +662,7 @@ ruby_module! {
         };
         // `clone` carries the singleton class -- its methods and extended
         // modules -- where `dup` drops it (Ruby's rule).
-        crate::runtime_meta::copy_value_singletons(recv, &copy);
+        crate::runtime_meta::copy_value_singletons(recv, &copy)?;
         if freeze == Some(true) {
             copy.freeze_value()?;
         }
@@ -940,7 +932,6 @@ ruby_module! {
         loop {
             match p.call(&[]) {
                 Ok(_) => {}
-                Err(Signal::Break(v)) => return Ok(v),
                 Err(Signal::Raise(exc))
                     if crate::dispatch::is_a(exc.class_id(), zeo_abi::STOP_ITERATION_CLASS) =>
                 {
@@ -1411,6 +1402,7 @@ mod tests {
                         ParamKind::KeyReq => "keyreq",
                         ParamKind::Key => "key",
                         ParamKind::KeyRest => "keyrest",
+                        ParamKind::NoKey => "nokey",
                         ParamKind::Block => "block",
                     };
                     match n {

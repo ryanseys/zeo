@@ -179,7 +179,7 @@ ruby_class! {
         let blk = need_block!(block);
         let m = monitor_of(recv);
         m.enter()?;
-        let r = crate::catch_break(blk.call(&[]));
+        let r = blk.call(&[]);
         let _ = m.exit();
         r
     }

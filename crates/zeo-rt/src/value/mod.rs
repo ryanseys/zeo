@@ -402,6 +402,74 @@ fn ivars_to_inspect_filter(
     }
 }
 
+/// What `v` interpolates as, where that is `v`'s own `to_s` to say: the String
+/// it answered, or the default rendering when it answered something else.
+/// `None` for a value whose class alone settles how it renders.
+pub(crate) fn own_to_s(
+    site: &'static crate::dispatch::CallSite,
+    v: &RubyValue,
+) -> Result<Option<RubyValue>, crate::Signal> {
+    match v {
+        // A String subclass IS a String, whatever its `to_s` says.
+        RubyValue::Object(o) if matches!(o.builtin_payload(), Some(RubyValue::Str(_))) => {
+            return Ok(o.builtin_payload());
+        }
+        RubyValue::Object(_) | RubyValue::Class(_) => {}
+        RubyValue::Str(_) => return Ok(None),
+        _ if may_display_differently(v.class_id()) => {}
+        _ => return Ok(None),
+    }
+    let answer = crate::dispatch::send_value_cached(site, 0, v, crate::symbol::wk::to_s(), &[], None)?;
+    Ok(Some(match answer {
+        RubyValue::Str(_) => answer,
+        _ => RubyValue::Str(crate::string_new(any_to_s(v))),
+    }))
+}
+
+/// Whether the program may have given the built-in `class` a `to_s` or
+/// `inspect` of its own.
+fn may_display_differently(class: ClassId) -> bool {
+    crate::runtime_meta::class_maybe_patched(class) || crate::dispatch::has_display_reopen(class)
+}
+
+/// The digits `v` interpolates as, for an Integer that renders the built-in
+/// way. They are written into `buf`, so nothing is allocated.
+pub(crate) fn plain_digits<'b>(v: &RubyValue, buf: &'b mut [u8; 20]) -> Option<&'b str> {
+    let RubyValue::Int(n) = *v else {
+        return None;
+    };
+    if may_display_differently(INTEGER_CLASS) {
+        return None;
+    }
+    let mut rest = n.unsigned_abs();
+    let mut at = buf.len();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    std::str::from_utf8(&buf[at..]).ok()
+}
+
+/// `rb_any_to_s`: the default `#<C:0x...>`.
+pub(crate) fn any_to_s(v: &RubyValue) -> String {
+    let RubyValue::Object(o) = v else {
+        return value_object_repr(v);
+    };
+    let name = crate::dispatch::class_name(o.class_id()).unwrap_or_else(|| "Object".to_string());
+    format!(
+        "#<{name}:0x{:016x}>",
+        std::sync::Arc::as_ptr(o) as *const () as usize
+    )
+}
+
 impl RubyValue {
     /// Whether this value is another object, and so a link a release can chain
     /// through -- see [`crate::IvarCell`]'s `Drop`.
@@ -433,7 +501,20 @@ impl RubyValue {
         self.display_with(&mut recursion::Visited::default())
     }
 
-    /// The builtin-reopen probe `display_with`/`inspect_with` share: a
+    /// Whether this one value -- not its class -- was given a method `name`:
+    /// `def obj.to_s`, an `extend`, or a class's own `def self.to_s`.
+    fn has_own_method(&self, name: Symbol) -> bool {
+        match self {
+            RubyValue::Class(cid) => crate::dispatch::class_method_owner(*cid, name).is_some(),
+            _ => {
+                crate::runtime_meta::singletons_may_answer(crate::runtime_meta::is_live(), self)
+                    && crate::runtime_meta::object_has_singleton_method(self, name)
+            }
+        }
+    }
+
+    /// The probe `display_with`/`inspect_with` share: a method of this value's
+    /// own wins ([`Self::has_own_method`]), and then a builtin reopen -- a
     /// reopened `to_s`/`inspect` on a non-`Object` receiver wins over the
     /// per-variant rendering (`Object` receivers keep their own registry
     /// probe inside the match arms). The result's payload is taken directly
@@ -446,6 +527,17 @@ impl RubyValue {
         name: Symbol,
         seen: &mut recursion::Visited,
     ) -> Option<Result<String, crate::Signal>> {
+        if self.has_own_method(name) {
+            let answer = match crate::dispatch::send_value(self, name, &[], None) {
+                Ok(answer) => answer,
+                Err(sig) => return Some(Err(sig)),
+            };
+            return Some(match answer {
+                RubyValue::Str(s) => Ok(s.lock().to_utf8_lossy().into_owned()),
+                _ if name == crate::symbol::wk::to_s() => Ok(any_to_s(self)),
+                other => other.display_with(seen),
+            });
+        }
         if matches!(self, RubyValue::Object(_))
             || !crate::dispatch::has_display_reopen(self.class_id())
         {
@@ -805,8 +897,9 @@ impl RubyValue {
             // (the `display_with` arm) -- ruby keeps the two apart here.
             RubyValue::Enumerator(e) => crate::builtins::enumerator::enum_inspect(e),
             // `Bool`/`Int`/`Float`/`Proc`: `#inspect` and `#to_s` agree
-            // (or share the same placeholder approximation).
-            other => other.display_with(seen)?,
+            // (or share the same placeholder approximation) -- but are two
+            // methods, so a reopened `#to_s` is not what `#inspect` answers.
+            other => other.display_body(seen)?,
         })
     }
 

@@ -46,6 +46,19 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
     else {
         return Ok(None);
     };
+    if name == "refine"
+        && let Some(slots) = fx.an.compiler.using_slots.get(&site).copied()
+    {
+        let slot = i64::from(fx.using_base + slots.module);
+        let slot = fx.b.ins().iconst(types::I32, slot);
+        fx.call("zeo_rt_refine_slot_set", &[slot]);
+        return Ok(None);
+    }
+    if let Some(slots) = fx.an.compiler.using_slots.get(&site).copied()
+        && let [ArrayElem::Single(module)] = args.as_slice()
+    {
+        return run_time_using(fx, *module, slots).map(Some);
+    }
     let (receiver, name, args, kwargs, block, block_arg, safe) = (
         *receiver,
         name.clone(),
@@ -73,13 +86,17 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
         };
         return lower_reflect(fx, site, receiver, entry, &args, block, set).map(Some);
     }
-    // In a SNIPPET the candidates are a run-time question: the module a
-    // `using` names is a run-time constant, and what it refines lives in
-    // the running program's registry. The site carries the ACTIVATION
+    // Where a covering `using` is decided at run time -- in a SNIPPET always
+    // -- the candidates are too: the module is a value, and what it refines
+    // lives in the running program's registry. The site carries the ACTIVATION
     // SLOTS the `using`s covering it filled instead.
-    let slots = fx.an.compiler.eval_activations_at(site);
+    let slots = match fx.an.compiler.can_be_refined(&name) {
+        true => reflect_slots,
+        false => Vec::new(),
+    };
     let cands = candidates(fx, site, &name);
-    if cands.is_empty() && slots.is_empty() {
+    let symbol_block = block_arg.is_some_and(|b| refines_symbol(fx, b));
+    if cands.is_empty() && slots.is_empty() && !symbol_block {
         return Ok(None);
     }
     let set = if slots.is_empty() {
@@ -143,6 +160,128 @@ pub(crate) fn refined_call(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand>
     }))
 }
 
+/// The refinements covering the literal symbol `node` that define a method of
+/// its name, as `&:name` has to ask for them.
+fn symbol_candidates(fx: &Fx, node: NodeId) -> Option<(String, OwnedCands)> {
+    let HirNode::SymbolLit(name) = &fx.an.compiler.hir[node] else {
+        return None;
+    };
+    let slots = fx.an.compiler.eval_activations_at(node);
+    if !slots.is_empty() && fx.an.compiler.can_be_refined(name) {
+        return Some((name.clone(), OwnedCands::Slots(slots)));
+    }
+    let cands = candidates(fx, node, name);
+    (!cands.is_empty()).then(|| (name.clone(), OwnedCands::Static(cands)))
+}
+
+enum OwnedCands {
+    Static(Vec<(ClassId, ClassId, bool)>),
+    Slots(Vec<u32>),
+}
+
+fn refines_symbol(fx: &Fx, node: NodeId) -> bool {
+    symbol_candidates(fx, node).is_some()
+}
+
+/// The Proc `&:name` makes where a `using` covers it, or `None` where the
+/// ordinary conversion is right.
+pub(crate) fn symbol_proc(fx: &mut Fx, node: NodeId) -> Option<cranelift_codegen::ir::Value> {
+    let (name, cands) = symbol_candidates(fx, node)?;
+    let (cands, slots) = match &cands {
+        OwnedCands::Static(c) => (Cands::Static(c), 0),
+        OwnedCands::Slots(s) => (Cands::Slots(s), 1),
+    };
+    let (ids, n_ids) = cands.table(fx);
+    let sym = fx.sym_id(&name);
+    let slots = fx.b.ins().iconst(types::I8, slots);
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    fx.call("zeo_rt_refined_sym_proc", &[sym, ids, n_ids, slots, out]);
+    Some(out)
+}
+
+/// Whether [`refined_call`] answers the call at `site`, so that nothing may
+/// fold it first.
+pub(crate) fn covers(fx: &Fx, site: NodeId, name: &str) -> bool {
+    let compiler = &fx.an.compiler;
+    let symbol_block = match &compiler.hir[site] {
+        HirNode::Call {
+            block_arg: Some(b), ..
+        } => refines_symbol(fx, *b),
+        _ => false,
+    };
+    symbol_block
+        || compiler.using_slots.contains_key(&site)
+        || !compiler.refinements_active_at(site).is_empty()
+        || !compiler.eval_activations_at(site).is_empty()
+            && (compiler.can_be_refined(name)
+                || matches!(
+                    name,
+                    "send" | "__send__" | "public_send" | "respond_to?" | "method"
+                ))
+}
+
+/// A `using` that is a call: `self` decides what it means, and which of the
+/// site's two slots it fills.
+fn run_time_using(
+    fx: &mut Fx,
+    module: NodeId,
+    slots: crate::compiler::UsingSlots,
+) -> CResult<Operand> {
+    if fx.em.pkg.is_some() {
+        return Err(crate::diagnostics::clif::CodegenError::unsupported(
+            "a `using` that only the run time can decide, inside a package",
+            None,
+        ));
+    }
+    let op = super::expr::lower_expr(fx, module)?;
+    let module = ownership::borrow_ptr(fx, &op);
+    if op.owned() {
+        ownership::pool_owned(fx, module, op.tag());
+    }
+    let recv = fx.self_ptr.expect("self_ptr is set in the prologue");
+    let [on_module, on_main] = [slots.module, slots.main]
+        .map(|s| i64::from(fx.using_base + s))
+        .map(|s| fx.b.ins().iconst(types::I32, s));
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let status = fx.call_status(
+        "zeo_rt_using_send",
+        &[recv, module, on_module, on_main, out],
+    );
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Unknown,
+    })
+}
+
+/// Before a program's first statement: reserve its slots, and fill the ones
+/// whose activation was decided at compile time.
+pub(crate) fn reserve_slots(fx: &mut Fx) {
+    let known: Vec<(u32, ClassId)> = fx
+        .an
+        .compiler
+        .eval_activations
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| Some((i as u32, a.module?)))
+        .collect();
+    let n = fx.an.compiler.eval_activations.len();
+    if n == 0 {
+        return;
+    }
+    let n = fx.b.ins().iconst(types::I32, n as i64);
+    fx.call("zeo_rt_using_slots_ensure", &[n]);
+    for (slot, module) in known {
+        let slot = fx.b.ins().iconst(types::I32, i64::from(slot));
+        let module = fx.cid_value(module.0);
+        fx.call("zeo_rt_using_slot_fill", &[slot, module]);
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "one refined-call entry: the call's whole written shape plus the candidate set the site's `using` decided"
@@ -189,13 +328,13 @@ fn lower(
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
     let status = if splatted {
-        // `ruby2_keywords`: a marked forwarder's splat keeps a trailing
-        // hash's keyword mark, as on every other args-Array send.
-        let unmark = fx.b.ins().iconst(types::I8, i64::from(!fx.ruby2_keywords));
+        let spread =
+            fx.b.ins()
+                .iconst(types::I8, super::call::spread_of(args, kwargs));
         fx.call(
             cands.args_entry(),
             &[
-                zero_box, recv_ptr, sym, argv, unmark, kw, blk_ptr, ids_ptr, n_ids, explicit_v, out,
+                zero_box, recv_ptr, sym, argv, spread, kw, blk_ptr, ids_ptr, n_ids, explicit_v, out,
             ],
         )
     } else {

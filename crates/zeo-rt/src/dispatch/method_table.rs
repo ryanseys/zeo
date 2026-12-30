@@ -134,7 +134,7 @@ fn record(class: ClassId, name: Symbol, recv: &RubyValue) -> Option<&'static Ent
     // A unit's rows answer nothing until its file runs, and revealing them
     // patches no class -- so what the name resolves to is not settled yet.
     if REGISTRY.get().is_none()
-        || concealed::names_pending(name)
+        || concealed::name_is_pending(name)
         || !METHODS.has_room(class.0, name)
     {
         return None;
@@ -208,7 +208,7 @@ pub(super) fn record_class_fallthrough(recv: &RubyValue, name: Symbol, hit: &Fla
         registry::gated_names(ancestors_of_value(class), crate::builtins::Side::Class)
             .any(|n| n == name)
     };
-    if CLASS_FALLTHROUGH.has_room(class.0, name) && !concealed::names_pending(name) && !may_grow() {
+    if CLASS_FALLTHROUGH.has_room(class.0, name) && !concealed::name_is_pending(name) && !may_grow() {
         let public = !class_method_is_private(class, name)
             && matches!(method_vet(recv.class_id(), name), Vet::Public);
         CLASS_FALLTHROUGH.insert(class.0, name, Fallthrough { hit: *hit, public });

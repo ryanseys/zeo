@@ -414,7 +414,7 @@ fn dispatch(mut snap: Snapshot) {
         if !rtp.enabled.load(Ordering::Relaxed) {
             continue;
         }
-        match crate::catch_break(rtp.block.call(std::slice::from_ref(&tp))) {
+        match rtp.block.call(std::slice::from_ref(&tp)) {
             Ok(_) => {}
             Err(Signal::Raise(exc)) => fatal(exc),
             Err(_) => {}
@@ -434,7 +434,7 @@ fn dispatch(mut snap: Snapshot) {
             degraded_binding(&snap),
             resolve_defined_class(snap.label),
         ];
-        match crate::catch_break(hook.call(&args)) {
+        match hook.call(&args) {
             Ok(_) => {}
             Err(Signal::Raise(exc)) => fatal(exc),
             Err(_) => {}
@@ -616,7 +616,7 @@ ruby_class! {
                 if !prev {
                     register(recv);
                 }
-                let r = crate::catch_break(p.call(&[]));
+                let r = p.call(&[]);
                 if !prev {
                     unregister(recv);
                 }
@@ -639,7 +639,7 @@ ruby_class! {
                 if prev {
                     unregister(recv);
                 }
-                let r = crate::catch_break(p.call(&[]));
+                let r = p.call(&[]);
                 if prev {
                     register(recv);
                 }

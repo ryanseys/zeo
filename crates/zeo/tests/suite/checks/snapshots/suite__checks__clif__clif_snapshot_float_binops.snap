@@ -388,8 +388,8 @@ block37:
     v158 = iconst.i32 0
     v159 = stack_addr.i64 ss9
     v160 = symbol_value.i64 gv7
-    v161 = iconst.i64 40
-    v162 = iadd v160, v161  ; v161 = 40
+    v161 = iconst.i64 48
+    v162 = iadd v160, v161  ; v161 = 48
     v163 = call fn9(v162, v149, v150, v152, v153, v155, v156, v157, v158, v159)  ; v150 = 1, v153 = 4, v156 = 4, v157 = 0, v158 = 0
     brif v163, block1, block39
 

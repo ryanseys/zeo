@@ -250,7 +250,8 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                         if op.owned() {
                             ownership::pool_owned(fx, p, op.tag());
                         }
-                        let status = fx.call_status("zeo_rt_str_append_value", &[dst, p]);
+                        let site = fx.callsite_ptr(super::call::FCALL);
+                        let status = fx.call_status("zeo_rt_str_append_value", &[site, dst, p]);
                         fx.fallible(status);
                     }
                 }
@@ -311,27 +312,44 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
             }
             if_expr(fx, cond, &then_body, &else_body)
         }
-        // `raise` in VALUE position (`a = raise "x"`). Kernel#raise never
-        // returns, so its value is unreachable -- but a program that defines
-        // its OWN `raise` gets an ordinary method, and the expression has to
-        // carry what that method answered. The send below finds whichever of
-        // the two is in scope.
-        HirNode::Raise(args, crate::hir::RaiseCause::Absent) => {
-            let args = args.clone();
+        // Kernel#raise never returns, so its value is unreachable -- but a
+        // class that defines its OWN `raise` gets an ordinary method, and the
+        // expression has to carry what that method answered. The send finds
+        // whichever of the two is in scope.
+        HirNode::Raise(args, cause) => {
+            let (args, cause) = (args.clone(), cause.clone());
             let elems: Vec<ArrayElem> = args.iter().map(|&a| ArrayElem::Single(a)).collect();
-            // The statement path stamps the line before it lowers; a `raise`
-            // that ends a body reaches this arm instead and its backtrace
-            // frame would otherwise name the line above it.
+            // A `raise` that ends a body comes here without the statement
+            // path having stamped its line.
             super::stmt::stamp_line(fx, id);
-            super::call::implicit_send(fx, id, "raise", &elems)
+            let crate::hir::RaiseCause::Explicit(cause) = cause else {
+                return super::call::implicit_send(fx, id, "raise", &elems);
+            };
+            // `raise ..., cause: c` skips the automatic `$!` chaining, and the
+            // runtime builds, causes and stamps the exception in one entry.
+            let argv = super::call::build_argv(fx, id, &elems)?;
+            let cause = lower_expr(fx, cause)?;
+            let cause_ptr = ownership::borrow_ptr(fx, &cause);
+            if cause.owned() {
+                ownership::pool_owned(fx, cause_ptr, cause.tag());
+            }
+            let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
+            let argc = fx.b.ins().iconst(fx.em.ptr, args.len() as i64);
+            let ss = fx.temp_slot();
+            let out = fx.slot_addr(ss, 0);
+            let args = [self_ptr, argv, argc, cause_ptr, out];
+            let status = fx.call_status("zeo_rt_raise_with_explicit_cause", &args);
+            fx.fallible(status);
+            fx.owned_created += 1;
+            Ok(Operand::Slot {
+                ss,
+                owned: true,
+                tag: TagInfo::Unknown,
+            })
         }
         // A diverging expression in value position: the signal leaves the
         // block unreachable; the nil is never read.
-        HirNode::Break(..)
-        | HirNode::Next(..)
-        | HirNode::Redo
-        | HirNode::Raise(..)
-        | HirNode::Return(..) => {
+        HirNode::Break(..) | HirNode::Next(..) | HirNode::Redo | HirNode::Return(..) => {
             super::stmt::lower_stmt(fx, id)?;
             Ok(Operand::Nil)
         }
@@ -461,7 +479,7 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                     &params,
                     &body,
                     frame,
-                    super::blocks::MethodBody::Def,
+                    super::blocks::MethodBody::ObjectDef,
                 )?;
                 return Ok(Operand::Slot {
                     ss,
@@ -585,7 +603,7 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                 .and_then(|c| c.chain.first().copied())
                 .filter(|_| scope.is_none());
             if scope.is_none() && eval_owner.is_none() {
-                return super::consts::const_read_or_nil(fx, &name);
+                return super::consts::const_read_or_nil(fx, id, &name);
             }
             let owner_class = match scope.as_deref() {
                 Some(s) => match super::boxes::resolve_class_here(fx, s) {
@@ -627,6 +645,9 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
             lenient,
         } => {
             let (scope, name, lenient) = (*scope, name.clone(), *lenient);
+            if let Some(classes) = fx.an.compiler.hir.runtime_class_reads.get(&id).cloned() {
+                return super::consts::own_const_read(fx, &classes, &name, false);
+            }
             let op = lower_expr(fx, scope)?;
             let ptr = ownership::borrow_ptr(fx, &op);
             if op.owned() {
@@ -756,7 +777,9 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                 };
                 let ss = fx.temp_slot();
                 let out = fx.slot_addr(ss, 0);
-                let status = fx.call_status("zeo_rt_yield_args", &[blk, arr, kw, out]);
+                let spread = super::call::spread_of(fixed, &[]);
+                let spread = fx.b.ins().iconst(types::I8, spread);
+                let status = fx.call_status("zeo_rt_yield_args", &[blk, arr, spread, kw, out]);
                 fx.fallible(status);
                 fx.owned_created += 1;
                 return Ok(Operand::Slot {
@@ -1141,6 +1164,29 @@ fn lower_expr_inner(fx: &mut Fx, id: NodeId) -> CResult<Operand> {
                 *blk,
             );
             literal_block_call(fx, id, receiver, name, args, blk)
+        }
+        HirNode::Call {
+            receiver: Some(owner),
+            name,
+            args,
+            ..
+        } if let Some(&is_module) = fx.an.compiler.hir.class_reopens.get(&id) => {
+            let superclass = args.first().map(ArrayElem::node_id);
+            runtime::reopen_class(fx, *owner, &name.clone(), superclass, is_module)
+        }
+        // `def obj.x` and `class << obj`, which ask `obj` for nothing.
+        HirNode::Call {
+            receiver: Some(recv),
+            ..
+        } if fx.an.compiler.hir.singleton_reads.contains(&id) => {
+            runtime::singleton_class_read(fx, *recv)
+        }
+        HirNode::Call {
+            receiver: Some(recv),
+            args,
+            ..
+        } if let Some((name, body)) = runtime::singleton_def(&fx.an.compiler.hir, args) => {
+            runtime::install_singleton_def(fx, *recv, &name, body)
         }
         HirNode::Call {
             receiver,

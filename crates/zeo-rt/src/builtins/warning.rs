@@ -15,6 +15,31 @@ use zeo_macros::ruby_module;
 static DEPRECATED: AtomicBool = AtomicBool::new(false);
 static EXPERIMENTAL: AtomicBool = AtomicBool::new(true);
 static PERFORMANCE: AtomicBool = AtomicBool::new(false);
+static STRICT_UNUSED_BLOCK: AtomicBool = AtomicBool::new(false);
+
+/// One cell for each of [`zeo_abi::WARNING_CATEGORIES`].
+static CATEGORIES: [&AtomicBool; 4] = [
+    &DEPRECATED,
+    &EXPERIMENTAL,
+    &PERFORMANCE,
+    &STRICT_UNUSED_BLOCK,
+];
+
+fn category_cell(name: &str) -> Option<&'static AtomicBool> {
+    let at = zeo_abi::WARNING_CATEGORIES
+        .iter()
+        .position(|&c| c == name)?;
+    Some(CATEGORIES[at])
+}
+
+/// What the program's `-w` and `-W` said, before its first line runs.
+pub(crate) fn seed_flags(flags: zeo_abi::WarningFlags) {
+    let verbose = flags.verbose.map_or(RubyValue::Nil, RubyValue::Bool);
+    crate::globals::global_set(0, "$VERBOSE", verbose);
+    for (bit, cell) in CATEGORIES.iter().enumerate() {
+        cell.store(flags.categories & (1 << bit) != 0, Ordering::Relaxed);
+    }
+}
 
 /// The category argument as its flag cell -- CRuby accepts a Symbol only
 /// (a String is `TypeError`), and an unknown category is `ArgumentError:
@@ -26,26 +51,15 @@ fn category_flag(v: &RubyValue) -> Result<&'static AtomicBool, Signal> {
             crate::builtins::class_name_of(v)
         ));
     };
-    match s.name().as_str() {
-        "deprecated" => Ok(&DEPRECATED),
-        "experimental" => Ok(&EXPERIMENTAL),
-        "performance" => Ok(&PERFORMANCE),
-        other => Err(arg_error!("unknown category: {other}")),
-    }
+    let name = s.name();
+    category_cell(&name).ok_or_else(|| arg_error!("unknown category: {name}"))
 }
 
 /// Is a category on? The C API's `rb_category_warn` asks by name, because
 /// `rb_warning_category_t` is an enum over the same four categories.
 pub fn category_enabled(name: &str) -> bool {
-    match name {
-        "deprecated" => DEPRECATED.load(Ordering::Relaxed),
-        "experimental" => EXPERIMENTAL.load(Ordering::Relaxed),
-        "performance" => PERFORMANCE.load(Ordering::Relaxed),
-        // `strict_unused_block` has no cell, and CRuby leaves it off under a
-        // plain run. An unknown name is not a category and warns anyway.
-        "strict_unused_block" => false,
-        _ => true,
-    }
+    // An unknown name is not a category and warns anyway.
+    category_cell(name).is_none_or(|cell| cell.load(Ordering::Relaxed))
 }
 
 ruby_module! {
@@ -62,7 +76,7 @@ ruby_module! {
     // `Warning.categories` -- every category `Warning[]` accepts, in CRuby's
     // own order.
     def self."categories"(_recv) {
-        let names = ["deprecated", "experimental", "performance", "strict_unused_block"]
+        let names = zeo_abi::WARNING_CATEGORIES
             .into_iter()
             .map(|n| RubyValue::Symbol(Symbol::intern(n)))
             .collect();
@@ -117,18 +131,53 @@ pub(crate) fn rb_warn_at(file: &str, line: u32, msg: &str) {
     if matches!(crate::globals::global_get(0, "$VERBOSE"), RubyValue::Nil) {
         return;
     }
-    let line = format!("{file}:{line}: warning: {msg}\n");
-    let warning = zeo_abi::WARNING_MODULE;
-    let hook = Symbol::intern("warn");
-    if crate::runtime_meta::is_live() && !crate::builtins::table_was_dropped(warning)
-        || crate::dispatch::class_defines_own_class_method(warning, hook)
-    {
-        let text = RubyValue::Str(crate::string_new(line));
-        let _ = crate::dispatch::send_value(&RubyValue::Class(warning), hook, &[text], None);
-        return;
+    deliver(format!("{file}:{line}: warning: {msg}\n"));
+}
+
+/// Hand one finished line to `Warning.warn`, or to `$stderr` where nothing can
+/// have replaced it.
+fn deliver(line: String) {
+    let text = RubyValue::Str(crate::string_new(line));
+    let _ = warn_through_hook(text, None);
+}
+
+/// Call `Warning.warn`, the way ruby reaches it for a message of its own (no
+/// `category`) and for `Kernel#warn`'s. A replacement that takes one argument
+/// gets the message alone.
+pub(crate) fn warn_through_hook(
+    text: RubyValue,
+    category: Option<RubyValue>,
+) -> Result<RubyValue, Signal> {
+    let warning = RubyValue::Class(zeo_abi::WARNING_MODULE);
+    if crate::builtins::table_was_dropped(zeo_abi::WARNING_MODULE) {
+        // A program that names no `warn` carries no table to dispatch through,
+        // and has replaced nothing.
+        return warn_impl(&text, None);
     }
-    let _ =
-        crate::builtins::io::write_bytes(&crate::builtins::io::current_stderr(), line.as_bytes());
+    let hook = Symbol::intern("warn");
+    let mut args = vec![text];
+    if let Some(category) = category {
+        let name = RubyValue::Symbol(hook);
+        let method =
+            crate::dispatch::send_value(&warning, Symbol::intern("method"), &[name], None)?;
+        if crate::builtins::method::method_arity(&method) != 1 {
+            let key = RubyValue::Symbol(Symbol::intern("category"));
+            let options = crate::hash_new(vec![(key, category)]);
+            crate::hash_mark_kwargs(&options);
+            args.push(RubyValue::Hash(options));
+        }
+    }
+    crate::dispatch::send_value(&warning, hook, &args, None)
+}
+
+/// The category `Kernel#warn` was given, as a Symbol; `None` while it is off.
+pub(crate) fn enabled_category(category: &RubyValue) -> Result<Option<RubyValue>, Signal> {
+    let category = match category {
+        RubyValue::Str(_) => RubyValue::Symbol(crate::builtins::convert::to_id(category)?),
+        other => crate::builtins::convert::convert(other, "Symbol", "to_sym")?,
+    };
+    let on = category_flag(&category)?.load(Ordering::Relaxed);
+    Ok(on.then_some(category))
 }
 
 /// One category-gated notice, at its FIRST reach and never again -- CRuby's
@@ -178,8 +227,25 @@ pub(crate) fn warn_fiber_storage_experimental() {
 /// Straight to stderr, not through `Warning.warn`: in CRuby these are already
 /// out before the program could install an override.
 pub fn emit_parse_warnings(lines: &[&str]) {
-    for line in lines {
+    for line in lines.iter().filter_map(|row| shown(row)) {
         eprintln!("{line}");
+    }
+}
+
+/// The parse warnings of a source a run-time `eval` compiled, on their way out
+/// as any other warning's.
+pub fn emit_eval_warnings(rows: &[String]) {
+    for line in rows.iter().filter_map(|row| shown(row)) {
+        deliver(format!("{line}\n"));
+    }
+}
+
+/// The text of a parse warning that `$VERBOSE` lets through.
+fn shown(row: &str) -> Option<&str> {
+    let verbose = crate::globals::global_get(0, "$VERBOSE");
+    match row.strip_prefix(zeo_abi::VERBOSE_WARNING_MARK) {
+        Some(line) => matches!(verbose, RubyValue::Bool(true)).then_some(line),
+        None => (!matches!(verbose, RubyValue::Nil)).then_some(row),
     }
 }
 

@@ -44,6 +44,7 @@ pub use caches::{
     send_value_vcall_cached,
 };
 pub use check_call::check_send;
+pub(crate) use check_call::deconstruct;
 pub(crate) use classmeta::{box_of_surrogate_class, box_surrogate_class, highest_compile_time_box};
 pub use classmeta::{
     class_frozen, class_id_by_name, class_is_module, class_is_refinement, class_set_frozen,
@@ -56,12 +57,13 @@ pub use define::{
     eval_define, eval_definee, validate_alias_source, value_class,
 };
 use define::{builtin_class_row, builtin_row, builtin_row_in_chain};
-pub(crate) use errors::{MethodNameError, method_name_error};
+use errors::note_missing;
+pub(crate) use errors::{MethodNameError, method_name_error, take_missing_reason};
 pub use errors::{
     MissingReason, arity_error, coerce_raise_arg, coerce_raise_arg_with_message,
     construct_exception_value, describe_receiver, make_name_error, raise_error,
     raise_error_details, raise_error_id, raise_method_missing, raise_no_block_yield,
-    raise_stop_iteration, raise_with_cause, stamp_backtrace, wrong_arity,
+    raise_stop_iteration, raise_with_cause, wrong_arity,
 };
 pub use impls::{
     AllocatorFn, ConstructorFn, DynMethodFn, MethodFn, MethodImpl, ValueImpl, ValueMethodFn,
@@ -116,7 +118,7 @@ pub use relations::{
 use send_obj::{method_missing_or_raise, send_in_reason};
 pub use send_obj::{send, send_in};
 use send_value::class_defines_user_hook;
-pub(crate) use send_value::missing_or_raise;
+pub(crate) use send_value::{missing_or_raise, overrides_kernel};
 pub use send_value::{
     refined_method, refined_responds_to, refined_send_dynamic, refined_send_in, refinement_home,
     send_value, send_value_in, send_value_public_in, send_value_vcall_in,

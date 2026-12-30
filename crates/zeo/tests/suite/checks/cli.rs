@@ -581,3 +581,29 @@ fn link_args_on_an_in_process_run_warn_and_run() {
         .count();
     assert_eq!(warnings, 1, "stderr: {}", stderr_of(&out));
 }
+
+/// `-w` and `-W` set `$VERBOSE` and the warning categories before the first
+/// line. One program runs under each, so a cached build must not carry one
+/// run's flags into the next.
+#[test]
+fn the_warning_flags_set_verbose_and_the_categories() {
+    let program = "p [$VERBOSE, Warning[:deprecated], Warning[:experimental]]";
+    let cases: [(&[&str], &str); 8] = [
+        (&[], "[false, false, true]"),
+        (&["-w"], "[true, true, true]"),
+        (&["-W"], "[true, true, true]"),
+        (&["-W0"], "[nil, false, false]"),
+        (&["-W1"], "[false, false, true]"),
+        (&["-W:deprecated"], "[false, true, true]"),
+        (&["-W:no-experimental"], "[false, false, false]"),
+        (&["-w", "-W:no-deprecated"], "[true, false, true]"),
+    ];
+    for (flags, expected) in cases {
+        let out = zeo()
+            .args(flags)
+            .args(["-e", program])
+            .output()
+            .expect("spawn zeo");
+        assert_eq!(stdout_of(&out).trim(), expected, "with {flags:?}");
+    }
+}

@@ -299,13 +299,83 @@ pub fn using_activate(slot: u32, module: &RubyValue) -> Result<(), Signal> {
             "wrong argument type Class (expected Module)"
         ));
     }
+    using_fill(slot, *mid);
+    Ok(())
+}
+
+thread_local! {
+    /// The slots of the `using` call being made, on a module and on `main`.
+    static PENDING_USING: std::cell::Cell<Option<(u32, u32)>> =
+        const { std::cell::Cell::new(None) };
+    /// The slot of the `refine` call being made: what its block sees.
+    static PENDING_REFINE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Call `using` on `recv` the way ruby does. The method is an ordinary one, so
+/// a program that defines its own `using` runs that; ruby's own finds the
+/// site's slots here -- see [`using_called`].
+pub fn using_send(
+    recv: &RubyValue,
+    module: &RubyValue,
+    on_module: u32,
+    on_main: u32,
+) -> Result<RubyValue, Signal> {
+    // Written in a method -- a `define_method` block is one -- it activates
+    // nothing, and the method called says so.
+    if crate::frames::current_frame_label().is_some_and(names_a_body) {
+        PENDING_USING.set(Some((on_module, on_main)));
+    }
+    let result = crate::dispatch::send_value(
+        recv,
+        crate::Symbol::intern("using"),
+        std::slice::from_ref(module),
+        None,
+    );
+    PENDING_USING.set(None);
+    result
+}
+
+/// `Module#using` and `main.using`: activate `module` at the site that made
+/// the call, or answer false when no written `using` did (a `send`).
+pub fn using_called(module: &RubyValue, on_main: bool) -> Result<bool, Signal> {
+    let Some((module_slot, main_slot)) = PENDING_USING.take() else {
+        return Ok(false);
+    };
+    using_activate(if on_main { main_slot } else { module_slot }, module)?;
+    Ok(true)
+}
+
+/// The next `refine` is the one written at `slot`'s site.
+pub fn refine_slot_set(slot: u32) {
+    PENDING_REFINE.set(Some(slot));
+}
+
+/// `module` has a new refinement, whose block is about to run: activate the
+/// module there.
+pub fn refine_called(module: zeo_abi::ClassId) {
+    if let Some(slot) = PENDING_REFINE.take() {
+        using_fill(slot, module);
+    }
+}
+
+/// Whether a frame label is that of a file or a class body, or of a block in
+/// one (`<main>`, `block in <class:K>`), and not a method's.
+fn names_a_body(label: &str) -> bool {
+    label
+        .rsplit(" in ")
+        .next()
+        .is_some_and(|l| l.starts_with('<'))
+}
+
+/// Record what the module `mid` refines in `slot`.
+pub fn using_fill(slot: u32, mid: zeo_abi::ClassId) {
     // `(target, holder, singleton)`, the shape `refinement_home` matches.
     // `refine C.singleton_class` records C's SINGLETON class as the target,
     // so the pair is read back through the singleton's owner: a covered site
     // then matches a Class receiver descending from C, which is what the
     // singleton form refines.
     let candidates: Vec<(zeo_abi::ClassId, zeo_abi::ClassId, bool)> =
-        crate::dispatch::refinements_of(*mid)
+        crate::dispatch::refinements_of(mid)
             .into_iter()
             .filter_map(|holder| {
                 let (_, target) = crate::dispatch::refinement_of(holder)?;
@@ -321,7 +391,6 @@ pub fn using_activate(slot: u32, module: &RubyValue) -> Result<(), Signal> {
     if let Some(entry) = slots.get_mut(slot as usize) {
         *entry = candidates;
     }
-    Ok(())
 }
 
 /// The refinements active at one call site: every slot the `using`s
@@ -522,13 +591,10 @@ pub fn class_open(
     // bare -- `M2` written in a box is called `M2`, exactly as ruby names
     // it, and `REG_MARK_BOX_CLASS` is what keeps main from reaching it.
     let box_top = crate::boxes::box_of_surrogate_class(crate::ClassId(owner_id)).is_some();
-    let qualified = if owner_id == zeo_abi::OBJECT_CLASS.0 || box_top {
-        name.to_string()
+    let naming_owner = if box_top {
+        zeo_abi::OBJECT_CLASS.0
     } else {
-        format!(
-            "{}::{name}",
-            crate::dispatch::class_name(zeo_abi::ClassId(owner_id)).unwrap_or_default()
-        )
+        owner_id
     };
     // The `class` KEYWORD names the class and binds its constant BEFORE
     // `inherited` fires (CRuby's `rb_define_class_id_under`) -- rss's
@@ -549,13 +615,13 @@ pub fn class_open(
             unreachable!("runtime_module_new answers a Class")
         };
         mark(cid);
-        crate::runtime_meta::name_runtime_class_if_anonymous(cid, &qualified);
+        crate::constants::name_bound_class(naming_owner, name, cid);
         crate::constants::const_set(owner_id, name, val.clone());
         val
     } else {
         crate::runtime_meta::runtime_class_new_with(superclass.cloned(), None, |cid| {
             mark(cid);
-            crate::runtime_meta::name_runtime_class_if_anonymous(cid, &qualified);
+            crate::constants::name_bound_class(naming_owner, name, cid);
             crate::constants::const_set(owner_id, name, RubyValue::Class(cid));
             Ok(())
         })?
@@ -601,7 +667,14 @@ pub fn class_body(
         binding: None,
         cref_chain: &chain,
     };
-    compiler()?.eval(&req)
+    // A `return` in a block written in a class body has nowhere to land.
+    crate::signal::home_enter(None);
+    let answer = compiler().and_then(|compiler| compiler.eval(&req));
+    crate::signal::home_pop();
+    match answer {
+        Err(Signal::Return(_)) => Err(crate::builtins::local_jump_error!("unexpected return")),
+        other => other,
+    }
 }
 
 /// The evaluator the `zeo` library installs. A shape it declines raises --
@@ -757,24 +830,34 @@ pub fn load_file(src: &str, path: &str, box_id: u32) -> Result<RubyValue, Signal
 struct FileScope {
     homes: Vec<EvalHome>,
     crefs: Vec<Vec<zeo_abi::ClassId>>,
-    methods: Vec<crate::signal::ProcHome>,
+    methods: crate::signal::HomeStack,
 }
 
 impl FileScope {
     fn enter() -> FileScope {
-        FileScope {
-            homes: swap_eval_homes(Vec::new()),
-            crefs: swap_cref_stack(Vec::new()),
-            methods: crate::signal::swap_home_stack(Vec::new()),
-        }
+        let mut scope = FileScope {
+            homes: Vec::new(),
+            crefs: Vec::new(),
+            methods: Vec::new(),
+        };
+        scope.swap();
+        // Where a `return` in a block at the file's own level lands. It goes
+        // when the stack does.
+        crate::signal::home_push();
+        scope
+    }
+
+    /// Exchange what is held here with what is current.
+    fn swap(&mut self) {
+        swap_eval_homes(&mut self.homes);
+        swap_cref_stack(&mut self.crefs);
+        crate::signal::swap_home_stack(&mut self.methods);
     }
 }
 
 impl Drop for FileScope {
     fn drop(&mut self) {
-        swap_eval_homes(std::mem::take(&mut self.homes));
-        swap_cref_stack(std::mem::take(&mut self.crefs));
-        crate::signal::swap_home_stack(std::mem::take(&mut self.methods));
+        self.swap();
     }
 }
 
@@ -927,6 +1010,9 @@ pub fn eval_value_in_scope(
             label: b.label,
             box_id: b.box_id,
             cref: b.cref,
+            defines_on_singleton: std::sync::atomic::AtomicBool::new(
+                b.defines_on_singleton.load(std::sync::atomic::Ordering::Relaxed),
+            ),
             frozen: std::sync::atomic::AtomicBool::new(false),
         };
         &implicit
@@ -981,7 +1067,11 @@ pub fn eval_with_binding(
         binding: Some(b),
         cref_chain: &[],
     };
-    compiler()?.eval(&req)
+    let run = || compiler()?.eval(&req);
+    if b.defines_on_singleton.load(std::sync::atomic::Ordering::Relaxed) {
+        return crate::runtime_meta::with_singleton_definee(&b.self_val, run);
+    }
+    run()
 }
 
 /// `Zeo::Eval.prepare` -- the async twin of [`eval_with_binding`]: the

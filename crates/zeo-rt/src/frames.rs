@@ -704,6 +704,17 @@ pub(crate) fn synthetic_c_frame_pop_raw(pushed: bool) {
 /// whose source line differs from the previous statement's.
 #[inline]
 pub fn set_line(line: u32) {
+    set_line_untraced(line);
+    #[cfg(feature = "ext-tracepoint")]
+    if crate::ext::tracepoint::tracing() {
+        crate::ext::tracepoint::fire_line(line);
+    }
+}
+
+/// [`set_line`] for the line of an expression inside a statement, which a
+/// backtrace reports and a `TracePoint` does not.
+#[inline]
+pub fn set_line_untraced(line: u32) {
     STACK.with(|s| {
         let top = s.top.get();
         if top != s.base.get() {
@@ -711,10 +722,6 @@ pub fn set_line(line: u32) {
             unsafe { (*top.sub(1)).line = line };
         }
     });
-    #[cfg(feature = "ext-tracepoint")]
-    if crate::ext::tracepoint::tracing() {
-        crate::ext::tracepoint::fire_line(line);
-    }
 }
 
 /// The innermost frame, copied out -- `TracePoint`'s `:raise` event derives

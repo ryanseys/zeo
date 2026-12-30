@@ -732,6 +732,7 @@ fn no_str() -> abi::Str {
 fn empty_desc(toplevel: abi::UnitFn) -> abi::ProgramDesc {
     abi::ProgramDesc {
         abi_version: abi::ABI_VERSION,
+        warning_flags: zeo_abi::WarningFlags::default().bits(),
         classes: std::ptr::null(),
         n_classes: 0,
         obj_rows: std::ptr::null(),
@@ -941,6 +942,7 @@ fn bind_desc(nreq: u32, nopt: u32, npost: u32, rest: u8, kwrest: u8) -> abi::Par
         kwrest,
         no_keywords: 0,
         implicit_rest: 0,
+        ruby2_keywords: 0,
         kws: std::ptr::null(),
         n_kws: 0,
         name: abi_str("m"),

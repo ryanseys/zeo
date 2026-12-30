@@ -388,10 +388,5 @@ pub(super) fn send_walking_in(
             return r;
         }
     }
-    Err(raise_method_missing(
-        recv,
-        name.name_str(),
-        args,
-        MissingReason::Super,
-    ))
+    missing_or_raise(recv, name, args, block, MissingReason::Super)
 }

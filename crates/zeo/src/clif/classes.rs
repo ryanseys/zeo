@@ -48,7 +48,6 @@ pub(crate) struct ObjMethodSpec {
     /// `Method#original_name`; `None` for an ordinary `def`.
     pub alias_of: Option<String>,
     pub has_blk: bool,
-    pub ruby2_keywords: bool,
     pub dyn_ivars: bool,
     /// The class the `def` was WRITTEN in (a module method keeps the
     /// module) -- where its `super` resumes.
@@ -107,7 +106,6 @@ pub(crate) struct CmMethodSpec {
     /// `Method#original_name`; `None` for an ordinary `def`.
     pub alias_of: Option<String>,
     pub has_blk: bool,
-    pub ruby2_keywords: bool,
     /// `true` = `tramp` names an already-compiled body (a merged package's
     /// exported class-method trampoline); nothing is compiled here, the
     /// row simply points at it.
@@ -130,7 +128,6 @@ pub(crate) struct RedefSpec {
     pub body_fn: cranelift_module::FuncId,
     pub hir_params: crate::hir::Params,
     pub has_blk: bool,
-    pub ruby2_keywords: bool,
     /// `def self.x` rather than `def x`. The body's `self` is the class, and
     /// the install writes the class-method side of the overlay.
     pub singleton: bool,
@@ -161,7 +158,6 @@ pub(crate) struct ModMethodSpec {
     /// `Method#original_name`; `None` for an ordinary `def`.
     pub alias_of: Option<String>,
     pub has_blk: bool,
-    pub ruby2_keywords: bool,
     pub dyn_ivars: bool,
     /// The class the `def` was WRITTEN in (a module method keeps the
     /// module) -- where its `super` resumes.
@@ -423,6 +419,14 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
     let mut sst: Vec<(u32, u32, String, cranelift_module::FuncId)> = Vec::new();
     let mut alias_rows: Vec<(u32, String, String, bool, u32, bool)> = Vec::new();
     let mut conceal: Vec<u32> = Vec::new();
+    // The methods of a reopened class that appear at their own line.
+    let positional: crate::compiler::FSet<(crate::compiler::ClassId, &str)> = compiler
+        .positional_reveals
+        .iter()
+        .filter(|(_, _, class_side, _)| !class_side)
+        .map(|(cid, name, _, _)| (*cid, name.as_str()))
+        .collect();
+    let waits = |class, name: &str| positional.contains(&(class, name));
     let mut singleton_surrogates: Vec<(u32, u32)> = Vec::new();
     let mut redefs: Vec<RedefSpec> = Vec::new();
     let mut set_ancestors: Vec<(u32, Vec<u32>)> = Vec::new();
@@ -745,7 +749,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                         body_fn: None,
                         hir_params: p.clone(),
                         has_blk,
-                        ruby2_keywords: scope.ruby2_keywords,
                         shared: true,
                     });
                 } else {
@@ -764,7 +767,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                         body_fn: shared,
                         hir_params: p.clone(),
                         has_blk,
-                        ruby2_keywords: scope.ruby2_keywords,
                         shared: true,
                     });
                 }
@@ -827,7 +829,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                     body_fn: Some(body_fn),
                     hir_params: p.clone(),
                     has_blk,
-                    ruby2_keywords: scope.ruby2_keywords,
                     shared: false,
                 });
             } else {
@@ -847,7 +848,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                     body_fn,
                     hir_params: p.clone(),
                     has_blk,
-                    ruby2_keywords: scope.ruby2_keywords,
                     shared: false,
                 });
             }
@@ -916,7 +916,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                 body_fn,
                 hir_params: p.clone(),
                 has_blk,
-                ruby2_keywords: scope.ruby2_keywords,
                 shared: false,
             });
             cm_def_tramps.push((entry.def, tramp));
@@ -1015,7 +1014,8 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                         kw_direct: layout.kw_direct.clone(),
                         has_blk,
                         reopen_flagged: false,
-                        concealed: scope.unit.is_some(),
+                        concealed: scope.unit.is_some()
+                            || waits(scope.defining_class, &scope.name),
                     },
                 );
             }
@@ -1289,7 +1289,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                     body_fn,
                     hir_params: p.clone(),
                     has_blk,
-                    ruby2_keywords: scope.ruby2_keywords,
                     shared: false,
                 });
             }
@@ -1391,7 +1390,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                     body_fn: None,
                     hir_params: p.clone(),
                     has_blk,
-                    ruby2_keywords: scope.ruby2_keywords,
                     shared: true,
                 });
                 continue;
@@ -1507,7 +1505,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                     body_fn: None,
                     hir_params: p.clone(),
                     has_blk,
-                    ruby2_keywords: scope.ruby2_keywords,
                     shared: true,
                 });
                 continue;
@@ -1574,7 +1571,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                     body_fn: body_fn.expect("module-subclass accessors run as bodies"),
                     hir_params: p.clone(),
                     has_blk,
-                    ruby2_keywords: scope.ruby2_keywords,
                     shared: false,
                 });
                 continue;
@@ -1600,8 +1596,10 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                         has_blk,
                         reopen_flagged: false,
                         // A body a unit wrote exists only once that file runs,
-                        // so its call sites keep dispatch.
-                        concealed: scope.unit.is_some(),
+                        // and one in a reopened class once its line has, so
+                        // their call sites keep dispatch.
+                        concealed: scope.unit.is_some()
+                            || waits(scope.defining_class, &mname),
                     },
                 );
             }
@@ -1622,7 +1620,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                 body_fn,
                 hir_params: p.clone(),
                 has_blk,
-                ruby2_keywords: scope.ruby2_keywords,
                 shared: false,
             });
         }
@@ -1720,7 +1717,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                     body_fn,
                     hir_params: p.clone(),
                     has_blk,
-                    ruby2_keywords: scope.ruby2_keywords,
                     shared: false,
                 });
             }
@@ -1778,7 +1774,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                     body_fn: tramp,
                     hir_params: scope.params.clone(),
                     has_blk: scope.needs_block_param(),
-                    ruby2_keywords: scope.ruby2_keywords,
                     shared: true,
                 });
                 continue;
@@ -1835,7 +1830,6 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                 body_fn,
                 hir_params: p.clone(),
                 has_blk,
-                ruby2_keywords: scope.ruby2_keywords,
                 shared: false,
             });
         }
@@ -2016,7 +2010,6 @@ fn collect_redef_scopes(
             body_fn,
             hir_params: p.clone(),
             has_blk,
-            ruby2_keywords: scope.ruby2_keywords,
             singleton,
             defining_class: scope.lexical_home.unwrap_or(scope.defining_class),
             lexical_home: scope.lexical_home,
@@ -2112,7 +2105,6 @@ fn emit_singleton_super_targets(
             body_fn,
             hir_params: p.clone(),
             has_blk,
-            ruby2_keywords: scope.ruby2_keywords,
             shared: false,
         });
     }

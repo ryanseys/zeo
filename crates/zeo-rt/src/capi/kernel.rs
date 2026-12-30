@@ -114,7 +114,7 @@ pub unsafe extern "C" fn zeo_rt_eval_value_in_scope_argv(
 pub unsafe extern "C" fn zeo_rt_eval_home_push(
     blk: *const RubyValue,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     defining: u32,
     name: u32,
@@ -126,9 +126,7 @@ pub unsafe extern "C" fn zeo_rt_eval_home_push(
     let zsuper = match unsafe { args.as_ref() } {
         Some(RubyValue::Array(a)) => {
             let mut full: Vec<RubyValue> = a.lock().iter().cloned().collect();
-            if unmark != 0 {
-                crate::value::collections::unmark_kwargs_tail(&mut full);
-            }
+            super::dispatch::settle_spread(&mut full, spread);
             if let Some(kw @ RubyValue::Hash(h)) = unsafe { kw.as_ref() }
                 && !h.lock().is_empty()
             {
@@ -241,6 +239,40 @@ pub extern "C" fn zeo_rt_using_slots_ensure(n: u32) {
     crate::eval::ensure_using_slots(n);
 }
 
+/// The `refine` called next fills activation slot `slot` for its block.
+#[unsafe(no_mangle)]
+pub extern "C" fn zeo_rt_refine_slot_set(slot: u32) {
+    crate::eval::refine_slot_set(slot);
+}
+
+/// A slot whose activation the compiler decided, filled before the program's
+/// first statement.
+#[unsafe(no_mangle)]
+pub extern "C" fn zeo_rt_using_slot_fill(slot: u32, module: u32) {
+    crate::eval::using_fill(slot, zeo_abi::ClassId(module));
+}
+
+/// A `using` the run time decides: the private method call it is, with the
+/// slots its activation fills on a module and on `main`.
+///
+/// # Safety
+/// `recv` and `module` are live values; `out` is a fresh slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_using_send(
+    recv: *const RubyValue,
+    module: *const RubyValue,
+    on_module: u32,
+    on_main: u32,
+    out: *mut RubyValue,
+) -> i32 {
+    // SAFETY: the caller's contract -- both are live values.
+    let (recv, module) = unsafe { (&*recv, &*module) };
+    status_out(
+        || crate::eval::using_send(recv, module, on_module, on_main),
+        out,
+    )
+}
+
 /// `using M` written in a snippet: fill the site's activation slot.
 ///
 /// # Safety
@@ -333,7 +365,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send_args(
     recv: *const RubyValue,
     sym: u32,
     args: *const RubyValue,
-    unmark: u8,
+    spread: u8,
     kw: *const RubyValue,
     blk: *mut RubyValue,
     slots: *const u32,
@@ -348,7 +380,7 @@ pub unsafe extern "C" fn zeo_rt_eval_refined_send_args(
     };
     let cands = crate::eval::using_candidates(slots);
     let r = || unsafe {
-        super::dispatch::with_array_args(args, unmark, kw, blk, |full, block| {
+        super::dispatch::with_array_args(args, spread, kw, blk, |full, block| {
             crate::dispatch::refined_send_in(
                 box_id,
                 &*recv,

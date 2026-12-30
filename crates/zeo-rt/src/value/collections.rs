@@ -929,6 +929,11 @@ pub struct RHashData {
     /// refuses a marked hash, `Struct#initialize` binds one by member name.
     /// Never copied by `dup`/`merge` (both rebuild via [`hash_new`]).
     pub(crate) kw_marked: bool,
+    /// Keywords a `ruby2_keywords` method collected into its `*rest`: a
+    /// call that ends in `*args` with this Hash last passes it as keywords
+    /// again. A property of the Hash, wherever it travels, where
+    /// `kw_marked` belongs to one call. Not copied by `dup`.
+    pub(crate) ruby2_keywords: bool,
 }
 
 impl RHashData {
@@ -941,6 +946,7 @@ impl RHashData {
             compare_by_identity: false,
             iterating: 0,
             kw_marked: false,
+            ruby2_keywords: false,
         }
     }
 
@@ -1174,19 +1180,47 @@ pub fn hash_mark_kwargs(h: &RHash) {
     h.lock().kw_marked = true;
 }
 
-/// Clear the keyword mark on the LAST argument, if it is a Hash -- what a
-/// SPLAT does to a trailing hash it expands.
+/// What a `*args` that ends a call passes its last element as. A splat makes
+/// a collected Hash POSITIONAL again:
 ///
-/// `def forward(*args) = sink(*args)` called as `forward(9, k: 3)` captures the
-/// caller's marked hash into `args`; passing it on through a splat makes it
-/// POSITIONAL again, so `sink` binds it to `*rest` rather than to `k:`. That is
-/// ruby's rule, and the reason `ruby2_keywords` exists to opt out of it.
+/// ```ruby
+/// def relay(*a) = sink(*a)
+/// relay(k: 1)              # sink gets the Hash, not a keyword
+/// ```
 ///
-/// Safe in place: every marked hash is built fresh by the call site that marked
-/// it, so no other reference can observe the change.
-pub fn unmark_kwargs_tail(args: &mut [RubyValue]) {
+/// unless a `ruby2_keywords` method collected it. That one goes on as
+/// keywords, in a copy, since the callee may keep what it is given.
+pub fn spread_kwargs_tail(args: &mut Vec<RubyValue>) {
+    let Some(RubyValue::Hash(h)) = args.last() else {
+        return;
+    };
+    let pairs = {
+        let mut h = h.lock();
+        h.kw_marked = false;
+        if !h.ruby2_keywords {
+            return;
+        }
+        h.values().cloned().collect::<Vec<_>>()
+    };
+    args.pop();
+    if !pairs.is_empty() {
+        let copy = hash_new(pairs);
+        hash_mark_kwargs(&copy);
+        args.push(RubyValue::Hash(copy));
+    }
+}
+
+/// The keywords of a call whose callee declares none: the trailing Hash is an
+/// ordinary argument from here on, flagged when the callee is a
+/// `ruby2_keywords` one. Safe in place, because a call site marks only a Hash
+/// it built for that call.
+pub fn settle_kwargs_tail(args: &[RubyValue], ruby2_keywords: bool) {
     if let Some(RubyValue::Hash(h)) = args.last() {
-        h.lock().kw_marked = false;
+        let mut h = h.lock();
+        if h.kw_marked {
+            h.kw_marked = false;
+            h.ruby2_keywords = ruby2_keywords;
+        }
     }
 }
 

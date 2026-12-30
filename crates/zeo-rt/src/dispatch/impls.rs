@@ -8,7 +8,7 @@ use super::*;
 /// a bare `RubyValue` -- see `Signal`'s docs for why this is fixed from the
 /// start rather than retrofitted once `break`/`raise`/non-local `return`
 /// exist. The third parameter is the call's block, if any (`None` when no
-/// block was given) -- see `signal.rs`'s `catch_break` and `clif::blocks`'
+/// block was given) -- see `clif::blocks`'
 /// docs for how a block crosses the dispatch boundary.
 pub type MethodFn = fn(&RObj, &[RubyValue], Option<RubyValue>) -> Result<RubyValue, Signal>;
 

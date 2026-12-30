@@ -58,7 +58,7 @@ current directory.
 | `--bundle-gemfile <path>` | The Gemfile whose lockfile selects versions in the store. Defaults to `BUNDLE_GEMFILE`. Needs `--gem-path`. |
 | `--report[=<path>]` | Write the `zeo-gems.json` disclosure record (default: beside the artifact). Off by default. |
 | `--enable=<features>` / `--disable=<features>` | Turn on or off what the program starts with, before its own first line: ruby's own names, comma-separated, plus `all`. `--enable-gems` is accepted too. `zeo --help` lists each feature and where this build leaves it. |
-| `-w`, `-W[0-2]`, `-W:[no-]<category>` | Accepted in Ruby's shapes. Zeo emits no warnings of its own, so they change nothing. |
+| `-w`, `-W[0-2]`, `-W:[no-]<category>` | Set `$VERBOSE` and the warning categories the program starts with, as Ruby does. A built binary keeps what it was built with. |
 | `-v`, `--version`, `-h`, `--help` | Print and stop. |
 
 ## `require` search order

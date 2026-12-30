@@ -1178,11 +1178,13 @@ function %zeo_t_Object_fib(i64, i64, i64, i64, i64) -> i32 ccall {
     sig2 = (i64, i64, i64) -> i32 ccall
     sig3 = (i64, i64, i64, i64, i32, i32) ccall
     sig4 = () ccall
+    sig5 = (i64, i64) ccall
     fn0 = colocated %zeo_m_Object_fib sig0
     fn1 = %zeo_rt_release sig1
     fn2 = %zeo_rt_wrong_arity sig2
     fn3 = %zeo_rt_frame_push sig3
     fn4 = %zeo_rt_frame_pop sig4
+    fn5 = %zeo_rt_settle_kwargs sig5
 
 block0(v0: i64, v1: i64, v2: i64, v3: i64, v4: i64):
     v5 = iconst.i64 0
@@ -1213,8 +1215,19 @@ block4:
     return v17
 
 block3:
-    v18 = call fn0(v0, v1, v4)
-    return v18
+    v18 = load.i8 notrap aligned v1
+    v19 = iconst.i8 21
+    v20 = icmp eq v18, v19  ; v19 = 21
+    brif v20, block5, block6
+
+block5 cold:
+    v21 = iconst.i64 1
+    call fn5(v1, v21)  ; v21 = 1
+    jump block6
+
+block6:
+    v22 = call fn0(v0, v1, v4)
+    return v22
 }
 
 ;; zeo_toplevel

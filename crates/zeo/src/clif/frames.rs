@@ -372,8 +372,17 @@ pub(crate) fn emit_pool_reset(fx: &mut Fx, mark: ir::Value) {
 /// to the call under the gate (the traced stamp fires `:line` events) or
 /// without a fetched header.
 pub(crate) fn emit_set_line(fx: &mut Fx, line_v: ir::Value) {
+    set_line_through(fx, "zeo_rt_set_line", line_v);
+}
+
+/// [`emit_set_line`] for a line no `TracePoint` reports.
+pub(crate) fn emit_untraced_line(fx: &mut Fx, line_v: ir::Value) {
+    set_line_through(fx, "zeo_rt_set_line_untraced", line_v);
+}
+
+fn set_line_through(fx: &mut Fx, entry: &'static str, line_v: ir::Value) {
     let Some(hot) = hot_of(fx) else {
-        fx.call("zeo_rt_set_line", &[line_v]);
+        fx.call(entry, &[line_v]);
         return;
     };
     let ind = indirect_bit(fx);
@@ -384,7 +393,7 @@ pub(crate) fn emit_set_line(fx: &mut Fx, line_v: ir::Value) {
     fx.b.ins().brif(ind, slow, &[], fast, &[]);
 
     fx.b.switch_to_block(slow);
-    fx.call("zeo_rt_set_line", &[line_v]);
+    fx.call(entry, &[line_v]);
     fx.b.ins().jump(done, &[]);
 
     fx.b.switch_to_block(fast);

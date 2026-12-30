@@ -79,7 +79,7 @@ ruby_class! {
         let blk = need_block!(block);
         let m = recv.as_mutex_unchecked();
         mutex_lock(&m).map_err(WaitFailure::signal)?;
-        let r = crate::catch_break(blk.call(&[]));
+        let r = blk.call(&[]);
         let _ = mutex_unlock(&m);
         deliver_unblocks()?;
         r

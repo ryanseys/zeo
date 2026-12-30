@@ -160,6 +160,7 @@ pub fn compile(text: &str, sidecar: &Sidecar) -> CResult<Vec<u8>> {
     reg_rows.extend(singleton_surrogate_rows(sidecar, &class_ids)?);
     let unit_rows = unit_rows(&sidecar.units, &ids)?;
     let program = statics::DescProgram {
+        warning_flags: zeo_abi::WarningFlags::from_bits(sidecar.warning_flags),
         warnings: sidecar.warnings.clone(),
         load_path: sidecar.load_path.clone(),
         n_load_path_search: sidecar.n_load_path_search,

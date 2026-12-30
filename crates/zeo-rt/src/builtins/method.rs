@@ -475,6 +475,14 @@ pub fn method_source(v: &RubyValue) -> Option<(ClassId, Symbol)> {
     None
 }
 
+/// `Method#arity`, for a caller that holds the object and may have no `Method`
+/// table to send through. A user `def` has a baked descriptor; a builtin has
+/// none, so `-1` (var-args) stays the honest catch-all there.
+pub(crate) fn method_arity(method: &RubyValue) -> i64 {
+    let m = recv_method(method);
+    crate::method_meta::arity(m.meta.as_ref(), Some(&m.recv), m.home, m.kind, m.name).unwrap_or(-1)
+}
+
 fn recv_method(recv: &RubyValue) -> &RMethod {
     let RubyValue::Object(o) = recv else {
         unreachable!("the Method table only dispatches on METHOD_CLASS receivers")
@@ -598,12 +606,7 @@ ruby_class! {
         Ok(RubyValue::Proc(b.build()))
     }
     def "arity"(recv) {
-        let m = recv_method(recv);
-        // A user `def` has a baked descriptor; a builtin has none, so `-1`
-        // (var-args) stays the honest catch-all there.
-        Ok(RubyValue::Int(
-            crate::method_meta::arity(m.meta.as_ref(), Some(&m.recv), m.home, m.kind, m.name).unwrap_or(-1),
-        ))
+        Ok(RubyValue::Int(method_arity(recv)))
     }
     def "parameters"(recv) {
         let m = recv_method(recv);
@@ -805,14 +808,18 @@ ruby_class! {
         // `alias_method :w, :x` in `B < A`, where `A` defines `x`, prints
         // `B(A)#w(x)` even though the alias itself is owned by `B`.
         let original = crate::method_meta::alias_origin(Some(&m.recv), m.home, m.kind, m.name);
-        let owner = match m.kind {
+        let source = original.and_then(|_| {
+            let definition = definition(m);
+            (definition.kind == m.kind).then_some(definition.owner)
+        });
+        let owner = source.or_else(|| match m.kind {
             MethodKind::Instance => {
                 crate::dispatch::method_owner(m.home, original.unwrap_or(m.name))
             }
             MethodKind::Singleton => {
                 crate::dispatch::class_method_owner(m.home, original.unwrap_or(m.name))
             }
-        };
+        });
         let per_object = !matches!(m.recv, RubyValue::Class(_))
             && crate::runtime_meta::object_has_singleton_method(&m.recv, m.name);
         let extended = m.kind == MethodKind::Singleton

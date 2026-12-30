@@ -751,17 +751,61 @@ pub unsafe extern "C" fn zeo_rt_const_get_cref(
     STATUS_SIGNAL
 }
 
-/// [`zeo_rt_const_get_cref`] where the innermost scope is a class only the
-/// run time knows: `class C < parent_of(x)` builds `C` when it runs, so its
-/// constants and its parent's are found through the class object itself.
-/// `ids` is the rest of the chain. `site` is null where one site may run for
-/// several classes.
+/// The ids of the classes among `classes`.
 ///
 /// # Safety
-/// The conventions of [`zeo_rt_const_get_cref`]; `class` is a live value.
+/// Each points to a live value.
+unsafe fn ids_of_classes(classes: &[*const RubyValue]) -> Vec<u32> {
+    let ids = classes.iter().filter_map(|&class| {
+        // SAFETY: the caller's contract.
+        match unsafe { &*class } {
+            RubyValue::Class(cid) => Some(cid.0),
+            _ => None,
+        }
+    });
+    ids.collect()
+}
+
+/// `defined?(NAME)` where [`zeo_rt_const_get_cref_in`] reads it.
+///
+/// # Safety
+/// The conventions of [`zeo_rt_const_get_cref_in`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_const_defined_cref_in(
+    classes: *const *const RubyValue,
+    n_classes: usize,
+    ids: *const u32,
+    n_ids: usize,
+    name: *const u8,
+    name_len: usize,
+    box_id: u32,
+) -> u8 {
+    // SAFETY: the caller's contract.
+    let (mut chain, name, rest) = unsafe {
+        (
+            ids_of_classes(std::slice::from_raw_parts(classes, n_classes)),
+            super::str_slice(name, name_len),
+            std::slice::from_raw_parts(ids, n_ids),
+        )
+    };
+    chain.extend_from_slice(rest);
+    let flags = if box_id == 0 { 0 } else { CONST_CREF_MASTER };
+    u8::from(cref_table_probe(&chain, name, flags, box_id).is_some())
+}
+
+/// [`zeo_rt_const_get_cref`] where the innermost scopes are classes only the
+/// run time knows: `class C < parent_of(x)` builds `C` when it runs, so its
+/// constants and its parent's are found through the class object itself.
+/// `ids` is the rest of the chain. One site may run for several classes, so
+/// what it holds is good for the innermost one it was filled under.
+///
+/// # Safety
+/// The conventions of [`zeo_rt_const_get_cref`]; `classes` holds `n_classes`
+/// pointers to live values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_const_get_cref_in(
-    class: *const RubyValue,
+    classes: *const *const RubyValue,
+    n_classes: usize,
     site: *const crate::constants::ConstSite,
     ids: *const u32,
     n_ids: usize,
@@ -771,31 +815,45 @@ pub unsafe extern "C" fn zeo_rt_const_get_cref_in(
     box_id: u32,
     out: *mut RubyValue,
 ) -> i32 {
-    // SAFETY: the caller's contract -- a live class value, `name_len` bytes of
+    // SAFETY: the caller's contract -- live class values, `name_len` bytes of
     // UTF-8, `n_ids` ids, and a site that is a static of the compiled program.
-    let (class, site, name_s, rest) = unsafe {
+    let (classes, site, name_s, rest) = unsafe {
         (
-            &*class,
-            site.as_ref::<'static>(),
+            std::slice::from_raw_parts(classes, n_classes),
+            &*site,
             super::str_slice(name, name_len),
             std::slice::from_raw_parts(ids, n_ids),
         )
     };
-    let mut chain = Vec::with_capacity(n_ids + 1);
-    let mut qualified = name_s.to_string();
-    if let RubyValue::Class(cid) = class {
-        chain.push(cid.0);
-        qualified = format!("{}::{name_s}", class.to_display_string());
-    }
-    chain.extend_from_slice(rest);
-    if let Some(site) = site
-        && let Some(v) = site.get(|| cref_table_probe(&chain, name_s, flags, box_id))
-    {
+    let innermost = classes.first().and_then(|&class| {
+        // SAFETY: as above.
+        match unsafe { &*class } {
+            RubyValue::Class(cid) => Some(cid.0),
+            _ => None,
+        }
+    });
+    let chain = || {
+        // SAFETY: as above.
+        let mut chain = unsafe { ids_of_classes(classes) };
+        chain.extend_from_slice(rest);
+        chain
+    };
+    if let Some(v) = site.get_for(innermost.unwrap_or(0), || {
+        cref_table_probe(&chain(), name_s, flags, box_id)
+    }) {
         super::leakcheck::created(&v);
         // SAFETY: `out` is the caller's fresh slot.
         unsafe { out.write(v) };
         return STATUS_OK;
     }
+    let chain = chain();
+    let qualified = match innermost {
+        Some(cid) => {
+            let class = RubyValue::Class(crate::ClassId(cid)).to_display_string();
+            format!("{class}::{name_s}")
+        }
+        None => name_s.to_string(),
+    };
     // SAFETY: `chain` and `qualified` outlive the call; the rest is the
     // caller's own contract passed on.
     unsafe {
@@ -911,7 +969,7 @@ pub unsafe extern "C" fn zeo_rt_raise_private_constant(
 ) -> i32 {
     let name = unsafe { super::str_slice(name, name_len) };
     let path = unsafe { super::str_slice(path, path_len) };
-    crate::signal::set_pending(Signal::Raise(crate::dispatch::stamp_backtrace(
+    crate::signal::set_pending(Signal::Raise(crate::dispatch::raise_with_cause(
         crate::dispatch::make_name_error(
             format!("private constant {path} referenced"),
             name,
@@ -1200,15 +1258,16 @@ pub unsafe extern "C" fn zeo_rt_ivar_set_dyn(
 /// A runtime `def` in expression position: install `name` on the DEFAULT
 /// DEFINEE -- the cref's, unless an `*_eval`/`Class.new` on the stack
 /// replaced it, which only the runtime can say, so both candidates go.
-/// `private` marks the top-level rule (a bare top-level `def` is a private
-/// instance method of `Object`). The value is the method-name Symbol.
+/// `place` marks the top-level rule (a bare top-level `def` is a private
+/// instance method of `Object`) and a `def` nested in a method the run time
+/// installed. The value is the method-name Symbol.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_define_in_default_definee(
     cref: *const RubyValue,
     slf: *const RubyValue,
     name: u32,
     body: *mut RubyValue,
-    private: u8,
+    place: u8,
     body_vis: u8,
     out: *mut RubyValue,
 ) -> i32 {
@@ -1228,7 +1287,7 @@ pub unsafe extern "C" fn zeo_rt_define_in_default_definee(
             unsafe { &*slf },
             crate::Symbol::from_u32(name),
             body,
-            private != 0,
+            place,
             body_vis,
         ),
         out,
@@ -1283,6 +1342,47 @@ pub unsafe extern "C" fn zeo_rt_eval_class_open(
         || crate::eval::class_open(unsafe { &*owner }, name, superclass, is_module != 0),
         out,
     )
+}
+
+/// `def recv.name`: install `body` on `recv`'s singleton class. No send, so a
+/// `BasicObject` takes it, and a `define_singleton_method` of the program's
+/// own is not called.
+///
+/// # Safety
+///
+/// `recv` and `body` are live values the caller keeps, and `out` is a free
+/// value slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_define_singleton(
+    recv: *const RubyValue,
+    name: u32,
+    body: *const RubyValue,
+    out: *mut RubyValue,
+) -> i32 {
+    // SAFETY: both are live, by this function's contract.
+    let (recv, body) = unsafe { (&*recv, &*body) };
+    super::dispatch::status_out(
+        || {
+            let body = crate::runtime_meta::coerce_method_body(Some(body), &None)?;
+            crate::runtime_define_singleton_method(recv, crate::Symbol::from_u32(name), body)
+        },
+        out,
+    )
+}
+
+/// The singleton class a `class << recv` opens, with no send.
+///
+/// # Safety
+///
+/// `recv` is a live value, and `out` is a free value slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_singleton_class(
+    recv: *const RubyValue,
+    out: *mut RubyValue,
+) -> i32 {
+    // SAFETY: `recv` is live, by this function's contract.
+    let recv = unsafe { &*recv };
+    super::dispatch::status_out(|| crate::runtime_meta::runtime_singleton_class(recv), out)
 }
 
 /// Run a `class`/`module` BODY written inside a run-time `eval` -- one more

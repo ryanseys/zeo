@@ -141,10 +141,10 @@ pub(crate) struct Fx<'e, 'f> {
     /// [`Fx::gates_base`]'s twin for the patched-class bitmap.
     pub patched_bits_gv: Option<ir::GlobalValue>,
     pub prev_line: Option<u32>,
-    /// This body stamps no line at all: an ENDLESS def, whose body ruby
-    /// compiles with no line trace (see [`crate::hir::NodeFlag::ENDLESS_DEF`]).
-    /// The DWARF rows are still written -- only the run-time stamp goes.
-    pub skip_line_stamps: bool,
+    /// The next statement's line is for backtraces alone: an ENDLESS def,
+    /// whose expression ruby compiles with no line trace (see
+    /// [`crate::hir::NodeFlag::ENDLESS_DEF`]).
+    pub first_line_untraced: bool,
     /// The stamped statement's FILE, tracked beside `prev_line` for line
     /// coverage: a statement that begins a spliced file is what marks the
     /// file covered.
@@ -159,6 +159,8 @@ pub(crate) struct Fx<'e, 'f> {
     /// is the class object's own ivar (a civar site, not lowered yet) and
     /// an implicit send resolves through the singleton chain.
     pub self_is_class: bool,
+    /// Lowering a `class`/`module` body, which no `return` can end.
+    pub is_class_body: bool,
     /// This body's owner is NATIVE-BACKED (an exception subclass): ivars
     /// are name-keyed at runtime, not compiled slots.
     pub dyn_ivars: bool,
@@ -182,10 +184,19 @@ pub(crate) struct Fx<'e, 'f> {
     /// the analyzer could not register), so its defining class is minted
     /// at run time and a `super` reads it off the method-frame stack.
     pub runtime_method_body: bool,
+    /// This body belongs to a `def` the run time installed, itself or through
+    /// blocks: a further `def` here goes on that method's class.
+    pub in_runtime_def: bool,
+    /// This body is inside a `def obj.x`, so a `def` here is not a top-level
+    /// one, which would be private.
+    pub in_object_def: bool,
     /// ...and it came from a literal `define_method`, where ruby refuses
     /// a BARE `super` at dispatch: a block-shaped body has no parameter
     /// list to forward from, so ruby raises rather than guessing.
     pub define_method_body: bool,
+    /// A block with a `break` was just built for the call being emitted, which
+    /// is entered; its landing leaves it (`blocks::catch_break`).
+    pub entered_call: bool,
     /// This scope's `self` is only known at run time -- a runtime-installed
     /// method body, or a block `instance_eval`/`instance_exec` re-homes. The
     /// class a `protected` check compares against is then whatever `self`
@@ -270,9 +281,6 @@ pub(crate) struct Fx<'e, 'f> {
     pub drain_temps: bool,
     pub owned_created: usize,
     pub owned_consumed: usize,
-    /// The enclosing `def` carries the `ruby2_keywords` directive: a splat
-    /// forwarding its `*rest` keeps the keyword mark on a trailing hash.
-    pub ruby2_keywords: bool,
     /// Inside a block fn: the BODY head `redo` jumps to. Past the bindings,
     /// because ruby does not re-yield -- the parameters and block-locals
     /// keep whatever the body assigned to them.
@@ -321,11 +329,12 @@ impl<'e, 'f> Fx<'e, 'f> {
             bases_gv: None,
             patched_bits_gv: None,
             prev_line: None,
-            skip_line_stamps: false,
+            first_line_untraced: false,
             prev_file: None,
             self_ptr: None,
             method_class: None,
             self_is_class: false,
+            is_class_body: false,
             dyn_ivars: false,
             defining_class: None,
             lexical_home: None,
@@ -333,7 +342,10 @@ impl<'e, 'f> Fx<'e, 'f> {
             method_name: None,
             method_params: None,
             runtime_method_body: false,
+            in_runtime_def: false,
+            in_object_def: false,
             define_method_body: false,
+            entered_call: false,
             self_is_dynamic: false,
             eval_cref: None,
             flip_flop_base: 0,
@@ -356,7 +368,6 @@ impl<'e, 'f> Fx<'e, 'f> {
             drain_temps: false,
             owned_created: 0,
             owned_consumed: 0,
-            ruby2_keywords: false,
             block_redo: None,
             entry,
             deferred_zero: Vec::new(),

@@ -23,9 +23,11 @@ mod def_guards;
 mod directives;
 mod runtime_class;
 mod singleton;
+mod usings;
 pub(crate) use def_guards::*;
 pub(crate) use runtime_class::*;
 pub(crate) use singleton::*;
+pub(crate) use usings::*;
 
 /// Lowers the branch a statically-folded class-body `if`/`unless` selected --
 /// a `StatementsNode` (the `then`/`unless` body), an `ElseNode` (a final
@@ -455,6 +457,33 @@ pub(crate) fn lower_params(
         }
     };
 
+    let (mut required, mut optional, mut rest, mut post) = (required, optional, rest, post);
+    let (mut keyword_rest, mut block) = (keyword_rest, block);
+    // `_` may be given twice. Its name reads the first; the others keep a slot
+    // of their own, which a bare `super` passes on.
+    let mut taken: Vec<String> = Vec::new();
+    let mut claim = |slot: &mut String| {
+        if slot.starts_with('_') && !slot.starts_with("__") && taken.contains(slot) {
+            *slot = crate::hir::repeated_param_slot(taken.len(), slot);
+        }
+        taken.push(slot.clone());
+    };
+    required.iter_mut().for_each(&mut claim);
+    for (slot, default) in &mut optional {
+        let name = slot.clone();
+        claim(slot);
+        if *slot != name {
+            // A default is an assignment to the name, not to the slot.
+            let write = hir.push(HirNode::LocalWrite(name, *default));
+            let nil = hir.push(HirNode::NilLit);
+            *default = hir.push(HirNode::Seq(vec![write, nil]));
+        }
+    }
+    rest.iter_mut().flatten().for_each(&mut claim);
+    post.iter_mut().for_each(&mut claim);
+    keyword_rest.iter_mut().flatten().for_each(&mut claim);
+    block.iter_mut().flatten().for_each(&mut claim);
+
     Ok(Params {
         required,
         destructures,
@@ -465,6 +494,7 @@ pub(crate) fn lower_params(
         keywords,
         keyword_rest,
         no_keywords,
+        ruby2_keywords: false,
         block,
         // Filled in by `lower_block_like_params` for a block: prism keeps
         // `|x; sum|`'s locals on the BlockParametersNode, not here on the
@@ -516,72 +546,6 @@ fn refine_target(node: &Node<'_>) -> Option<(String, bool)> {
         b"class" => Some(("Class".to_string(), false)),
         _ => None,
     }
-}
-
-/// `using M` in any position: `Some(node)` once the shape matched -- no
-/// receiver, one bare constant argument. Anything else answers `None` and
-/// falls through to an ordinary call, which is a clean rejection later if
-/// nothing else defines `using`.
-pub(crate) fn lower_using(
-    result: &ParseResult,
-    hir: &mut Hir,
-    node: &Node<'_>,
-    name: &str,
-    call: &ruby_prism::CallNode<'_>,
-) -> PResult<Option<Vec<NodeId>>> {
-    // A `using` inside a `def` activates nothing: ruby raises "main.using
-    // is permitted only at toplevel" when the method runs. So it stays the
-    // ordinary receiverless send, which the runtime's own `Module#using`
-    // answers with exactly that.
-    if name != "using" || call.receiver().is_some() || hir.is_in_def_body() {
-        return Ok(None);
-    }
-    let arg_list: Vec<_> = call
-        .arguments()
-        .map(|a| a.arguments().iter().collect())
-        .unwrap_or_default();
-    let [arg] = arg_list.as_slice() else {
-        return Ok(None);
-    };
-    if let Ok(module) = constant_path_name(arg) {
-        hir.push_span(crate::lower::span_of(hir, node));
-        let id = hir.push(HirNode::Using(module));
-        hir.pop_span();
-        return Ok(Some(vec![id]));
-    }
-    // `using Module.new { refine C do ... end }` -- irb's shape, and the only
-    // way to activate a refinement over a class chosen where no constant
-    // names the module. The anonymous module becomes an ordinary
-    // compile-time module under an unwritable `#using:`-prefixed name (the
-    // refinement-holder convention: claims no constant, `Module#name` stays
-    // nil), so the whole existing rewrite -- holder registration, byte-range
-    // activation, refined call sites -- applies unchanged.
-    if let Some(mcall) = arg.as_call_node()
-        && String::from_utf8_lossy(mcall.name().as_slice()) == "new"
-        && mcall
-            .receiver()
-            .and_then(|r| {
-                r.as_constant_read_node()
-                    .map(|c| c.name().as_slice().to_vec())
-            })
-            .is_some_and(|n| n == b"Module")
-        && let Some(block) = mcall.block().and_then(|b| b.as_block_node())
-    {
-        let span = crate::lower::span_of(hir, node);
-        let anon = format!("#using:{}", span.start);
-        let body = lower_class_body(result, hir, block.body(), None, Some(&anon))?;
-        hir.push_span(span);
-        let def = hir.push(HirNode::ClassDef {
-            name: anon.clone(),
-            superclass: None,
-            body,
-            is_module: true,
-        });
-        let using = hir.push(HirNode::Using(anon));
-        hir.pop_span();
-        return Ok(Some(vec![def, using]));
-    }
-    Ok(None)
 }
 
 /// Records where the body of a `class`, `module` or `class << self` written in
@@ -1181,13 +1145,14 @@ fn lower_class_body_statement(
         // through the per-object desugar would install them on a runtime
         // singleton the compile-time tables never see. Same rule (and same
         // reason) as `def HTTP.version_1_2` -- see `lower::names_enclosing_class`.
-        let is_self = singleton.expression().as_self_node().is_some()
-            || crate::lower::names_enclosing_class(hir, &singleton.expression());
+        let is_self = (singleton.expression().as_self_node().is_some()
+            || crate::lower::names_enclosing_class(hir, &singleton.expression()))
+            && !hir.is_in_runtime_class_body();
         if !is_self {
             // `class << obj` on a NON-`self` receiver: each `def` in
             // the body is a per-object singleton method (see
-            // `desugar_singleton_class_defs`).
-            out.extend(desugar_singleton_class_defs(result, hir, &singleton)?);
+            // `lower_singleton_class`).
+            out.push(lower_singleton_class(result, hir, &singleton)?);
             return Ok(());
         }
         // A `class << self` among the statements of ANOTHER `class << self`
@@ -1708,6 +1673,13 @@ pub(crate) fn try_lower_definition(
                 .map(Some);
         }
         let name = constant_path_name(&class.constant_path())?;
+        // A superclass restated over a class the run time made is checked there.
+        let restates = class.superclass().is_some() && reopens_a_runtime_class(hir, &name);
+        if is_removable(hir, &name) || restates {
+            let superclass = class.superclass();
+            let superclass = superclass.as_ref();
+            return lower_runtime_class(result, hir, &name, superclass, class.body()).map(Some);
+        }
         // A superclass that isn't a constant path (`class Point <
         // Struct.new(:x, :y)`) names a class that only comes into existence at
         // RUN time, so the subclass can't be one of the statically emitted
@@ -1805,8 +1777,13 @@ pub(crate) fn try_lower_definition(
                 .map(Some);
         }
         let name = constant_path_name(&module.constant_path())?;
-        // The module half of the runtime-scope route above.
-        if runtime_scoped_definition(hir, &name)
+        if is_removable(hir, &name) {
+            return lower_runtime_module(result, hir, &name, module.body()).map(Some);
+        }
+        // The module half of the two run-time routes above: a namespace the
+        // run time made, and a name that holds what `Module.new` answered (or
+        // a class, which ruby refuses to reopen as a module).
+        if (runtime_scoped_definition(hir, &name) || reopens_a_runtime_class(hir, &name))
             && runtime_class_body_keeps_its_scope(module.body())
         {
             return lower_runtime_module(result, hir, &name, module.body()).map(Some);
@@ -1972,17 +1949,7 @@ pub(crate) fn try_lower_definition(
         {
             return Ok(Some(def));
         }
-        let stmts = desugar_singleton_class_defs(result, hir, &singleton)?;
-        let seq = hir.push(HirNode::Seq(stmts));
-        // The body's own `singleton class` frame, as in the class-body
-        // mapping -- one whole `Seq` rather than a run of statements, since
-        // this route keeps them together. Consulted only where the `Seq`
-        // lands as a body STATEMENT; in expression position it is inert.
-        hir.push_span(crate::lower::span_of(hir, node));
-        let anchor = hir.push(HirNode::NilLit);
-        hir.pop_span();
-        hir.singleton_frame_stmts.insert(seq, anchor);
-        return Ok(Some(seq));
+        return lower_singleton_class(result, hir, &singleton).map(Some);
     }
 
     Ok(None)

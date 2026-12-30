@@ -108,12 +108,8 @@ pub(crate) fn extended_singleton_super(
             chain.push((m, true));
         }
     }
-    // The defining entry: the extended MODULE (`super` written in it,
-    // instance pool) or the CLASS itself (`def self.x`'s own slot) --
-    // module and class ids never collide, so the id alone identifies it.
-    let dpos = chain.iter().position(|&(c, _)| c == defining_class)?;
-    chain[dpos + 1..].iter().find_map(|&(anc, instance_pool)| {
-        let info = compiler.class(anc);
+    let defined_at = |&(class, instance_pool): &(ClassId, bool)| {
+        let info = compiler.class(class);
         let pool = if instance_pool {
             &info.own_methods
         } else {
@@ -121,23 +117,39 @@ pub(crate) fn extended_singleton_super(
         };
         pool.iter()
             .find(|&&s| compiler.scope(s).name == mname)
-            .map(|&sid| {
-                // A class's OWN `def self.x` that a singleton PREPEND shadows is
-                // not in the live class-methods row (the prepend won), so
-                // `super` must reach it through the super-TARGET table -- the
-                // `module_instance` side of `call_singleton_super_target`, which
-                // `mro::materialize_class_methods` populated with the shadowed
-                // own copy. Report it there instead of the (occupied) class row.
-                let shadowed_by_prepend = !instance_pool
-                    && info.class_method_prepends.iter().any(|&pm| {
-                        compiler
-                            .class(pm)
-                            .own_methods
-                            .iter()
-                            .any(|&s| compiler.scope(s).name == mname)
-                    });
-                (anc, sid, instance_pool || shadowed_by_prepend)
-            })
+            .copied()
+    };
+    // The defining entry: the extended MODULE (`super` written in it,
+    // instance pool) or the CLASS itself (`def self.x`'s own slot). A module
+    // that extends ITSELF holds both, and a body it did not write as
+    // `def self.x` runs in the second.
+    let first = chain.iter().position(|&(c, _)| c == defining_class)?;
+    let info = compiler.class(defining_class);
+    let extended_copy = !chain[first].1 && !info.own_class_method_at.contains_key(mname);
+    let dpos = chain
+        .iter()
+        .position(|&entry| extended_copy && entry == (defining_class, true))
+        .unwrap_or(first);
+    chain[dpos + 1..].iter().find_map(|entry| {
+        let &(anc, instance_pool) = entry;
+        let info = compiler.class(anc);
+        defined_at(entry).map(|sid| {
+            // A class's OWN `def self.x` that a singleton PREPEND shadows is
+            // not in the live class-methods row (the prepend won), so
+            // `super` must reach it through the super-TARGET table -- the
+            // `module_instance` side of `call_singleton_super_target`, which
+            // `mro::materialize_class_methods` populated with the shadowed
+            // own copy. Report it there instead of the (occupied) class row.
+            let shadowed_by_prepend = !instance_pool
+                && info.class_method_prepends.iter().any(|&pm| {
+                    compiler
+                        .class(pm)
+                        .own_methods
+                        .iter()
+                        .any(|&s| compiler.scope(s).name == mname)
+                });
+            (anc, sid, instance_pool || shadowed_by_prepend)
+        })
     })
 }
 

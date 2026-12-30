@@ -46,23 +46,22 @@ ruby_class! {
     // lookup). Three shapes: a single Hash to copy, a single Array of `[k, v]`
     // pairs, or an even-length flat `k1, v1, k2, v2, ...` list.
     // `Hash.ruby2_keywords_hash(h)` flags a copy as the keyword-splat marker
-    // `ruby2_keywords` uses. zeo resolves keyword forwarding at COMPILE time
-    // and carries no such flag at run time, so the copy is a plain Hash and
-    // the predicate is false for every one -- which is what CRuby answers for
-    // any hash that was not marked.
+    // `ruby2_keywords` uses.
     def self."ruby2_keywords_hash" (_recv, hash) {
         let RubyValue::Hash(h) = hash else {
             return Err(type_error!("wrong argument type {} (expected Hash)",
                 crate::builtins::check_type_name(hash)));
         };
-        Ok(RubyValue::Hash(crate::hash_new(h.lock().values().cloned().collect())))
+        let copy = crate::hash_new(h.lock().values().cloned().collect());
+        copy.lock().ruby2_keywords = true;
+        Ok(RubyValue::Hash(copy))
     }
     def self."ruby2_keywords_hash?" (_recv, hash) {
-        if !matches!(hash, RubyValue::Hash(_)) {
+        let RubyValue::Hash(h) = hash else {
             return Err(type_error!("wrong argument type {} (expected Hash)",
                 crate::builtins::check_type_name(hash)));
-        }
-        Ok(RubyValue::Bool(false))
+        };
+        Ok(RubyValue::Bool(h.lock().ruby2_keywords))
     }
     def self."[]" allocs (_recv, *args, &_block) {
         if args.len() == 1 {

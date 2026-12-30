@@ -8,7 +8,7 @@ use super::operand::{Operand, TagInfo};
 use super::ownership;
 use crate::diagnostics::clif::CResult;
 use crate::hir::NodeId;
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, types};
+use cranelift_codegen::ir::{InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, types};
 use zeo_abi::abi::{PAYLOAD_OFFSET, TAG_OFFSET, ValueTag};
 
 /// A constant read: a statically-resolved class becomes a Class immediate;
@@ -79,8 +79,8 @@ pub(crate) fn const_read(fx: &mut Fx, id: NodeId, name: &str) -> CResult<Operand
         Some(_) => Miss::Hook,
         None => Miss::Raise,
     };
-    if let Some(&class) = compiler.hir.runtime_class_reads.get(&id) {
-        return const_cref_call_in(fx, class, &chain, name);
+    if let Some(classes) = compiler.hir.runtime_class_reads.get(&id).cloned() {
+        return const_cref_call_in(fx, &classes, &chain, name, Miss::Hook);
     }
     let qualified = if defining == top {
         name.to_string()
@@ -122,7 +122,10 @@ fn cref_chain(
 /// The read half of a bare `NAME ||= value`: the search [`const_read`] makes,
 /// answering nil where that one raises. `X ||= 1` in a module writes nothing
 /// when a scope around it has an `X`.
-pub(crate) fn const_read_or_nil(fx: &mut Fx, name: &str) -> CResult<Operand> {
+pub(crate) fn const_read_or_nil(fx: &mut Fx, id: NodeId, name: &str) -> CResult<Operand> {
+    if let Some(classes) = fx.an.compiler.hir.runtime_class_reads.get(&id).cloned() {
+        return own_const_read(fx, &classes, name, true);
+    }
     let top = super::boxes::box_top(fx);
     let defining = super::boxes::lexical_class(fx).unwrap_or(top);
     let (_, chain) = cref_chain(&fx.an.compiler, defining, top, name, true);
@@ -136,6 +139,17 @@ enum Miss {
     /// Ask the owner's `const_missing`.
     Hook,
     Nil,
+}
+
+impl Miss {
+    /// The flag of `zeo_rt_const_get_cref` that asks for it.
+    fn flag(self) -> u8 {
+        match self {
+            Miss::Raise => 0,
+            Miss::Hook => 1,
+            Miss::Nil => 4,
+        }
+    }
 }
 
 /// The cref walk itself: ids in `.rodata`, the name, and the qualified
@@ -157,12 +171,7 @@ fn const_cref_call(
     let (ids_ptr, n_ids) = fx.cid_array(chain);
     let (nptr, nlen) = super::expr::rodata_name(fx, name);
     let (qptr, qlen) = super::expr::rodata_name(fx, qualified);
-    let on_miss = match miss {
-        Miss::Raise => 0,
-        Miss::Hook => 1,
-        Miss::Nil => 4,
-    };
-    let flags = on_miss | if fx.box_id == 0 { 0u8 } else { 2 };
+    let flags = miss.flag() | if fx.box_id == 0 { 0u8 } else { 2 };
     let hook_v = fx.b.ins().iconst(types::I8, i64::from(flags));
     // Which box, not merely whether. The `flags` bit above says a box is
     // reading; the read also has to reach that box's OWN record for a shared
@@ -189,36 +198,42 @@ fn const_cref_call(
     })
 }
 
-/// [`const_cref_call`] in the body of a class the run time builds: `class`
-/// answers it, and is the innermost scope of the walk.
-fn const_cref_call_in(fx: &mut Fx, class: NodeId, chain: &[u32], name: &str) -> CResult<Operand> {
-    // The body itself may run again for another class; a `def` names its class
-    // through a constant, and a write to that empties the site.
-    let body = matches!(fx.an.compiler.hir[class], crate::hir::HirNode::SelfRef);
-    let op = super::expr::lower_expr(fx, class)?;
-    let class_ptr = ownership::borrow_ptr(fx, &op);
-    if op.owned() {
-        ownership::pool_owned(fx, class_ptr, op.tag());
-    }
+/// [`const_cref_call`] in the body of a class the run time builds: `classes`
+/// answer it and those around it, the innermost scopes of the walk.
+fn const_cref_call_in(
+    fx: &mut Fx,
+    classes: &[NodeId],
+    chain: &[u32],
+    name: &str,
+    miss: Miss,
+) -> CResult<Operand> {
+    let classes_ptr = class_values(fx, classes)?;
+    let n_classes = fx.b.ins().iconst(fx.em.ptr, classes.len() as i64);
     for &scope in chain {
         emit_named_autoload_touch(fx, crate::compiler::ClassId(scope), name);
     }
     let (ids_ptr, n_ids) = fx.cid_array(chain);
     let (nptr, nlen) = super::expr::rodata_name(fx, name);
     // Whether the class has a `const_missing` is a run-time question too.
-    let flags = 1 | if fx.box_id == 0 { 0u8 } else { 2 };
+    let flags = miss.flag() | if fx.box_id == 0 { 0u8 } else { 2 };
     let flags_v = fx.b.ins().iconst(types::I8, i64::from(flags));
     let box_v = fx.box_v();
-    let site = match body {
-        true => fx.b.ins().iconst(fx.em.ptr, 0),
-        false => fx.const_site_ptr(),
-    };
+    let site = fx.const_site_ptr();
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
     let status = fx.call_status(
         "zeo_rt_const_get_cref_in",
         &[
-            class_ptr, site, ids_ptr, n_ids, nptr, nlen, flags_v, box_v, out,
+            classes_ptr,
+            n_classes,
+            site,
+            ids_ptr,
+            n_ids,
+            nptr,
+            nlen,
+            flags_v,
+            box_v,
+            out,
         ],
     );
     fx.fallible(status);
@@ -228,6 +243,76 @@ fn const_cref_call_in(fx: &mut Fx, class: NodeId, chain: &[u32], name: &str) -> 
         owned: true,
         tag: TagInfo::Unknown,
     })
+}
+
+/// A read of a constant that `classes`, the class bodies the run time builds
+/// around it, write themselves: no class the compiler knows of that name is it.
+/// `lenient` answers nil for a constant that is not there.
+pub(crate) fn own_const_read(
+    fx: &mut Fx,
+    classes: &[NodeId],
+    name: &str,
+    lenient: bool,
+) -> CResult<Operand> {
+    let chain = chain_around(fx, name);
+    let miss = if lenient { Miss::Nil } else { Miss::Hook };
+    const_cref_call_in(fx, classes, &chain, name, miss)
+}
+
+/// Whether a constant read at `id` in a class body the run time builds finds
+/// one: `None` for a read anywhere else.
+pub(crate) fn const_defined_in(
+    fx: &mut Fx,
+    id: NodeId,
+    name: &str,
+) -> CResult<Option<cranelift_codegen::ir::Value>> {
+    let Some(classes) = fx.an.compiler.hir.runtime_class_reads.get(&id).cloned() else {
+        return Ok(None);
+    };
+    let classes_ptr = class_values(fx, &classes)?;
+    let n_classes = fx.b.ins().iconst(fx.em.ptr, classes.len() as i64);
+    let chain = chain_around(fx, name);
+    let (ids_ptr, n_ids) = fx.cid_array(&chain);
+    let (nptr, nlen) = super::expr::rodata_name(fx, name);
+    let box_v = fx.box_v();
+    let args = [classes_ptr, n_classes, ids_ptr, n_ids, nptr, nlen, box_v];
+    Ok(Some(fx.call_status("zeo_rt_const_defined_cref_in", &args)))
+}
+
+/// The scopes a bare `name` searches after the classes the run time builds.
+fn chain_around(fx: &Fx, name: &str) -> Vec<u32> {
+    let top = super::boxes::box_top(fx);
+    match &fx.eval_cref {
+        Some(cref) => {
+            let around = cref.chain.iter().copied().filter(|&c| c != top.0);
+            around.chain([top.0]).collect()
+        }
+        None => {
+            let defining = super::boxes::lexical_class(fx).unwrap_or(top);
+            cref_chain(&fx.an.compiler, defining, top, name, false).1
+        }
+    }
+}
+
+/// An array of pointers to the values of `classes`.
+pub(super) fn class_values(
+    fx: &mut Fx,
+    classes: &[NodeId],
+) -> CResult<cranelift_codegen::ir::Value> {
+    let width = fx.em.ptr.bytes();
+    let size = width * classes.len() as u32;
+    let ss =
+        fx.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3));
+    for (i, &class) in classes.iter().enumerate() {
+        let op = super::expr::lower_expr(fx, class)?;
+        let ptr = ownership::borrow_ptr(fx, &op);
+        if op.owned() {
+            ownership::pool_owned(fx, ptr, op.tag());
+        }
+        fx.b.ins()
+            .stack_store(fx.em.ptr, ptr, ss, (width * i as u32) as i32);
+    }
+    Ok(fx.b.ins().stack_addr(fx.em.ptr, ss, 0))
 }
 
 /// A constant read by PATH: `Foo::Bar` splits and takes the scoped read,
@@ -540,11 +625,7 @@ pub(super) fn class_read_for_effect(
 }
 
 /// The Class-immediate materialization for an already-resolved id.
-fn class_value_of(
-    fx: &mut Fx,
-    name: &str,
-    cid: crate::compiler::ClassId,
-) -> CResult<Operand> {
+fn class_value_of(fx: &mut Fx, name: &str, cid: crate::compiler::ClassId) -> CResult<Operand> {
     // A bare name written inside a class may be an `autoload` of that class
     // (or an enclosing one) naming a GATED builtin: ruby's cref walk reaches
     // the autoload before the top-level constant, and running it is what

@@ -7,7 +7,7 @@ use super::assign::lower_multi_target;
 use super::consts::constant_path_name;
 use super::pattern::{lower_in_pattern_and_guard, lower_pattern};
 use super::{PResult, lower_array_elem, lower_body, lower_node};
-use crate::hir::{Hir, HirNode, NodeId, PatternArm, RescueClause};
+use crate::hir::{Hir, HirNode, NodeId, PatternArm, RescueClause, Span};
 use ruby_prism::{Node, ParseResult};
 
 /// `if`/`elsif`/`elsif`.../`else` is one `IfNode` per level, chained through
@@ -169,7 +169,13 @@ pub(crate) fn lower_rescue_clauses(
         if let Some(copy) = copy_out {
             rescue_body.insert(0, copy);
         }
+        let span = r
+            .exceptions()
+            .iter()
+            .next()
+            .map_or(Span::SYNTH, |n| crate::lower::span_of(hir, &n));
         rescues.push(RescueClause {
+            span,
             classes,
             splats,
             binding,
@@ -648,6 +654,7 @@ pub(crate) fn try_lower(
             let (pattern, guard) = lower_in_pattern_and_guard(result, hir, &in_node.pattern())?;
             let body = lower_body(result, hir, in_node.statements().map(|s| s.as_node()))?;
             arms.push(PatternArm {
+                span: crate::lower::span_of(hir, &in_node.pattern()),
                 pattern,
                 guard,
                 body,
@@ -772,6 +779,7 @@ pub(crate) fn try_lower(
         return Ok(Some(hir.push(HirNode::Begin {
             body,
             rescues: vec![RescueClause {
+                span: Span::SYNTH,
                 classes: Vec::new(),
                 splats: Vec::new(),
                 binding: None,

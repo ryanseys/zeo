@@ -356,7 +356,6 @@ pub(super) fn register_package_interfaces(compiler: &mut Compiler) -> Result<(),
                         native_default: false,
                         runtime_conditional: im.runtime_conditional,
                         unit: None,
-                        ruby2_keywords: false,
                         accessor: None,
                         extern_symbol: Some(im.body.clone().unwrap_or_default()),
                     });

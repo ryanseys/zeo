@@ -212,7 +212,7 @@ fn nothing_but_the_attribution_names_the_predecessor() {
 /// above it, past any blanks, comments and attributes. Close enough to
 /// ratchet, and it costs nothing to ask on every run.
 const UNDOCUMENTED_UNSAFE_LIMITS: &[(&str, usize)] =
-    &[("crates/zeo-rt", 1017), ("crates/zeo-capi", 1050)];
+    &[("crates/zeo-rt", 1013), ("crates/zeo-capi", 1050)];
 
 fn undocumented_unsafe_blocks(crate_dir: &Path) -> usize {
     let mut count = 0;

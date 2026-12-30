@@ -145,3 +145,14 @@ pub(crate) fn build_raise_exception(args: &[RubyValue]) -> Result<RubyValue, Sig
         }
     }
 }
+
+/// `raise(*args, cause: cause)`: the signal it raises.
+pub(crate) fn raise_with_explicit_cause(
+    args: &[RubyValue],
+    cause: RubyValue,
+) -> Result<Signal, Signal> {
+    let exc = build_raise_exception(args)?;
+    crate::builtins::exception::set_explicit_cause(&exc, cause)?;
+    crate::builtins::exception::attach_backtrace(&exc);
+    Ok(Signal::Raise(exc))
+}

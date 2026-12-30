@@ -16,7 +16,7 @@ use super::ctx::Fx;
 use super::operand::{Operand, TagInfo};
 use super::ownership;
 use crate::diagnostics::clif::CResult;
-use crate::hir::{HashPatternRest, NodeId, Pattern, PatternArm};
+use crate::hir::{HashPatternRest, HirNode, NodeId, Pattern, PatternArm, StrPart};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
 use zeo_abi::abi::{TAG_OFFSET, ValueTag};
@@ -46,12 +46,25 @@ pub(crate) fn lower_case_in(
         fx.call("zeo_rt_pat_key_miss_clear", &[]);
     }
 
+    let cache = shares_deconstruct(arms).then(|| {
+        let ss = fx.temp_slot();
+        let cache = fx.slot_addr(ss, 0);
+        ownership::store_bits(fx, &Operand::Nil, cache);
+        cache
+    });
+    let scrut = Scrutinee { at: subj, cache };
+
     let done = fx.b.create_block();
     for arm in arms {
         let fail = fx.b.create_block();
-        match_pattern(fx, site, &arm.pattern, subj, fail)?;
+        if takes_apart(&arm.pattern) {
+            super::stmt::stamp_clause_line(fx, arm.span);
+        }
+        let tested_line = fx.prev_line;
+        match_pattern(fx, site, &arm.pattern, scrut, fail)?;
         if let Some((guard, is_unless)) = &arm.guard {
             let (guard, is_unless) = (*guard, *is_unless);
+            stamp_value_line(fx, guard);
             let g = super::expr::lower_expr(fx, guard)?;
             let t = ownership::truthy(fx, g);
             let ok = fx.b.create_block();
@@ -68,14 +81,20 @@ pub(crate) fn lower_case_in(
             fx.b.ins().jump(fail, &[]);
             fx.b.switch_to_block(ok);
         }
+        let fail_line = tested_line.filter(|_| fx.prev_line == tested_line);
         super::stmt::lower_value_body_into(fx, &arm.body, dst)?;
         fx.b.ins().jump(done, &[]);
         fx.b.switch_to_block(fail);
+        // A rejection may come from any line of the pattern.
+        fx.prev_line = fail_line;
     }
     // Every arm rejected.
     match else_body {
         Some(body) => super::stmt::lower_value_body_into(fx, body, dst)?,
         None => {
+            if let Some(span) = fx.an.compiler.hir.span(site) {
+                super::stmt::stamp_clause_line(fx, span);
+            }
             let f = if single {
                 "zeo_rt_pat_match_error"
             } else {
@@ -89,6 +108,8 @@ pub(crate) fn lower_case_in(
     }
     fx.b.ins().jump(done, &[]);
     fx.b.switch_to_block(done);
+    // Which branch ran is not known here, nor is the line it left.
+    fx.prev_line = None;
     Ok(())
 }
 
@@ -109,6 +130,7 @@ pub(crate) fn lower_match_predicate(
     let join = fx.b.create_block();
     fx.b.append_block_param(join, types::I8);
     match_pattern(fx, site, pattern, subj, fail)?;
+    fx.prev_line = None;
     let yes = fx.b.ins().iconst(types::I8, 1);
     fx.b.ins().jump(join, &[yes.into()]);
     fx.b.switch_to_block(fail);
@@ -136,6 +158,7 @@ pub(crate) fn lower_match_required(
     let fail = fx.b.create_block();
     let ok = fx.b.create_block();
     match_pattern(fx, site, pattern, subj, fail)?;
+    fx.prev_line = None;
     fx.b.ins().jump(ok, &[]);
     fx.b.switch_to_block(fail);
     let st = fx.call_status("zeo_rt_pat_match_error", &[subj]);
@@ -145,19 +168,48 @@ pub(crate) fn lower_match_required(
     Ok(Operand::Nil)
 }
 
+/// The value a pattern is matched against.
+#[derive(Clone, Copy)]
+struct Scrutinee {
+    at: ir::Value,
+    /// Where the branches of one `case` keep what its subject's `deconstruct`
+    /// answered, which ruby calls once. An element has none.
+    cache: Option<ir::Value>,
+}
+
+impl From<ir::Value> for Scrutinee {
+    fn from(at: ir::Value) -> Self {
+        Self { at, cache: None }
+    }
+}
+
+/// Whether two branches or more of a `case` may take its subject apart.
+fn shares_deconstruct(arms: &[PatternArm]) -> bool {
+    fn arrays(pattern: &Pattern) -> usize {
+        match pattern {
+            Pattern::Array { .. } | Pattern::Find { .. } => 1,
+            Pattern::Or(pats) => pats.iter().map(arrays).sum(),
+            Pattern::Capture(inner, _) => arrays(inner),
+            _ => 0,
+        }
+    }
+    arms.iter().map(|arm| arrays(&arm.pattern)).sum::<usize>() > 1
+}
+
 /// Emit `pattern`'s checks against the 24-byte value at `scrut`: a
 /// mismatch jumps to `fail`, a match falls through.
 fn match_pattern(
     fx: &mut Fx,
     site: NodeId,
     pattern: &Pattern,
-    scrut: ir::Value,
+    scrut: impl Into<Scrutinee>,
     fail: ir::Block,
 ) -> CResult<()> {
+    let scrut = scrut.into();
     match pattern {
         // A bare identifier always matches, binding the scrutinee.
         Pattern::Bind(name) => {
-            bind_name(fx, name, scrut);
+            bind_name(fx, name, scrut.at);
             Ok(())
         }
         // Value and pin patterns both match through `case_eq` -- ruby's
@@ -165,14 +217,20 @@ fn match_pattern(
         // `when` cannot drift apart.
         Pattern::Value(node) | Pattern::Pin(node) => {
             let node = *node;
+            stamp_value_line(fx, node);
             let pat = super::expr::lower_expr(fx, node)?;
             let p = ownership::borrow_ptr(fx, &pat);
             if pat.owned() {
                 ownership::pool_owned(fx, p, pat.tag());
             }
-            case_eq_check(fx, p, scrut, fail)
+            case_eq_check(fx, p, scrut.at, fail)
         }
-        Pattern::ClassCheck(name) => class_check(fx, site, name, scrut, fail),
+        Pattern::ClassCheck(name, span) => {
+            if !class_test_is_quiet(fx, name) {
+                super::stmt::stamp_clause_line(fx, *span);
+            }
+            class_check(fx, site, name, scrut.at, fail)
+        }
         Pattern::Range {
             start,
             end,
@@ -180,15 +238,19 @@ fn match_pattern(
         } => {
             let (start, end, exclusive) = (*start, *end, *exclusive);
             let r = range_value(fx, start, end, exclusive)?;
-            case_eq_check(fx, r, scrut, fail)
+            case_eq_check(fx, r, scrut.at, fail)
         }
         // `P1 | P2`: the first alternative that matches wins. Ruby forbids
         // an alternative from binding, so no bindings escape a failed one.
         Pattern::Or(pats) => {
             let hit = fx.b.create_block();
+            let line = fx.prev_line;
             for p in pats {
                 let next = fx.b.create_block();
                 match_pattern(fx, site, p, scrut, next)?;
+                if fx.prev_line != line {
+                    fx.prev_line = None;
+                }
                 fx.b.ins().jump(hit, &[]);
                 fx.b.switch_to_block(next);
             }
@@ -199,7 +261,7 @@ fn match_pattern(
         // `PAT => name` binds only once `PAT` itself matched.
         Pattern::Capture(inner, name) => {
             match_pattern(fx, site, inner, scrut, fail)?;
-            bind_name(fx, name, scrut);
+            bind_name(fx, name, scrut.at);
             Ok(())
         }
         Pattern::Array {
@@ -218,7 +280,7 @@ fn match_pattern(
             constant,
             pairs,
             rest,
-        } => hash_pattern(fx, site, constant, pairs, rest, scrut, fail),
+        } => hash_pattern(fx, site, constant, pairs, rest, scrut.at, fail),
     }
 }
 
@@ -252,6 +314,59 @@ fn case_eq_check(fx: &mut Fx, pat: ir::Value, scrut: ir::Value, fail: ir::Block)
     Ok(())
 }
 
+/// Whether the program wrote the `===` that answers for `class`.
+fn has_own_test(fx: &Fx, class: Option<crate::compiler::ClassId>) -> bool {
+    let compiler = &fx.an.compiler;
+    compiler.may_be_patched_at_runtime("===")
+        || class.is_some_and(|cid| compiler.class_method_in_chain(cid, "===").is_some())
+}
+
+/// Whether testing a value against the constant `name` runs no code that can
+/// raise: it is a class, and its `===` is `Module`'s.
+fn class_test_is_quiet(fx: &Fx, name: &str) -> bool {
+    let class = super::boxes::resolve_class_here(fx, name);
+    class.is_some() && !has_own_test(fx, class)
+}
+
+/// The same for the value of `node`: a literal, or a constant that names such
+/// a class.
+pub(super) fn value_test_is_quiet(fx: &Fx, node: NodeId) -> bool {
+    match &fx.an.compiler.hir[node] {
+        HirNode::IntegerLit(_)
+        | HirNode::FloatLit(_)
+        | HirNode::SymbolLit(_)
+        | HirNode::BoolLit(_)
+        | HirNode::NilLit => true,
+        HirNode::StringLit(parts) => parts.iter().all(|p| matches!(p, StrPart::Lit(_))),
+        HirNode::ClassRef(name) => class_test_is_quiet(fx, name),
+        _ => false,
+    }
+}
+
+/// Whether matching `pattern` asks the subject for its parts.
+fn takes_apart(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Array { .. } | Pattern::Find { .. } | Pattern::Hash { .. } => true,
+        Pattern::Or(branches) => branches.iter().any(takes_apart),
+        Pattern::Capture(inner, _) => takes_apart(inner),
+        Pattern::Bind(_)
+        | Pattern::Value(_)
+        | Pattern::Pin(_)
+        | Pattern::ClassCheck(..)
+        | Pattern::Range { .. } => false,
+    }
+}
+
+/// Stamp the line of `node`, unless testing its value runs no code.
+fn stamp_value_line(fx: &mut Fx, node: NodeId) {
+    if value_test_is_quiet(fx, node) {
+        return;
+    }
+    if let Some(span) = fx.an.compiler.hir.span(node) {
+        super::stmt::stamp_clause_line(fx, span);
+    }
+}
+
 /// `in Integer` / `in SomeClass` (also an Array/Hash/Find pattern's
 /// optional constant guard). A statically resolvable class is an `is_a?`
 /// over the linearized ancestry; a builtin primitive NAME is a runtime
@@ -266,7 +381,11 @@ fn class_check(
     scrut: ir::Value,
     fail: ir::Block,
 ) -> CResult<()> {
-    if let Some(tag) = builtin_tag(name) {
+    let resolved = super::boxes::resolve_class_here(fx, name);
+    // The two tests below ARE `Module#===`, so they stand only where nothing
+    // the program wrote answers for it.
+    let own_test = has_own_test(fx, resolved);
+    if let Some(tag) = builtin_tag(name).filter(|_| !own_test) {
         let fl = MemFlagsData::trusted();
         let t = fx.b.ins().load(types::I8, fl, scrut, TAG_OFFSET as i32);
         let matched = match tag {
@@ -283,11 +402,40 @@ fn class_check(
                 let same = fx.b.ins().icmp(IntCC::Equal, payload, want);
                 fx.b.ins().band(is_bool, same)
             }
+            BuiltinTag::Integer => {
+                let small =
+                    fx.b.ins()
+                        .icmp_imm_u(IntCC::Equal, t, i64::from(ValueTag::Int as u8));
+                let big =
+                    fx.b.ins()
+                        .icmp_imm_u(IntCC::Equal, t, i64::from(ValueTag::BigInt as u8));
+                fx.b.ins().bor(small, big)
+            }
             BuiltinTag::Tag(v) => fx.b.ins().icmp_imm_u(IntCC::Equal, t, i64::from(v)),
+            // An instance of a subclass is an object that holds the built-in
+            // value, so only a miss on the tag asks for the ancestry.
+            BuiltinTag::Subclassed(v) => {
+                let join = fx.b.create_block();
+                let object = fx.b.create_block();
+                fx.b.append_block_param(join, types::I8);
+                let native = fx.b.ins().icmp_imm_u(IntCC::Equal, t, i64::from(v));
+                fx.b.ins().brif(native, join, &[native.into()], object, &[]);
+                fx.b.switch_to_block(object);
+                let matched = match resolved {
+                    Some(cid) => {
+                        let id = fx.cid_value(cid.0);
+                        fx.call_status("zeo_rt_pat_is_a", &[scrut, id])
+                    }
+                    None => native,
+                };
+                fx.b.ins().jump(join, &[matched.into()]);
+                fx.b.switch_to_block(join);
+                fx.b.block_params(join)[0]
+            }
         };
         return record_class_miss(fx, name, matched, scrut, fail);
     }
-    if let Some(cid) = super::boxes::resolve_class_here(fx, name) {
+    if let Some(cid) = resolved.filter(|_| !own_test) {
         let id = fx.cid_value(cid.0);
         let matched = fx.call_status("zeo_rt_pat_is_a", &[scrut, id]);
         return record_class_miss(fx, name, matched, scrut, fail);
@@ -354,20 +502,23 @@ fn class_of_name(fx: &Fx, name: &str) -> Option<zeo_abi::ClassId> {
 /// The builtin primitive names a pattern position may name, as the runtime
 /// TAG test used for the scrutinee.
 enum BuiltinTag {
+    Integer,
+    /// A class with no subclass instances.
     Tag(u8),
+    Subclassed(u8),
     Bool(bool),
 }
 
 fn builtin_tag(name: &str) -> Option<BuiltinTag> {
     Some(match name {
-        "Integer" => BuiltinTag::Tag(ValueTag::Int as u8),
-        "String" => BuiltinTag::Tag(ValueTag::Str as u8),
+        "Integer" => BuiltinTag::Integer,
+        "String" => BuiltinTag::Subclassed(ValueTag::Str as u8),
         "Symbol" => BuiltinTag::Tag(ValueTag::Symbol as u8),
         "Float" => BuiltinTag::Tag(ValueTag::Float as u8),
-        "Array" => BuiltinTag::Tag(ValueTag::Array as u8),
-        "Hash" => BuiltinTag::Tag(ValueTag::Hash as u8),
-        "Range" => BuiltinTag::Tag(ValueTag::Range as u8),
-        "Proc" => BuiltinTag::Tag(ValueTag::Proc as u8),
+        "Array" => BuiltinTag::Subclassed(ValueTag::Array as u8),
+        "Hash" => BuiltinTag::Subclassed(ValueTag::Hash as u8),
+        "Range" => BuiltinTag::Subclassed(ValueTag::Range as u8),
+        "Proc" => BuiltinTag::Subclassed(ValueTag::Proc as u8),
         "NilClass" => BuiltinTag::Tag(ValueTag::Nil as u8),
         "TrueClass" => BuiltinTag::Bool(true),
         "FalseClass" => BuiltinTag::Bool(false),
@@ -423,11 +574,11 @@ fn array_pattern(
     pre: &[Pattern],
     rest: &Option<Option<String>>,
     post: &[Pattern],
-    scrut: ir::Value,
+    scrut: Scrutinee,
     fail: ir::Block,
 ) -> CResult<()> {
     if let Some(name) = constant {
-        class_check(fx, site, name, scrut, fail)?;
+        class_check(fx, site, name, scrut.at, fail)?;
     }
     let arr = deconstruct(fx, scrut, Protocol::Array, fail)?;
     let len = fx.call_status("zeo_rt_pat_array_len", &[arr]);
@@ -483,11 +634,11 @@ fn find_pattern(
     pre_rest: &Option<String>,
     mid: &[Pattern],
     post_rest: &Option<String>,
-    scrut: ir::Value,
+    scrut: Scrutinee,
     fail: ir::Block,
 ) -> CResult<()> {
     if let Some(name) = constant {
-        class_check(fx, site, name, scrut, fail)?;
+        class_check(fx, site, name, scrut.at, fail)?;
     }
     let arr = deconstruct(fx, scrut, Protocol::Array, fail)?;
     let len = fx.call_status("zeo_rt_pat_array_len", &[arr]);
@@ -517,6 +668,8 @@ fn find_pattern(
     fx.b.ins().brif(in_range, body, &[], none, &[]);
 
     fx.b.switch_to_block(body);
+    // A later window starts on the line the one before it stopped on.
+    fx.prev_line = None;
     for (i, p) in mid.iter().enumerate() {
         let idx = fx.b.ins().iadd_imm_s(start, i as i64);
         let elem = array_elem(fx, arr, idx);
@@ -572,12 +725,12 @@ fn hash_pattern(
     // everything: one with a rest (`**r` or `**nil`) or with no keys at
     // all. Oracle-verified in all four shapes.
     let named: Option<Vec<String>> = match rest {
-        HashPatternRest::None if !pairs.is_empty() => {
+        HashPatternRest::None | HashPatternRest::Rest(None) if !pairs.is_empty() => {
             Some(pairs.iter().map(|(k, _)| k.clone()).collect())
         }
         _ => None,
     };
-    let h = deconstruct(fx, scrut, Protocol::Keys(named.as_deref()), fail)?;
+    let h = deconstruct(fx, scrut.into(), Protocol::Keys(named.as_deref()), fail)?;
     // `in {}` is NOT the lenient form: an EMPTY hash pattern asks for an
     // empty hash, ruby's one exception to hash-pattern leniency.
     if pairs.is_empty() && matches!(rest, HashPatternRest::None) {
@@ -689,7 +842,7 @@ enum Protocol<'a> {
 
 fn deconstruct(
     fx: &mut Fx,
-    scrut: ir::Value,
+    scrut: Scrutinee,
     protocol: Protocol<'_>,
     fail: ir::Block,
 ) -> CResult<ir::Value> {
@@ -725,10 +878,16 @@ fn deconstruct(
             let count = fx.b.ins().iconst(fx.em.ptr, n as i64);
             fx.call(
                 "zeo_rt_pat_deconstruct_keys",
-                &[scrut, ptr, count, dst, flag_ptr],
+                &[scrut.at, ptr, count, dst, flag_ptr],
             )
         }
-        Protocol::Array => fx.call("zeo_rt_pat_deconstruct", &[scrut, dst, flag_ptr]),
+        Protocol::Array => {
+            let cache = match scrut.cache {
+                Some(cache) => cache,
+                None => fx.b.ins().iconst(fx.em.ptr, 0),
+            };
+            fx.call("zeo_rt_pat_deconstruct", &[scrut.at, cache, dst, flag_ptr])
+        }
     }
     .expect("deconstruct returns a status");
     fx.fallible(st);
@@ -736,12 +895,33 @@ fn deconstruct(
         fx.b.ins()
             .load(types::I8, MemFlagsData::trusted(), flag_ptr, 0);
     let ok = fx.b.create_block();
-    fx.b.ins().brif(matched, ok, &[], fail, &[]);
+    match scrut.cache {
+        None => {
+            fx.b.ins().brif(matched, ok, &[], fail, &[]);
+        }
+        Some(cache) => {
+            let absent = fx.b.create_block();
+            fx.b.ins().brif(matched, ok, &[], absent, &[]);
+            fx.b.switch_to_block(absent);
+            let no = fx.b.ins().iconst(types::I8, 0);
+            ownership::store_bits(fx, &Operand::Bool(no), cache);
+            fx.b.ins().jump(fail, &[]);
+        }
+    }
     fx.b.switch_to_block(ok);
     // The deconstructed value is a fresh owned reference; the frame pool
     // owns it from here (the sub-patterns only borrow).
     fx.owned_created += 1;
     ownership::pool_owned(fx, dst, TagInfo::Unknown);
+    // The cache borrows from the pool too.
+    if let Some(cache) = scrut.cache {
+        let borrowed = Operand::Ptr {
+            addr: dst,
+            owned: false,
+            tag: TagInfo::Unknown,
+        };
+        ownership::store_bits(fx, &borrowed, cache);
+    }
     Ok(dst)
 }
 

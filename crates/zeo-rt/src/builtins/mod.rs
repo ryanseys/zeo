@@ -671,18 +671,23 @@ pub(crate) fn coerce_operand_name(v: &RubyValue) -> String {
 /// collection guards (`guard_str_frozen`/`guard_hash_frozen`/array's
 /// `check_frozen`), which keep their handle-shaped signatures.
 pub(crate) fn check_frozen(recv: &RubyValue) -> Result<(), crate::Signal> {
-    if recv.is_frozen() {
-        return Err(crate::dispatch::raise_error_details(
-            "FrozenError",
-            format!(
-                "can't modify frozen {}: {}",
-                class_name_of(recv),
-                recv.inspect_string()
-            ),
-            &[("receiver", recv.clone())],
-        ));
+    match recv.is_frozen() {
+        true => Err(frozen_receiver(recv)),
+        false => Ok(()),
     }
-    Ok(())
+}
+
+/// The `FrozenError` that names `recv`.
+pub(crate) fn frozen_receiver(recv: &RubyValue) -> crate::Signal {
+    crate::dispatch::raise_error_details(
+        "FrozenError",
+        format!(
+            "can't modify frozen {}: {}",
+            class_name_of(recv),
+            recv.inspect_string()
+        ),
+        &[("receiver", recv.clone())],
+    )
 }
 
 /// The name CRuby uses for `v` in a coercion `TypeError` -- "no implicit

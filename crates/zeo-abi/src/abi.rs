@@ -65,6 +65,12 @@ pub const FIRST_HEAP_TAG: u8 = 16;
 /// all, which is how the runtime tells an uninitialised slot from a value.
 pub const LAST_HEAP_TAG: u8 = ValueTag::Ractor as u8;
 
+/// Where a `def` that installs at run time was written: at the top level, which
+/// makes it private.
+pub const DEF_AT_TOP_LEVEL: u8 = 1;
+/// ...or inside a method that itself was installed at run time.
+pub const DEF_IN_RUNTIME_DEF: u8 = 2;
+
 /// A compiled function returned normally; `out` holds the value.
 pub const STATUS_OK: i32 = 0;
 /// A signal is pending in the per-fiber slot; `out` is untouched.
@@ -97,7 +103,7 @@ pub enum SignalKind {
 pub const CALLSITE_SIZE: usize = 56;
 pub const DYNCALLER_SITE_SIZE: usize = 56;
 pub const CLASSMETHOD_SITE_SIZE: usize = 56;
-pub const CONST_SITE_SIZE: usize = 40;
+pub const CONST_SITE_SIZE: usize = 48;
 pub const NEW_SITE_SIZE: usize = 32;
 pub const CIVAR_SITE_SIZE: usize = 40;
 pub const REGEXP_SITE_SIZE: usize = 16;
@@ -374,6 +380,14 @@ pub const PARAM_KEYREQ: u8 = 3;
 pub const PARAM_KEY: u8 = 4;
 pub const PARAM_KEYREST: u8 = 5;
 pub const PARAM_BLOCK: u8 = 6;
+/// How a call's argument Array got its last element: no splat was written...
+pub const SPREAD_NONE: u8 = 0;
+/// ...a splat was, with something after it...
+pub const SPREAD_INNER: u8 = 1;
+/// ...or a splat ended the arguments.
+pub const SPREAD_LAST: u8 = 2;
+/// `**nil`: the callee takes no keywords.
+pub const PARAM_NOKEY: u8 = 7;
 
 /// One parameter of a [`MetaRowC`]. `name.len == 0` = unnamed (a bare `*`).
 #[repr(C)]
@@ -450,6 +464,8 @@ pub struct ParamDescC {
     /// an anonymous `*`, but a lambda's arity stays strict and
     /// `Proc#arity` ignores it (block shapes only; methods refuse it).
     pub implicit_rest: u8,
+    /// Keywords collected into the rest stay keywords when it is splatted.
+    pub ruby2_keywords: u8,
     pub kws: *const KwParamC,
     pub n_kws: usize,
     pub name: Str,
@@ -684,6 +700,8 @@ pub struct SourceRow {
 #[repr(C)]
 pub struct ProgramDesc {
     pub abi_version: u32,
+    /// [`crate::WarningFlags::bits`].
+    pub warning_flags: u32,
     pub classes: *const ClassDesc,
     pub n_classes: usize,
     pub obj_rows: *const ObjRow,

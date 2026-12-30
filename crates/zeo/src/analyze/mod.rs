@@ -21,6 +21,7 @@ pub(crate) mod source;
 mod static_guards;
 pub(crate) mod svars;
 mod top_stmts;
+mod usings;
 use classes::*;
 pub(crate) use methods::*;
 pub(crate) use scans::*;
@@ -437,6 +438,8 @@ fn analyze_impl(compiler: &mut Compiler, root: NodeId) -> Result<AnalyzedParts, 
     // before `mark_inline_iter_sites` because it feeds `runtime_patches`.
     def_hooks::resolve(compiler, &mut main_statements, &mut feature_units);
 
+    usings::resolve(compiler);
+
     let main_local_types = locals::infer_locals(compiler, None, 0, &main_statements);
 
     // With every scope's local types final (reinfer ran inside materialize)
@@ -495,7 +498,8 @@ fn warn_on_colliding_unit_features(
     for (feature, winner, loser) in collisions {
         compiler.hir.warnings.push(crate::diagnostics::CompileWarning {
             file: format!("{loser}.rb"),
-            line: 0,
+            line: Some(0),
+            verbose: false,
             message: format!(
                 "`require \"{feature}\"` is claimed by two compiled-in files ({winner}.rb and {loser}.rb); it loads the first"
             ),

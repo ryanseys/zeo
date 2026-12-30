@@ -89,6 +89,9 @@ pub(crate) struct Args {
     /// verbatim and in order. `ZEO_LINK_ARGS` (whitespace-split) is the env
     /// spelling; its arguments come first. Only a linked artifact reads them.
     pub(crate) link_args: Vec<String>,
+    /// `-w`, `-W[0-2]` and `-W:[no-]<category>`: what `$VERBOSE` and the
+    /// warning categories start as.
+    pub(crate) warning_flags: zeo_abi::WarningFlags,
 }
 
 /// A `--dump` kind the FRONT END answers: no emission, no artifact, no
@@ -251,6 +254,7 @@ pub(crate) fn parse_args_from(argv: Vec<String>, env: &Env) -> Result<Parsed, St
         .map(|v| v.split_whitespace().map(str::to_string).collect())
         .unwrap_or_default();
     let mut log_level: Option<String> = None;
+    let mut warnings = WarningOptions::default();
     let mut load_roots = Vec::new();
     let mut package_dirs = Vec::new();
     let mut embed_sources = Vec::new();
@@ -481,7 +485,7 @@ pub(crate) fn parse_args_from(argv: Vec<String>, env: &Env) -> Result<Parsed, St
                         // Attached `-rjson`, ruby's own spelling.
                         required_libraries.push(lib.to_string());
                     } else if arg == "-w" || arg.starts_with("-W") {
-                        warn_flag(&arg)?;
+                        warnings.read(&arg)?;
                     } else {
                         return Err(format!(
                             "invalid option: {arg} (-h will show valid options)"
@@ -519,6 +523,7 @@ pub(crate) fn parse_args_from(argv: Vec<String>, env: &Env) -> Result<Parsed, St
     // precedence: the command line wins wherever both touch one dial.
     // Only the option subset that can't smuggle in a program is allowed.
     let mut rubyopt_roots = Vec::new();
+    let mut rubyopt_warnings = WarningOptions::default();
     if let Some(opt) = env.rubyopt.as_ref().filter(|_| features.is_on("rubyopt")) {
         let mut toks = opt.split_whitespace();
         while let Some(tok) = toks.next() {
@@ -532,7 +537,7 @@ pub(crate) fn parse_args_from(argv: Vec<String>, env: &Env) -> Result<Parsed, St
             {
                 rubyopt_roots.push(PathBuf::from(dir));
             } else if tok == "-w" || tok.starts_with("-W") {
-                warn_flag(tok)?;
+                rubyopt_warnings.read(tok)?;
             } else {
                 return Err(format!("illegal switch in RUBYOPT: {tok}"));
             }
@@ -721,38 +726,70 @@ pub(crate) fn parse_args_from(argv: Vec<String>, env: &Env) -> Result<Parsed, St
         backend,
         log_level,
         link_args,
+        warning_flags: warnings.over(rubyopt_warnings.over(Default::default())),
     })))
 }
 
-/// Every `-W:[no-]<category>` ruby 4.0.6 accepts. zeo emits none of these
-/// categories, so toggling one is a no-op -- but an unknown name is still
-/// reported, exactly as ruby reports it, so a typo is not silently ignored.
-pub(crate) const WARNING_CATEGORIES: &[&str] = &[
-    "deprecated",
-    "experimental",
-    "performance",
-    "strict_unused_block",
-];
+/// What one source of `-w` and `-W` flags -- the command line, or `RUBYOPT` --
+/// set, each flag over the ones before it.
+#[derive(Default)]
+pub(crate) struct WarningOptions {
+    /// The value `$VERBOSE` starts with, where a flag gave one.
+    verbose: Option<Option<bool>>,
+    /// The categories a flag settled, and which of them it turned on.
+    settled: u32,
+    on: u32,
+}
 
-/// The `-w`/`-W` family, ruby's shapes. Every form is accepted and none
-/// changes what zeo prints: the compiler's own diagnostics are errors, and
-/// the warning categories above belong to a runtime zeo does not warn from.
-/// An unknown category warns and continues, as ruby's own driver does.
-pub(crate) fn warn_flag(arg: &str) -> Result<(), String> {
-    match arg {
-        "-w" | "-W" | "-W0" | "-W1" | "-W2" => Ok(()),
-        _ => match arg.strip_prefix("-W:") {
-            Some(category) => {
-                let name = category.strip_prefix("no-").unwrap_or(category);
-                if !WARNING_CATEGORIES.contains(&name) {
-                    eprintln!("zeo: warning: unknown warning category: '{name}'");
-                }
-                Ok(())
+/// The categories `-w` turns on and `-W0` turns off.
+const DEPRECATED: u32 = 1 << 0;
+const DEFAULT_CATEGORIES: u32 = DEPRECATED | 1 << 1;
+
+impl WarningOptions {
+    fn settle(&mut self, categories: u32, on: bool) {
+        self.settled |= categories;
+        self.on = self.on & !categories | if on { categories } else { 0 };
+    }
+
+    /// Read one flag of the `-w`/`-W` family, ruby's shapes. An unknown
+    /// category warns and continues, as ruby's own driver does.
+    fn read(&mut self, arg: &str) -> Result<(), String> {
+        match arg {
+            "-W0" => {
+                self.verbose = Some(None);
+                self.settle(DEFAULT_CATEGORIES, false);
             }
-            None => Err(format!(
-                "invalid option: {arg} (-h will show valid options)"
-            )),
-        },
+            "-W1" => {
+                self.verbose = Some(Some(false));
+                self.settle(DEPRECATED, false);
+            }
+            "-w" | "-W" | "-W2" => {
+                self.verbose = Some(Some(true));
+                self.settle(DEFAULT_CATEGORIES, true);
+            }
+            _ => {
+                let Some(category) = arg.strip_prefix("-W:") else {
+                    return Err(format!(
+                        "invalid option: {arg} (-h will show valid options)"
+                    ));
+                };
+                let name = category.strip_prefix("no-").unwrap_or(category);
+                match zeo_abi::WARNING_CATEGORIES.iter().position(|&c| c == name) {
+                    Some(bit) => self.settle(1 << bit, name == category),
+                    None => eprintln!("zeo: warning: unknown warning category: '{name}'"),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What the program starts with, where `weaker` answers for what no flag
+    /// here settled.
+    fn over(&self, weaker: zeo_abi::WarningFlags) -> zeo_abi::WarningFlags {
+        zeo_abi::WarningFlags {
+            verbose: self.verbose.unwrap_or(weaker.verbose),
+            categories: weaker.categories & !self.settled | self.on,
+        }
     }
 }
 
@@ -962,8 +999,45 @@ mod tests {
     }
 
     #[test]
-    pub(crate) fn warning_flags_are_accepted_no_ops() {
-        // Every ruby shape parses and leaves the compile unchanged.
+    pub(crate) fn warning_flags_set_verbose_and_the_categories() {
+        let flags = |args: &[&str], rubyopt: Option<&str>| {
+            let env = Env {
+                rubyopt: rubyopt.map(str::to_string),
+                ..Default::default()
+            };
+            let args = [args, &["t.rb"]].concat();
+            match parse_env(&args, &env).unwrap() {
+                Parsed::Run(a) => (a.warning_flags.verbose, a.warning_flags.categories),
+                _ => panic!("{args:?} does not run a program"),
+            }
+        };
+        let (deprecated, experimental, performance) = (1, 2, 4);
+        for (args, rubyopt, expected) in [
+            (&[][..], None, (Some(false), experimental)),
+            (&["-w"], None, (Some(true), deprecated | experimental)),
+            (&["-W0"], None, (None, 0)),
+            (&["-w", "-W1"], None, (Some(false), experimental)),
+            (
+                &["-w", "-W:no-experimental"],
+                None,
+                (Some(true), deprecated),
+            ),
+            (
+                &["-W:no-deprecated", "-w"],
+                None,
+                (Some(true), deprecated | experimental),
+            ),
+            (
+                &["-W:performance"],
+                None,
+                (Some(false), experimental | performance),
+            ),
+            (&["-W1"], Some("-w"), (Some(false), experimental)),
+            (&["-W:performance"], Some("-W0"), (None, performance)),
+        ] {
+            assert_eq!(flags(args, rubyopt), expected, "{args:?} {rubyopt:?}");
+        }
+        // Every ruby shape parses.
         for arg in [
             "-w",
             "-W",

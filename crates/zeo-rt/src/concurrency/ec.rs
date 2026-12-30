@@ -27,7 +27,7 @@
 //!
 //! A new thread-local that fails the rule joins `Ec`: add the field, its
 //! `Default` arm, one line in [`swap`], and a `swap_*` fn beside the cell
-//! (5 edit points -- `signal::swap_return_target` is the template).
+//! (5 edit points -- `signal::swap_target` is the template).
 //!
 //! Oracle-pinned consequences (ruby 4.0.6): `throw` inside a fiber
 //! cannot see the resumer's `catch` (`UncaughtThrowError` at the throw),
@@ -43,13 +43,13 @@ use crate::RubyValue;
 /// own empty `Thread#[]` map, regardless of what its creator was doing.
 pub struct Ec {
     handling: Vec<RubyValue>,
-    home_stack: Vec<crate::signal::ProcHome>,
-    /// The in-flight `Signal::Return` target (`signal::RETURN_TARGET`):
-    /// per-coroutine by definition -- only one return is in flight per
+    home_stack: crate::signal::HomeStack,
+    /// The in-flight jump target (`signal::TARGET`):
+    /// per-coroutine by definition -- only one jump is in flight per
     /// coroutine, and it must not retarget another fiber's.
-    return_target: Option<crate::signal::ProcHome>,
+    jump_target: crate::signal::JumpHome,
     /// The C-ABI status protocol's pending signal (`signal::PENDING`):
-    /// per-coroutine for the same reason as `return_target` -- one signal
+    /// per-coroutine for the same reason as `jump_target` -- one signal
     /// in flight per coroutine, and a fiber switch must not let another
     /// fiber observe or consume it.
     pending: Option<crate::Signal>,
@@ -99,7 +99,7 @@ impl Default for Ec {
         Ec {
             handling: Vec::new(),
             home_stack: Vec::new(),
-            return_target: None,
+            jump_target: 0,
             pending: None,
             catch_tags: Vec::new(),
             pool: Vec::new(),
@@ -132,7 +132,7 @@ pub fn swap(ec: &mut Ec) {
     crate::lastmatch::swap_svars(&mut ec.svar_base, &mut ec.svar_scopes);
     crate::handling::swap_handling(&mut ec.handling);
     crate::signal::swap_home_stack(&mut ec.home_stack);
-    crate::signal::swap_return_target(&mut ec.return_target);
+    crate::signal::swap_target(&mut ec.jump_target);
     crate::signal::swap_pending(&mut ec.pending);
     crate::catch::swap_catch_tags(&mut ec.catch_tags);
     crate::release_pool::swap_pool(&mut ec.pool);

@@ -30,13 +30,16 @@ pub(crate) struct Refinement {
 /// rule -- a `def` written after the `using` is covered because its body
 /// sits inside the range, and one written above it is not.
 pub(crate) struct Activation {
+    /// The `using` or `refine` this came from.
+    pub marker: crate::hir::NodeId,
     pub module: ClassId,
     pub file: crate::hir::FileId,
     pub start: u32,
     pub end: u32,
 }
 
-/// One `using` written in a SNIPPET. The module is a run-time constant and
+/// One `using` whose module only the run time knows -- every one written in a
+/// SNIPPET, and those `analyze::usings` lists. The module is a value and
 /// what it refines lives in the running program's registry, so nothing here
 /// names either: the site is recorded by SPAN, reserves an activation slot
 /// (`zeo_rt::eval::reserve_using_slots`) and fills it when it runs. Every
@@ -46,6 +49,19 @@ pub(crate) struct EvalActivation {
     pub file: crate::hir::FileId,
     pub start: u32,
     pub end: u32,
+    /// The scope of a `using` that turns out to run on `main`, where the same
+    /// call on a module has another.
+    pub main: bool,
+    /// A compile-time activation that shares its file with a run-time one:
+    /// the slot is filled before the first statement.
+    pub module: Option<ClassId>,
+}
+
+/// The slots one `using` call fills, by what its `self` turns out to be.
+#[derive(Clone, Copy)]
+pub(crate) struct UsingSlots {
+    pub module: u32,
+    pub main: u32,
 }
 
 /// Which statement stream runs a class-body marker -- see
@@ -258,6 +274,29 @@ impl Compiler {
             .filter(|(_, a)| a.file == span.file && span.start >= a.start && span.start < a.end)
             .map(|(i, _)| i as u32)
             .collect()
+    }
+
+    /// Whether a refinement known only at run time can define `name`.
+    pub(crate) fn can_be_refined(&self, name: &str) -> bool {
+        match &self.refinable_names {
+            Some(names) => names.contains(name),
+            // These read the frame that calls them, which a dispatched send
+            // does not hand over.
+            None => !matches!(
+                name,
+                "eval"
+                    | "binding"
+                    | "instance_eval"
+                    | "class_eval"
+                    | "module_eval"
+                    | "local_variables"
+                    | "block_given?"
+                    | "require"
+                    | "require_relative"
+                    | "lambda"
+                    | "proc"
+            ),
+        }
     }
 
     /// The slot index one `using` marker reserved.

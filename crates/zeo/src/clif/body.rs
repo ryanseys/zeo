@@ -19,7 +19,6 @@ pub(crate) struct BodyFnSpec<'a> {
     pub body: &'a [crate::hir::NodeId],
     pub node: Option<crate::hir::NodeId>,
     pub has_blk: bool,
-    pub ruby2_keywords: bool,
     /// A class-method body: `self` is the Class value (frame label
     /// `Owner.name`, ivars are civars).
     pub self_is_class: bool,
@@ -396,8 +395,8 @@ fn define_method_body_as(
     fx.defining_class = def.defining_class;
     fx.lexical_home = def.lexical_home;
     fx.define_method_body = define_method_body;
-    // `def m = expr` stamps no line: ruby traces none in an endless body.
-    fx.skip_line_stamps = def.node.is_some_and(|n| {
+    // Ruby traces no line for the expression of `def m = expr`.
+    fx.first_line_untraced = def.node.is_some_and(|n| {
         analyzed
             .compiler
             .hir
@@ -407,6 +406,7 @@ fn define_method_body_as(
     fx.method_origin = def.origin_name.map(str::to_string);
     fx.method_params = Some(def.hir_params.clone());
     fx.self_is_class = def.self_is_class;
+    fx.is_class_body = def.label_override.is_some();
     fx.dyn_ivars = def.dyn_ivars;
     // A block written inside this body counts from the scope ruby names:
     // the class body a `define_method` sits in, one level up.
@@ -415,7 +415,6 @@ fn define_method_body_as(
         None => (label.clone(), 0),
     };
     fx.blk_ptr = blk_ptr;
-    fx.ruby2_keywords = def.ruby2_keywords;
     let ret_ok = fx.b.create_block();
     fx.ret = Some((dest, ret_ok));
     // The non-local-return home: pushed when a Proc built in this body (or
@@ -434,7 +433,13 @@ fn define_method_body_as(
         super::frames::emit_stack_check(&mut fx);
     }
     if needs_return_catch {
-        fx.call("zeo_rt_home_push", &[]);
+        if fx.is_class_body {
+            // A `return` in a block cannot leave a class body.
+            let no_env = fx.b.ins().iconst(fx.em.ptr, 0);
+            fx.call("zeo_rt_home_enter", &[no_env]);
+        } else {
+            fx.call("zeo_rt_home_push", &[]);
+        }
     }
 
     // What escaping blocks capture becomes a cell instead of a slot -- and
@@ -511,6 +516,11 @@ fn define_method_body_as(
         let line_v = fx.b.ins().iconst(types::I32, i64::from(line));
         let end_v = fx.b.ins().iconst(types::I32, i64::from(end_line));
         let args = [file_ptr, file_len, label_ptr, label_len, line_v, end_v];
+        if fx.first_line_untraced {
+            // The push stamps the `def`'s line, where the expression mostly is.
+            fx.prev_line = Some(line);
+            fx.prev_file = Some(file.clone());
+        }
         if needs_svar {
             super::frames::fetch_frame_hot(&mut fx);
             super::frames::own_frame(&mut fx);
@@ -563,13 +573,13 @@ fn define_method_body_as(
         && crate::analyze::captures::body_contains_runtime_eval(&analyzed.compiler, def.body);
     if publishes_eval_home {
         let params = def.hir_params.clone();
-        let (args, kw, unmark) = if define_method_body {
+        let (args, kw, spread) = if define_method_body {
             let null = fx.b.ins().iconst(fx.em.ptr, 0);
-            (null, null, false)
+            (null, null, 0)
         } else {
             super::call::build_zsuper_args(&mut fx, &params)?
         };
-        let unmark_v = fx.b.ins().iconst(types::I8, i64::from(unmark));
+        let spread_v = fx.b.ins().iconst(types::I8, spread);
         let blk = match blk_ptr {
             Some(b) => b,
             None => fx.b.ins().iconst(fx.em.ptr, 0),
@@ -577,7 +587,7 @@ fn define_method_body_as(
         let defining = def.defining_class.unwrap_or(def.owner);
         let dc = fx.b.ins().iconst(types::I32, i64::from(defining.0));
         let sym = fx.sym_id(def.name);
-        fx.call("zeo_rt_eval_home_push", &[blk, args, unmark_v, kw, dc, sym]);
+        fx.call("zeo_rt_eval_home_push", &[blk, args, spread_v, kw, dc, sym]);
     }
     // A string `*_eval` builds its cref on the CALLER's lexical chain
     // (CRuby reads it off the control frame), so any scope containing a
@@ -656,22 +666,8 @@ fn define_method_body_as(
     if needs_return_catch {
         // A `Signal::Return` aimed at THIS activation (asked before the
         // home pops) folds into the method's own value.
-        let kind = fx.call_status("zeo_rt_signal_kind", &[]);
-        let is_ret = fx.b.ins().icmp_imm_u(
-            cranelift_codegen::ir::condcodes::IntCC::Equal,
-            kind,
-            i64::from(zeo_abi::abi::SignalKind::Return as u8),
-        );
-        let ask = fx.b.create_block();
         let normal = fx.b.create_block();
-        fx.b.ins().brif(is_ret, ask, &[], normal, &[]);
-        fx.b.switch_to_block(ask);
-        let mine = fx.call_status("zeo_rt_return_targets_here", &[]);
-        let fold = fx.b.create_block();
-        fx.b.ins().brif(mine, fold, &[], normal, &[]);
-        fx.b.switch_to_block(fold);
-        fx.call("zeo_rt_signal_take", &[out_ptr]);
-        fx.b.ins().jump(ret_ok, &[]);
+        super::blocks::fold_return(&mut fx, out_ptr, ret_ok, normal);
         fx.b.switch_to_block(normal);
         goto_epi(&mut fx, 1);
     } else {
@@ -849,7 +845,10 @@ pub(super) fn define_toplevel(
     fx.self_ptr = Some(self_addr);
 
     match scope {
-        TopScope::Main { hoisted } => super::emit::main_installs(&mut fx, analyzed, hoisted)?,
+        TopScope::Main { hoisted } => {
+            super::refine::reserve_slots(&mut fx);
+            super::emit::main_installs(&mut fx, analyzed, hoisted)?;
+        }
         // The unit's `def`s registered at startup and were CONCEALED there
         // (`REG_CONCEAL_METHOD`); their file is running now, so they answer
         // from here on. Emitted unconditionally -- the runtime call is a

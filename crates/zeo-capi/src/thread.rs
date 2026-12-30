@@ -62,6 +62,9 @@ fn nested(outer: &str, inner: &str) -> Result<RubyValue, Signal> {
 /// arguments are `(yielded, callback_arg, argc, argv, blockarg)`, so the
 /// `Proc` has to rebuild the `argc`/`argv` pair on every call.
 ///
+/// `stop` is the call an `rb_iter_break` in `f` ends, for the entries that make
+/// one.
+///
 /// # Safety
 ///
 /// `f` must have that shape and must live as long as the process, which is
@@ -69,6 +72,7 @@ fn nested(outer: &str, inner: &str) -> Result<RubyValue, Signal> {
 pub(super) unsafe fn block_proc(
     f: unsafe extern "C-unwind" fn(Value, Value, c_int, *const Value, Value) -> Value,
     arg: Value,
+    stop: Option<zeo_rt::signal::Stop>,
 ) -> zeo_rt::RProc {
     // `usize` rather than the pointer, so the closure is `Send + Sync`.
     let addr = f as usize;
@@ -95,6 +99,10 @@ pub(super) unsafe fn block_proc(
             ) -> Value = unsafe { std::mem::transmute(addr) };
             let out = super::unwind::protect(|| unsafe {
                 body(first, arg, raw.len() as c_int, raw.as_ptr(), blk)
+            })
+            .map_err(|sig| match stop {
+                Some(stop) => stop.claim(sig),
+                None => sig,
             })?;
             scope.keep(out);
             let answer = unsafe { value_of(out) };
@@ -398,7 +406,7 @@ fn new_fiber(
     storage: Option<RubyValue>,
 ) -> Result<Value, Signal> {
     // SAFETY: the caller's own function, which lives in the loaded image.
-    let body = unsafe { block_proc(f, arg) };
+    let body = unsafe { block_proc(f, arg, None) };
     let args: Vec<RubyValue> = storage
         .map(|s| {
             let key = RubyValue::Symbol(Symbol::intern("storage"));

@@ -17,16 +17,21 @@ pub(crate) fn binding_value(fx: &mut Fx, site: NodeId) -> CResult<Option<Operand
     let (file, line) = fx
         .location(site)
         .map_or((String::new(), 0), |(f, l)| (f.to_string(), l));
-    Ok(Some(binding_value_at(fx, &file, line)))
+    Ok(Some(binding_value_at(fx, Some(site), &file, line)))
 }
 
 /// [`binding_value`] with the location supplied rather than read from a site
 /// -- `TOPLEVEL_BINDING`, whose location CRuby reports as `["<main>", 0]`.
 /// A scope that reports no names yields the DEGRADED form (self, no locals),
 /// which is what a program that never asks for one gets.
-pub(crate) fn binding_value_at(fx: &mut Fx, file: &str, line: u32) -> Operand {
+pub(crate) fn binding_value_at(
+    fx: &mut Fx,
+    site: Option<NodeId>,
+    file: &str,
+    line: u32,
+) -> Operand {
     let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
-    binding_value_with_self(fx, self_ptr, file, line)
+    binding_value_with_self(fx, site, self_ptr, file, line)
 }
 
 /// [`binding_value_at`] with `self` supplied rather than taken from the
@@ -34,6 +39,7 @@ pub(crate) fn binding_value_at(fx: &mut Fx, file: &str, line: u32) -> Operand {
 /// the caller's frame but binds `self` to the receiver.
 pub(crate) fn binding_value_with_self(
     fx: &mut Fx,
+    site: Option<NodeId>,
     self_ptr: cranelift_codegen::ir::Value,
     file: &str,
     line: u32,
@@ -41,19 +47,21 @@ pub(crate) fn binding_value_with_self(
     let names = fx.binding_names.clone();
     // Only a CELL local can be shared with a binding; a name the scope
     // reports but keeps in a slot cannot be reached from one.
-    let shared: Vec<&str> = names
-        .iter()
-        .flat_map(|n| n.iter())
-        .filter(|n| {
-            matches!(
-                fx.locals.get(*n),
-                Some(crate::clif::ctx::Local::Cell { .. })
-            )
-        })
-        .map(String::as_str)
-        .collect();
-    let (names_ptr, n) = crate::clif::statics::str_array(fx, &shared);
-    let cells_ptr = crate::clif::statics::cell_array(fx, &shared);
+    let shared = names.iter().flat_map(|n| n.iter()).filter(|n| {
+        matches!(
+            fx.locals.get(*n),
+            Some(crate::clif::ctx::Local::Cell { .. })
+        )
+    });
+    // A required file's locals live in the scope it was spliced into, under
+    // names of their own.
+    let view = site.and_then(|id| fx.an.compiler.hir.local_views.get(&id));
+    let (written, stored): (Vec<&str>, Vec<&str>) =
+        crate::hir::visible_locals(view.map(|v| &**v), shared)
+            .into_iter()
+            .unzip();
+    let (names_ptr, n) = crate::clif::statics::str_array(fx, &written);
+    let cells_ptr = crate::clif::statics::cell_array(fx, &stored);
     let (fptr, flen) = rodata_name(fx, file);
     let line_v = fx.b.ins().iconst(types::I32, i64::from(line));
     // The binding carries THIS scope's box: a `box.eval(source)` with a
@@ -77,6 +85,9 @@ pub(crate) fn binding_value_with_self(
             self_ptr, names_ptr, cells_ptr, n, fptr, flen, line_v, box_v, cref, out,
         ],
     );
+    if site.is_some_and(|id| fx.an.compiler.hir.singleton_homed.contains(&id)) {
+        fx.call("zeo_rt_binding_defines_on_singleton", &[out]);
+    }
     fx.owned_created += 1;
     Operand::Slot {
         ss,
@@ -125,9 +136,11 @@ pub(super) fn runtime_def(
         };
         // A CLASS method's frame separator is `.`, an instance method's `#`.
         let sep = if is_class_method { '.' } else { '#' };
-        crate::clif::blocks::FrameName::Method(match owner {
-            Some(owner) => format!("{owner}{sep}{name}"),
-            None => format!("Object{sep}{name}"),
+        let label = fx.an.compiler.hir.runtime_def_labels.get(&id);
+        crate::clif::blocks::FrameName::Method(match (label, owner) {
+            (Some(label), _) => label.trim_start_matches([':', '.', '#']).to_string(),
+            (None, Some(owner)) => format!("{owner}{sep}{name}"),
+            (None, None) => format!("Object{sep}{name}"),
         })
     } else {
         crate::clif::blocks::FrameName::Block
@@ -175,13 +188,16 @@ pub(super) fn runtime_def(
             tag: TagInfo::Known(ValueTag::Symbol as u8),
         });
     }
-    if is_class_method || !is_def {
-        // Both are ordinary sends to `self`; the proc MOVES into the args.
-        let verb = if is_class_method {
-            "define_singleton_method"
-        } else {
-            "define_method"
+    if is_class_method {
+        let moved = Operand::Slot {
+            ss: proc_ss,
+            owned: true,
+            tag: TagInfo::Known(ValueTag::Proc as u8),
         };
+        return define_singleton(fx, self_ptr, name, moved);
+    }
+    if !is_def {
+        // An ordinary send to `self`; the proc MOVES into the args.
         let argv =
             fx.b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
                 cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
@@ -207,7 +223,7 @@ pub(super) fn runtime_def(
             owned: false,
             tag: TagInfo::Unknown,
         };
-        return crate::clif::call::dynamic_send_ptr(fx, recv, verb, a0, 2);
+        return crate::clif::call::dynamic_send_ptr(fx, recv, "define_method", a0, 2);
     }
 
     // The cref's definee -- where the `def` was WRITTEN, a compile-time
@@ -217,27 +233,29 @@ pub(super) fn runtime_def(
         .defining_class
         .or(fx.method_class)
         .unwrap_or(crate::compiler::OBJECT_CLASS);
-    let cref_ss = fx.temp_slot();
-    let cref = fx.slot_addr(cref_ss, 0);
+    if let Some(owner) = fx.method_class
+        && fx.an.compiler.hir.singleton_homed.contains(&id)
     {
-        use cranelift_codegen::ir::{InstBuilder, MemFlagsData};
-        let fl = MemFlagsData::trusted();
-        let z = fx.b.ins().iconst(types::I64, 0);
-        for off in [0, 8, 16] {
-            fx.b.ins().store(fl, z, cref, off);
-        }
-        let tag =
-            fx.b.ins()
-                .iconst(types::I64, i64::from(ValueTag::Class as u8));
-        fx.b.ins().store(fl, tag, cref, TAG_OFFSET as i32);
-        let cid = fx.cid_value(cref_cid.0);
-        fx.b.ins()
-            .store(fl, cid, cref, zeo_abi::abi::PAYLOAD_OFFSET as i32);
+        let owner = class_value(fx, owner);
+        let body = Operand::Slot {
+            ss: proc_ss,
+            owned: true,
+            tag: TagInfo::Known(ValueTag::Proc as u8),
+        };
+        return define_singleton(fx, owner, name, body);
     }
+    let cref = class_value(fx, cref_cid);
     // Written at the TOP LEVEL a `def` is a PRIVATE instance method of
     // Object, exactly as a bare top-level `def` is.
-    let top_level = fx.method_class.is_none();
-    let private = fx.b.ins().iconst(types::I8, i64::from(u8::from(top_level)));
+    let top_level = fx.method_class.is_none() && !fx.in_object_def;
+    // One written in a method the run time installed goes, public, on the class
+    // that method was installed on.
+    let place = match (fx.in_runtime_def, top_level) {
+        (true, _) => zeo_abi::abi::DEF_IN_RUNTIME_DEF,
+        (false, true) => zeo_abi::abi::DEF_AT_TOP_LEVEL,
+        (false, false) => 0,
+    };
+    let place = fx.b.ins().iconst(types::I8, i64::from(place));
     // The class body's RUNNING visibility default rides along, applied by the
     // runtime to the definee it resolves -- which is not always the cref (a
     // `def` in a `Class.new` body installs on the new class).
@@ -251,7 +269,7 @@ pub(super) fn runtime_def(
     let out = fx.slot_addr(out_ss, 0);
     let status = fx.call_status(
         "zeo_rt_define_in_default_definee",
-        &[cref, self_ptr, sym, proc_addr, private, body_vis, out],
+        &[cref, self_ptr, sym, proc_addr, place, body_vis, out],
     );
     // The proc's reference moved into the runtime.
     fx.owned_consumed += 1;
@@ -262,6 +280,129 @@ pub(super) fn runtime_def(
         owned: true,
         tag: TagInfo::Known(ValueTag::Symbol as u8),
     })
+}
+
+/// The method name and body of a `def obj.x`, from the arguments of the call
+/// it was lowered to. `None` for a `define_singleton_method` the program wrote.
+pub(super) fn singleton_def(hir: &crate::hir::Hir, args: &[ArrayElem]) -> Option<(String, NodeId)> {
+    let [ArrayElem::Single(_), ArrayElem::Single(body)] = args else {
+        return None;
+    };
+    let name = hir.singleton_def_names.get(body)?;
+    Some((name.clone(), *body))
+}
+
+/// `def recv.name`, installed without a send: `recv` may have no
+/// `define_singleton_method`, or one of its own.
+pub(super) fn install_singleton_def(
+    fx: &mut Fx,
+    recv: NodeId,
+    name: &str,
+    body: NodeId,
+) -> CResult<Operand> {
+    let recv = pooled_ptr(fx, recv)?;
+    let body = super::lower_expr(fx, body)?;
+    define_singleton(fx, recv, name, body)
+}
+
+/// The address of a value that is class `cid`.
+fn class_value(fx: &mut Fx, cid: crate::compiler::ClassId) -> cranelift_codegen::ir::Value {
+    use cranelift_codegen::ir::{InstBuilder, MemFlagsData, types};
+    let ss = fx.temp_slot();
+    let at = fx.slot_addr(ss, 0);
+    let fl = MemFlagsData::trusted();
+    let z = fx.b.ins().iconst(types::I64, 0);
+    for off in [0, 8, 16] {
+        fx.b.ins().store(fl, z, at, off);
+    }
+    let tag =
+        fx.b.ins()
+            .iconst(types::I64, i64::from(ValueTag::Class as u8));
+    fx.b.ins().store(fl, tag, at, TAG_OFFSET as i32);
+    let cid = fx.cid_value(cid.0);
+    fx.b.ins()
+        .store(fl, cid, at, zeo_abi::abi::PAYLOAD_OFFSET as i32);
+    at
+}
+
+fn define_singleton(
+    fx: &mut Fx,
+    recv: cranelift_codegen::ir::Value,
+    name: &str,
+    body: Operand,
+) -> CResult<Operand> {
+    let sym = fx.sym_id(name);
+    let tag = body.tag();
+    let body_ptr = ownership::borrow_ptr(fx, &body);
+    if body.owned() {
+        ownership::pool_owned(fx, body_ptr, tag);
+    }
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let status = fx.call_status("zeo_rt_define_singleton", &[recv, sym, body_ptr, out]);
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Known(ValueTag::Symbol as u8),
+    })
+}
+
+/// The singleton class a `class << recv` opens.
+pub(super) fn singleton_class_read(fx: &mut Fx, recv: NodeId) -> CResult<Operand> {
+    let recv = pooled_ptr(fx, recv)?;
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let status = fx.call_status("zeo_rt_singleton_class", &[recv, out]);
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Known(ValueTag::Class as u8),
+    })
+}
+
+/// See [`crate::hir::Hir::class_reopens`].
+pub(super) fn reopen_class(
+    fx: &mut Fx,
+    owner: NodeId,
+    name: &str,
+    superclass: Option<NodeId>,
+    is_module: bool,
+) -> CResult<Operand> {
+    let owner = pooled_ptr(fx, owner)?;
+    let superclass = match superclass {
+        Some(superclass) => pooled_ptr(fx, superclass)?,
+        None => fx.b.ins().iconst(fx.em.ptr, 0),
+    };
+    let (nptr, nlen) = rodata_name(fx, name);
+    let is_module = fx.b.ins().iconst(types::I8, i64::from(is_module));
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let status = fx.call_status(
+        "zeo_rt_eval_class_open",
+        &[owner, nptr, nlen, superclass, is_module, out],
+    );
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Known(ValueTag::Class as u8),
+    })
+}
+
+/// The value of `id`, which the frame's pool keeps while it is borrowed.
+fn pooled_ptr(fx: &mut Fx, id: NodeId) -> CResult<cranelift_codegen::ir::Value> {
+    let op = super::lower_expr(fx, id)?;
+    let tag = op.tag();
+    let ptr = ownership::borrow_ptr(fx, &op);
+    if op.owned() {
+        ownership::pool_owned(fx, ptr, tag);
+    }
+    Ok(ptr)
 }
 
 /// `Ractor.new(*args, name: ...) { |*p| }` / `Ractor.new(&proc)`. The
@@ -307,7 +448,14 @@ pub(super) fn ractor_new(fx: &mut Fx, id: NodeId) -> CResult<Option<Operand>> {
             }
         }
     }
-    let argv = crate::clif::call::build_argv(fx, id, &args)?;
+    let null = fx.b.ins().iconst(fx.em.ptr, 0);
+    let splatted = args.iter().any(|a| matches!(a, ArrayElem::Splat(_)));
+    let (argv, argc, list) = if splatted {
+        (null, 0, crate::clif::call::build_array(fx, &args)?)
+    } else {
+        let argv = crate::clif::call::build_argv(fx, id, &args)?;
+        (argv, args.len() as i64, null)
+    };
     let name_ptr = match name_node {
         Some(v) => {
             let op = lower_expr(fx, v)?;
@@ -337,14 +485,14 @@ pub(super) fn ractor_new(fx: &mut Fx, id: NodeId) -> CResult<Option<Operand>> {
     let loc_len =
         fx.b.ins()
             .iconst(fx.em.ptr, if line == 0 { 0 } else { file.len() as i64 });
-    let argc = fx.b.ins().iconst(fx.em.ptr, args.len() as i64);
+    let argc = fx.b.ins().iconst(fx.em.ptr, argc);
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
     let status = fx.call_status(
         "zeo_rt_ractor_new",
-        &[blk, argv, argc, name_ptr, loc_ptr, loc_len, out],
+        &[blk, argv, argc, list, name_ptr, loc_ptr, loc_len, out],
     );
-    fx.fallible(status);
+    crate::clif::blocks::catch_break(fx, status, out);
     fx.owned_created += 1;
     Ok(Some(Operand::Slot {
         ss,
@@ -409,12 +557,9 @@ pub(super) fn runtime_eval(
             if op.owned() {
                 ownership::pool_owned(fx, p, op.tag());
             }
-            binding_value_with_self(fx, p, "(eval)", 0)
+            binding_value_with_self(fx, Some(id), p, "(eval)", 0)
         }
-        None => {
-            let _ = id;
-            binding_value_at(fx, "(eval)", 0)
-        }
+        None => binding_value_at(fx, Some(id), "(eval)", 0),
     };
     let scope_ptr = ownership::borrow_ptr(fx, &scope);
     ownership::pool_owned(fx, scope_ptr, scope.tag());

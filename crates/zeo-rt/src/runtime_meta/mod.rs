@@ -42,9 +42,9 @@ pub use api::{
     singleton_class_owner, singleton_owner_value, splice_mixin,
 };
 pub(crate) use api::{
-    DefEvent, class_method_undefined, overlay_class_method_private, overlay_class_undefs,
-    overlay_method_visibility, probe_def_hook, resolves_through_overlay, retire_names,
-    snapshot_below_overlay, snapshot_instance_method,
+    DefEvent, class_method_undefined, drop_extended_class_copy, overlay_class_method_private,
+    overlay_class_undefs, overlay_method_visibility, probe_def_hook, refresh_extended_copies,
+    resolves_through_overlay, retire_names, snapshot_below_overlay, snapshot_instance_method,
 };
 use api::{Placement, global_def_hook};
 pub(crate) use dyn_object::{blank_instance, compiled_subclass_construct, dyn_object_construct};
@@ -61,7 +61,7 @@ pub use frames::{
 };
 use frames::{current_frame_for, pop_method_frame, push_method_frame, update_frame_for};
 pub(crate) use frames::{
-    module_definee, singleton_definee, with_body_frame, with_singleton_definee,
+    method_frame_class, method_frame_is_singleton, module_definee, singleton_definee, with_body_frame, with_singleton_definee,
 };
 pub(crate) use lock::OverlayLock;
 use resolver::{clear_extended_name, immediate_kind, record_extended_names, walk_runtime_class};
@@ -70,21 +70,22 @@ pub use resolver::{
     extended_name_source, has_singleton_class, has_singleton_prepend,
     inherited_overlay_class_method, inherited_singleton_prepend, object_has_singleton_method,
     overlay_ancestors, overlay_class_method, overlay_class_method_below_prepends,
-    overlay_class_name, overlay_class_removed, overlay_constructor, overlay_has_instance_method,
-    overlay_is_module, overlay_is_removed, overlay_is_undefined, overlay_own_method,
+    overlay_class_address, overlay_class_name, overlay_class_removed, overlay_constructor,
+    overlay_has_instance_method,
+    overlay_is_module, overlay_is_removed, overlay_is_undefined, overlay_own_method, resolve_user_method,
     per_object_method_home, resolve_dynamic, runtime_allocate, runtime_class_id_by_name, set_name_bound,
     singleton_prepends_of,
 };
 pub use watermark::{
-    any_pending, call_value_body, class_is_uninitialized, fire_const_added, global_def_hook_owner,
-    intern_native_class, module_owner_class, module_subclass_construct,
-    name_runtime_class_if_anonymous, not_yet_defined, overlay_class_method_is_extended,
-    overlay_class_method_names, overlay_instance_method_names, overlay_refinement_of,
-    overlay_refinements_of, overlay_value_body, pending_defs_begin, pending_defs_end,
-    pending_defs_for, pending_here, refinement_import_methods, register_module_subclass,
-    runtime_class_allocate, runtime_class_dup, runtime_class_new, runtime_class_new_with,
-    runtime_module_dup, runtime_module_new, runtime_module_new_owned, runtime_refine,
-    runtime_singleton_class, set_temporary_class_name, with_pending_defs,
+    any_pending, call_value_body, class_is_uninitialized, class_name_is_temporary,
+    fire_const_added, global_def_hook_owner, intern_native_class, module_owner_class,
+    module_subclass_construct, name_runtime_class_if_anonymous, not_yet_defined,
+    overlay_class_method_is_extended, overlay_class_method_names, overlay_instance_method_names,
+    overlay_refinement_of, overlay_refinements_of, overlay_value_body, pending_defs_begin,
+    pending_defs_end, pending_defs_for, pending_here, refinement_import_methods,
+    register_module_subclass, runtime_class_allocate, runtime_class_dup, runtime_class_new,
+    runtime_class_new_with, runtime_module_dup, runtime_module_new, runtime_module_new_owned,
+    runtime_refine, runtime_singleton_class, set_temporary_class_name, with_pending_defs,
 };
 use watermark::{
     extended_class_method, extended_value_method, module_extendable_method_names,
@@ -895,6 +896,11 @@ pub(crate) fn patch_gen() -> u32 {
     PATCH_GEN.load(Ordering::Relaxed)
 }
 
+/// A held-back row became visible (`dispatch::concealed`).
+pub(crate) fn bump_patch_gen() {
+    PATCH_GEN.fetch_add(1, Ordering::Release);
+}
+
 /// Mark `id` ALONE -- no descendant closure.
 ///
 /// For a change one class's instances can see and its subclasses' cannot,
@@ -1176,6 +1182,17 @@ static PIN_SWEEP_AT: AtomicUsize = AtomicUsize::new(64);
 /// and an object can never collide.
 fn class_identity(cid: ClassId) -> usize {
     cid.0 as usize | (1usize << 48)
+}
+
+/// Whether anything was `extend`ed at run time.
+pub(crate) fn any_extended() -> bool {
+    GATES.load(Ordering::Relaxed) & GATE_ANY_EXTENDED != 0
+}
+
+/// The class [`class_identity`] made `key` from.
+fn class_of_identity(key: usize) -> Option<ClassId> {
+    let id = key ^ (1usize << 48);
+    u32::try_from(id).ok().map(ClassId)
 }
 
 /// The key a receiver's extended-module list is filed under. `extend` accepts
@@ -1631,12 +1648,12 @@ pub fn value_singleton_method(recv: &RubyValue, name: Symbol) -> Option<RProc> {
 /// identity (`dup` deliberately never calls this -- it drops the singleton
 /// class, Ruby's rule). The copy is pinned exactly as the original was, so
 /// its identity key stays sound for its lifetime.
-pub fn copy_value_singletons(from: &RubyValue, to: &RubyValue) {
+pub fn copy_value_singletons(from: &RubyValue, to: &RubyValue) -> Result<(), Signal> {
     if !singletons_may_answer(is_live(), from) {
-        return;
+        return Ok(());
     }
     let (Some(fk), Some(tk)) = (value_identity(from), value_identity(to)) else {
-        return;
+        return Ok(());
     };
     let mut copied = false;
     // Each read guard must be DEAD before the matching write lock: a let-chain
@@ -1689,6 +1706,11 @@ pub fn copy_value_singletons(from: &RubyValue, to: &RubyValue) {
         mark_singletons_for(to);
         mark_live();
     }
+    // A class's copy has them from `runtime_class_dup`.
+    if matches!(from, RubyValue::Class(_)) {
+        return Ok(());
+    }
+    watermark::copy_singleton_constants(from, to)
 }
 
 /// The CLASS half of the carry above: `Class#dup`/`#clone` both clone the

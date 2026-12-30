@@ -250,7 +250,6 @@ fn emit_program(em: &mut Emitter, analyzed: &Analyzed) -> CResult<FuncId> {
             body: &def.body,
             node: def.node,
             has_blk: def.has_blk,
-            ruby2_keywords: def.ruby2_keywords,
             self_is_class: false,
             label_override: None,
             discard_value: false,
@@ -275,7 +274,6 @@ fn emit_program(em: &mut Emitter, analyzed: &Analyzed) -> CResult<FuncId> {
                 body: &m.body,
                 node: m.node,
                 has_blk: m.has_blk,
-                ruby2_keywords: m.ruby2_keywords,
                 self_is_class: false,
                 label_override: None,
                 discard_value: false,
@@ -298,7 +296,6 @@ fn emit_program(em: &mut Emitter, analyzed: &Analyzed) -> CResult<FuncId> {
             body: &m.body,
             node: m.node,
             has_blk: m.has_blk,
-            ruby2_keywords: m.ruby2_keywords,
             self_is_class: true,
             label_override: None,
             discard_value: false,
@@ -320,7 +317,6 @@ fn emit_program(em: &mut Emitter, analyzed: &Analyzed) -> CResult<FuncId> {
             body: &m.body,
             node: m.node,
             has_blk: m.has_blk,
-            ruby2_keywords: m.ruby2_keywords,
             // A `def self.x` body runs with the CLASS as `self`, so its `@x`
             // is a class-level ivar and its `@@x` resolves against the class.
             self_is_class: m.singleton,
@@ -347,7 +343,6 @@ fn emit_program(em: &mut Emitter, analyzed: &Analyzed) -> CResult<FuncId> {
             body: &m.body,
             node: m.node,
             has_blk: m.has_blk,
-            ruby2_keywords: m.ruby2_keywords,
             self_is_class: false,
             label_override: None,
             discard_value: false,
@@ -372,7 +367,6 @@ fn emit_program(em: &mut Emitter, analyzed: &Analyzed) -> CResult<FuncId> {
             body: &cb.stmts,
             node: cb.node,
             has_blk: false,
-            ruby2_keywords: false,
             self_is_class: true,
             label_override: Some(cb.label.clone()),
             discard_value: cb.call.tail != super::collect::BodyTail::Own,
@@ -1222,6 +1216,7 @@ fn draft_sidecar(
         reg,
         load_path: program.load_path.clone(),
         n_load_path_search: program.n_load_path_search,
+        warning_flags: program.warning_flags.bits(),
         warnings: program.warnings.clone(),
         eval_install,
         // The Rust emitter registers a gated builtin itself, from the ids
@@ -1250,17 +1245,12 @@ pub(crate) fn param_entries(params: &crate::hir::Params, block: bool) -> Vec<(u8
     use crate::hir::KeywordParam;
     use zeo_abi::abi;
     fn named(kind: u8, name: &str) -> (u8, String) {
-        if name.starts_with("__") {
-            (kind, String::new())
-        } else {
-            (kind, name.to_string())
-        }
+        let written = crate::hir::written_param_name(name);
+        (kind, written.unwrap_or_default().to_string())
     }
     fn sigil(kind: u8, name: &Option<String>, s: &str) -> (u8, String) {
-        match name {
-            Some(n) if !n.starts_with("__") => (kind, n.clone()),
-            _ => (kind, s.to_string()),
-        }
+        let written = name.as_deref().and_then(crate::hir::written_param_name);
+        (kind, written.unwrap_or(s).to_string())
     }
     let mut out = Vec::new();
     for r in &params.required {
@@ -1287,6 +1277,9 @@ pub(crate) fn param_entries(params: &crate::hir::Params, block: bool) -> Vec<(u8
     }
     if let Some(kwrest) = &params.keyword_rest {
         out.push(sigil(abi::PARAM_KEYREST, kwrest, "**"));
+    }
+    if params.no_keywords {
+        out.push((abi::PARAM_NOKEY, String::new()));
     }
     if let Some(block) = &params.block {
         out.push(sigil(abi::PARAM_BLOCK, block, "&"));
@@ -1365,7 +1358,7 @@ pub(super) fn main_installs(
     // gets the cheap degraded form -- self = `main`, no locals -- because
     // `binding_names` stayed `None`; naming it anywhere upgrades both.
     {
-        let op = super::expr::binding_value_at(fx, "<main>", 0);
+        let op = super::expr::binding_value_at(fx, None, "<main>", 0);
         let vp = super::ownership::borrow_ptr(fx, &op);
         super::ownership::pool_owned(fx, vp, op.tag());
         let (nptr, nlen) = super::expr::rodata_name(fx, "TOPLEVEL_BINDING");

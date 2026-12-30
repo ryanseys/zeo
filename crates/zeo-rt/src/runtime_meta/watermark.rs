@@ -319,6 +319,17 @@ pub(super) fn module_extendable_method_names(mid: ClassId) -> Vec<Symbol> {
 /// `&RObj` body has no way to run against a bare value and is skipped, the same
 /// posture `extended_class_method` takes for its own unreachable cases.
 pub(super) fn extended_value_method(mid: ClassId, name: Symbol) -> Option<RProc> {
+    // The body the run time installed last, before the compiled ones.
+    if let Some(body) = overlay_value_body(mid, name) {
+        return Some(RProc::with_self_and_block(
+            move |self_val: &RubyValue, args: &[RubyValue], block| {
+                call_value_body(mid, name, &body, self_val, args, block)
+            },
+            RubyValue::Nil,
+            -1,
+            true,
+        ));
+    }
     let f = crate::builtins::class_table(mid)
         .and_then(|t| t(&name.name()))
         .map(crate::dispatch::ValueImpl::Rust)
@@ -709,6 +720,19 @@ pub fn runtime_singleton_class(recv: &RubyValue) -> Result<RubyValue, Signal> {
     Ok(RubyValue::Class(new_id))
 }
 
+/// The constants of `from`'s singleton class, for `to`, a copy of it.
+pub(super) fn copy_singleton_constants(from: &RubyValue, to: &RubyValue) -> Result<(), Signal> {
+    let source = singleton_class_key(from)
+        .and_then(|k| maps().singleton_classes.read().unwrap().get(&k).copied());
+    if let Some(source) = source
+        && !crate::constants::const_names_of(source.0).is_empty()
+        && let RubyValue::Class(copy) = runtime_singleton_class(to)?
+    {
+        crate::constants::copy_constants(source, copy);
+    }
+    Ok(())
+}
+
 /// `SomeModule.dup`/`.clone` -- a real, independent copy: a fresh runtime
 /// module id carrying its own snapshot of the original's OWN instance
 /// methods. Handing the original's handle back instead is silently
@@ -848,11 +872,7 @@ pub fn runtime_class_dup(cid: ClassId, clone: bool) -> Result<RubyValue, Signal>
     // Constants, class-level ivars and class variables are stored outside the
     // overlay entry, keyed by class id -- copied by value, so the two classes
     // diverge from here.
-    for name in crate::constants::const_names_of(cid.0) {
-        if let Some(v) = crate::constants::const_get_own(cid.0, &name) {
-            crate::constants::const_set(id_num, &name, v);
-        }
-    }
+    crate::constants::copy_constants(cid, new_id);
     for name in crate::civars::class_ivar_names(cid.0) {
         let v = crate::civars::class_ivar_get(cid.0, &name);
         crate::civars::class_ivar_set(id_num, &name, v)?;
@@ -863,6 +883,7 @@ pub fn runtime_class_dup(cid: ClassId, clone: bool) -> Result<RubyValue, Signal>
     }
     super::copy_class_extensions(cid, new_id);
     mark_live();
+    copy_singleton_constants(&RubyValue::Class(cid), &RubyValue::Class(new_id))?;
     if clone && crate::dispatch::class_frozen(cid) {
         crate::dispatch::class_set_frozen(new_id);
     }
@@ -1106,6 +1127,7 @@ pub fn runtime_refine(
         );
     }
     mark_live();
+    crate::eval::refine_called(module);
     let val = RubyValue::Class(new_id);
     with_body_frame(new_id, || body.call_with_self(&val, &[]))?;
     Ok(val)
@@ -1174,7 +1196,9 @@ pub fn refinement_import_methods(
             // emits a value bridge per method, and it takes `self` as a plain
             // `RubyValue`, so it passes straight through.
             let value_body = crate::dispatch::value_method(*mid, 0, name)
-                .map(|f| RProc::with_self_and_block(f.into_fn(), RubyValue::Nil, -1, true));
+                .map(|f| RProc::with_self_and_block(f.into_fn(), RubyValue::Nil, -1, true))
+                // A module built at run time keeps its own.
+                .or_else(|| overlay_value_body(*mid, name));
             let mut w = maps().classes.write().unwrap();
             let e = w.entry(hid.0).or_insert_with(OverlayEntry::delta);
             e.methods.insert(name, body);
@@ -1429,22 +1453,38 @@ pub fn intern_native_class(
 }
 
 /// Name a runtime class the first time it's assigned to a constant
-/// (`Foo = Class.new`). A no-op for a frozen id or an already-named runtime
-/// class (CRuby names on FIRST binding only).
-pub fn name_runtime_class_if_anonymous(id: ClassId, name: &str) {
+/// (`Foo = Class.new`), and say whether that named it. A no-op for a frozen id
+/// or an already-named runtime class (CRuby names on FIRST binding only); a
+/// temporary name is no name here.
+pub fn name_runtime_class_if_anonymous(id: ClassId, name: &str) -> bool {
     if id.0 < RUNTIME_CLASS_ID_BASE || !is_live() {
-        return;
+        return false;
     }
     if let Some(entry) = maps().classes.read().unwrap().get(&id.0) {
+        let was_temporary = TEMPORARY_NAMES.lock().remove(&id.0);
         let mut slot = entry.name.write().unwrap();
-        if slot.is_none() {
+        if slot.is_none() || was_temporary {
             *slot = Some(name.to_string());
             // A named class is reachable as a nested constant of its namespace
             // (`constants::nested_class_of` asks the registry, not the table),
             // so naming one changes what a constant lookup can find.
             crate::constants::bump_const_epoch();
+            return true;
         }
     }
+    false
+}
+
+/// Whether `id` has no name that lasts: none at all, or one that
+/// [`set_temporary_class_name`] gave it.
+pub fn class_name_is_temporary(id: ClassId) -> bool {
+    if id.0 < RUNTIME_CLASS_ID_BASE || !is_live() {
+        return false;
+    }
+    let classes = maps().classes.read().unwrap();
+    classes.get(&id.0).is_some_and(|entry| {
+        entry.name.read().unwrap().is_none() || TEMPORARY_NAMES.lock().contains(&id.0)
+    })
 }
 
 /// The runtime classes whose current name came from `set_temporary_name`

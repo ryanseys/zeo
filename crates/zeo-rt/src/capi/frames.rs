@@ -64,6 +64,12 @@ pub unsafe extern "C" fn zeo_rt_set_line(line: u32) {
     crate::frames::set_line(line);
 }
 
+/// [`zeo_rt_set_line`] for a line no `TracePoint` reports.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_set_line_untraced(line: u32) {
+    crate::frames::set_line_untraced(line);
+}
+
 /// [`zeo_rt_frame_push`] and [`zeo_rt_check_ints`] fused: the pair every
 /// prologue emits back-to-back, as ONE call.
 #[unsafe(no_mangle)]
@@ -117,14 +123,6 @@ pub unsafe extern "C" fn zeo_rt_frame_callee(fallback: u32, out: *mut RubyValue)
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_synthetic_c_frame_pop(pushed: i8) {
     crate::frames::synthetic_c_frame_pop_raw(pushed != 0);
-}
-
-/// Stamp the current backtrace onto a raised exception (the raise channels
-/// that build the exception in compiled code rather than through
-/// `zeo_rt_raise_error`).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn zeo_rt_stamp_backtrace(exc: *const RubyValue) {
-    crate::builtins::exception::attach_backtrace(unsafe { &*exc });
 }
 
 /// Note the frame's `self` for `TracePoint` binding capture -- a no-op
