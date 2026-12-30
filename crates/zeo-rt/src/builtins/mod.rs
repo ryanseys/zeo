@@ -672,17 +672,39 @@ pub(crate) fn coerce_operand_name(v: &RubyValue) -> String {
 /// `check_frozen`), which keep their handle-shaped signatures.
 pub(crate) fn check_frozen(recv: &RubyValue) -> Result<(), crate::Signal> {
     if recv.is_frozen() {
-        return Err(crate::dispatch::raise_error_details(
-            "FrozenError",
-            format!(
-                "can't modify frozen {}: {}",
-                class_name_of(recv),
-                recv.inspect_string()
-            ),
-            &[("receiver", recv.clone())],
-        ));
+        return Err(frozen_refusal(recv));
     }
     Ok(())
+}
+
+/// CRuby's `rb_error_frozen_object`, the FrozenError for a write to `recv`.
+/// The message calls the program's own `inspect`: what that raises is raised
+/// instead, and one that writes to `recv` itself reads as ` ...`.
+#[cold]
+pub(crate) fn frozen_refusal(recv: &RubyValue) -> crate::Signal {
+    thread_local! {
+        static SHOWING: std::cell::RefCell<crate::value::recursion::Visited> =
+            const { std::cell::RefCell::new(crate::value::recursion::Visited::new()) };
+    }
+    let id = crate::value::container_identity(recv);
+    let entered = id.is_none_or(|id| SHOWING.with_borrow_mut(|open| open.enter(id)));
+    let shown = if entered {
+        let shown = recv.try_inspect_string();
+        if id.is_some() {
+            SHOWING.with_borrow_mut(|open| open.leave());
+        }
+        match shown {
+            Ok(shown) => shown,
+            Err(raised) => return raised,
+        }
+    } else {
+        " ...".to_string()
+    };
+    crate::dispatch::raise_error_details(
+        "FrozenError",
+        format!("can't modify frozen {}: {shown}", class_name_of(recv)),
+        &[("receiver", recv.clone())],
+    )
 }
 
 /// The name CRuby uses for `v` in a coercion `TypeError` -- "no implicit

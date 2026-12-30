@@ -870,12 +870,7 @@ ruby_class! {
 }
 
 pub(crate) fn frozen_error(recv: &RubyValue) -> Signal {
-    let name = class_name(recv.class_id()).unwrap_or_else(|| "Struct".to_string());
-    crate::dispatch::raise_error_details(
-        "FrozenError",
-        format!("can't modify frozen {name}: {}", recv.inspect_string()),
-        &[("receiver", recv.clone())],
-    )
+    crate::builtins::frozen_refusal(recv)
 }
 
 /// Leading positional arguments with a trailing all-symbol-keyed Hash --
