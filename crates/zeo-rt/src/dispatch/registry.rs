@@ -558,7 +558,10 @@ impl ClassRegistry {
             }
             map
         });
-        let hit = map.get(&name).copied().map_or(Some(None), |h| h.map(Some))?;
+        let hit = map
+            .get(&name)
+            .copied()
+            .map_or(Some(None), |h| h.map(Some))?;
         // The flattened winner may be a row whose UNIT has not run. The map
         // is fill-once, so it cannot be filtered as it is built -- answering
         // "cannot say" instead sends the caller down the real walk, which
@@ -575,11 +578,7 @@ impl ClassRegistry {
     /// `flat_value_hit`'s class-receiver twin: user `def self.x` rows over
     /// the builtin class-method table for `id` itself (no ancestry -- the
     /// walk the caller falls back to covers Class/Module).
-    pub(super) fn flat_class_hit(
-        &self,
-        id: ClassId,
-        name: Symbol,
-    ) -> Option<FlatClassHit> {
+    pub(super) fn flat_class_hit(&self, id: ClassId, name: Symbol) -> Option<FlatClassHit> {
         let entry = self.entries.get(&id.0)?;
         // See `flat_value_hit`: this map is keyed on `id` alone, so one
         // question answers for the whole of it.

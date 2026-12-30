@@ -1162,7 +1162,8 @@ pub fn runtime_alias_method(id: ClassId, new: Symbol, old: Symbol) -> Result<Rub
             let key = crate::boxes::box_record_for_write(crate::boxes::current_box(), owner.0);
             let mut w = maps().classes.write().unwrap();
             let e = w.entry(key).or_insert_with(OverlayEntry::delta);
-            e.class_methods.insert(new, callee_wrapped_proc(source, new));
+            e.class_methods
+                .insert(new, callee_wrapped_proc(source, new));
             e.extended_class_methods.remove(&new);
             // The alias inherits its source's CURRENT visibility, exactly as
             // the instance arm below does -- CRuby copies the method entry,

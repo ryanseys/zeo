@@ -903,7 +903,11 @@ fn walk_class_body(
                     || compiler.class(class_id).imported_pkg.is_some()
                     || after_undef
                 {
-                    let conditional = if after_undef { Conditional::Yes } else { conditional };
+                    let conditional = if after_undef {
+                        Conditional::Yes
+                    } else {
+                        conditional
+                    };
                     register_body_def_method(compiler, class_id, stmt, conditional)?;
                     compiler.class_body_sites[site_idx].stmts.push(stmt);
                     continue;

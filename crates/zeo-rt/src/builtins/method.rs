@@ -189,6 +189,12 @@ pub(crate) fn home_of(recv: &RubyValue, name: Symbol) -> (ClassId, MethodKind) {
             {
                 return (home, MethodKind::Instance);
             }
+            if let RubyValue::Object(o) = recv
+                && crate::builtins::env::is_env_obj(o)
+                && crate::builtins::env::lookup(name.name_str()).is_some()
+            {
+                return (zeo_abi::ENV_SINGLETON_CLASS, MethodKind::Instance);
+            }
             (recv.class_id(), MethodKind::Instance)
         }
     }
@@ -470,12 +476,7 @@ fn recv_method(recv: &RubyValue) -> &RMethod {
 
 /// What `m` is a handle on, for `#==` and `#hash`.
 fn definition(m: &RMethod) -> crate::method_meta::Definition {
-    crate::method_meta::definition(
-        m.meta.as_ref(),
-        m.owner().unwrap_or(m.home),
-        m.kind,
-        m.name,
-    )
+    crate::method_meta::definition(m.meta.as_ref(), m.owner().unwrap_or(m.home), m.kind, m.name)
 }
 
 /// Shared body of `>>`/`<<`: both sides go through `#call`, so a Method, a

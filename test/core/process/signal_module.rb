@@ -1,5 +1,5 @@
 # The Signal module and the SignalException/Interrupt hierarchy: name<->number
-# resolution (signame/list), trap as a validated no-op returning the prior
+# resolution (signame/list), trap answering the prior
 # handler, and #signo/#signm on the exception objects.
 puts Signal.list["INT"]
 puts Signal.list["TERM"]

@@ -137,6 +137,7 @@ pub(crate) enum WaitKind {
 /// Park the calling thread until `w` is woken, `deadline` passes, or an
 /// interrupt it may receive arrives. The caller holds no lock.
 pub(crate) fn park(w: &Arc<Waiter>, deadline: Option<Instant>, kind: WaitKind) -> Parked {
+    crate::builtins::signal::before_blocking();
     let _sleeping = crate::thread::sleep_guard(w, kind);
     let counted = kind == WaitKind::OnThreads && crate::thread::is_ruby_thread();
     loop {

@@ -634,6 +634,7 @@ pub fn process_gvl() -> &'static Arc<Gvl> {
 /// [`Gvl::without`]: `without` returns `f()` immediately when this thread
 /// does not hold the Gvl, which is always true in the default parallel mode.
 pub fn without_gvl<R>(f: impl FnOnce() -> R) -> R {
+    crate::builtins::signal::before_blocking();
     let _blocked = crate::thread::block_guard();
     process_gvl().without(f)
 }

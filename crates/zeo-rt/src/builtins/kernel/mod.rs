@@ -1058,10 +1058,11 @@ ruby_module! {
     module_function def "printf" cfunc (_recv, *_args) { kernel_printf(__args) }
     module_function def "exit" cfunc (_recv, *_args) { Err(kernel_exit(__args)) }
     module_function def "abort" cfunc (_recv, *_args) { Err(kernel_abort(__args)) }
-    module_function def "exit!" cfunc (_recv, *_args) { kernel_exit_bang(__args) }
+    module_function def "exit!" cfunc (_recv, *_args) { Err(kernel_exit_bang(__args)) }
     module_function def "at_exit"(_recv, &block) {
-        let handler = crate::builtins::need_block!(block);
-        let handler = RubyValue::Proc(handler);
+        let Some(handler) = block else {
+            return Err(arg_error!("called without a block"));
+        };
         crate::exec::at_exit_register(handler.clone());
         Ok(handler)
     }
@@ -1123,16 +1124,9 @@ ruby_module! {
     // Refused, and refused the way ruby refuses them on a machine without
     // the call -- a NotImplementedError naming the function, not a
     // NoMethodError naming the method.
-    // `Kernel#fork` IS `Process.fork` in ruby -- same primitive, two names --
-    // so it dispatches there rather than forking itself, which also keeps a
-    // gem's `Process._fork` hook in the path.
+    // `Kernel#fork` IS `Process.fork` in ruby -- same primitive, two names.
     module_function def "fork"(_recv, &block) {
-        crate::dispatch::send_value(
-            &RubyValue::Class(zeo_abi::PROCESS_CLASS),
-            Symbol::intern("fork"),
-            &[],
-            block,
-        )
+        crate::builtins::process::fork(block)
     }
     // `nil` clears a hook that was never installed, so it succeeds; a Proc
     // would be accepted and then never called, so it is refused instead --

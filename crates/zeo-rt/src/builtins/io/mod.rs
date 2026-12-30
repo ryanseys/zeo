@@ -42,9 +42,7 @@ pub(crate) use handle::{
     check_readable, check_writable, file_value, file_value_mode, io_is_closed, pipe_value, raw_fd,
     set_handle_encodings, stream_of, uninit_io,
 };
-pub(crate) use open::{
-    dup_fd_file, nonblock_raises, popen_value, set_fd_cloexec, set_fd_nonblock, would_block,
-};
+pub(crate) use open::{nonblock_raises, popen_value, set_fd_cloexec, set_fd_nonblock, would_block};
 pub(crate) use read::{int_of, offset_of, stat_value, with_file};
 
 // The only callers are extensions, so a build with the ext features off
@@ -66,6 +64,15 @@ fn file_class_row(
     let row = crate::builtins::file::lookup_class(name)
         .unwrap_or_else(|| unreachable!("File.{name} is a row"));
     row(recv, args, block)
+}
+
+/// `fcntl`'s answer, or the errno it failed with.
+fn fcntl_ok(answer: libc::c_int) -> Result<libc::c_int, Signal> {
+    if answer < 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(crate::builtins::file::raise_errno(&e, "", ""));
+    }
+    Ok(answer)
 }
 
 ruby_class! {
@@ -1139,15 +1146,23 @@ ruby_class! {
         Ok(recv.clone())
     }
 
-    // `#close_on_exec?` -- CRuby marks a newly-opened fd close-on-exec by default
-    // (since Ruby 2.0), so this reports true; `#close_on_exec=` records the wish
-    // and answers it (the flag has no observable effect without an exec here).
+    // `#close_on_exec?` -- whether a program this one execs starts without the
+    // descriptor. Every one ruby opens is marked so, but the standard three.
     def "close_on_exec?" (recv, &_blk) {
-        let _ = recv;
-        Ok(RubyValue::Bool(true))
+        let flags = fcntl_ok(unsafe { libc::fcntl(raw_fd(recv)?, libc::F_GETFD) })?;
+        Ok(RubyValue::Bool(flags & libc::FD_CLOEXEC != 0))
     }
 
-    def "close_on_exec=" (_recv, close_on_exec, &_blk) {
+    def "close_on_exec=" (recv, close_on_exec, &_blk) {
+        let fd = raw_fd(recv)?;
+        let flags = fcntl_ok(unsafe { libc::fcntl(fd, libc::F_GETFD) })?;
+        let wanted = match close_on_exec {
+            RubyValue::Nil | RubyValue::Bool(false) => flags & !libc::FD_CLOEXEC,
+            _ => flags | libc::FD_CLOEXEC,
+        };
+        if wanted != flags {
+            fcntl_ok(unsafe { libc::fcntl(fd, libc::F_SETFD, wanted) })?;
+        }
         Ok(close_on_exec.clone())
     }
 
@@ -1363,8 +1378,9 @@ ruby_class! {
     // directions (the historical popen trick), keeping the handle on the
     // ordinary pipe backend. With a block, yields the IO and closes it after.
     def self."popen" cfunc (_recv, _command, _mode?, _opt?, _extra?, &block) {
-        use std::os::fd::FromRawFd;
-        use std::process::Stdio;
+        use std::os::fd::OwnedFd;
+
+        let popen_error = |e: &std::io::Error| crate::builtins::file::raise_errno(e, "popen", "");
 
         let mut rest = __args;
         let mut spawn_args: Vec<RubyValue> = Vec::new();
@@ -1400,56 +1416,24 @@ ruby_class! {
         let duplex = mode.contains('+');
         let write = mode.starts_with('w') || mode.starts_with('a');
 
-        let mut cmd = crate::builtins::process::build_spawn_command(&spawn_args)?;
-        let io = if duplex {
-            let mut fds = [0 as libc::c_int; 2];
-            // SAFETY: `fds` is a 2-element array `socketpair(2)` fills.
-            if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) } != 0 {
-                return Err(crate::builtins::file::raise_errno(
-                    &std::io::Error::last_os_error(),
-                    "popen",
-                    "",
-                ));
-            }
-            // Close-on-exec like every fd this runtime creates; the child's copies
-            // are re-opened by the exec-time `dup2` (see `set_fd_cloexec`).
-            for fd in fds {
-                set_fd_cloexec(fd);
-            }
-            // SAFETY: `socketpair(2)` just handed us these two fresh, owned fds.
-            let parent = unsafe { std::fs::File::from_raw_fd(fds[0]) };
-            // SAFETY: as above -- the child end, handed to the Command.
-            let child_end = unsafe { std::fs::File::from_raw_fd(fds[1]) };
-            cmd.stdin(Stdio::from(
-                child_end
-                    .try_clone()
-                    .map_err(|e| crate::builtins::process::spawn_error(&e))?,
-            ));
-            cmd.stdout(Stdio::from(child_end));
-            let child = cmd
-                .spawn()
-                .map_err(|e| crate::builtins::process::spawn_error(&e))?;
-            popen_value(parent, i64::from(child.id()))
+        let mut launch = crate::builtins::process::Launch::parse(&spawn_args, false)?;
+        let (near, far) = if duplex {
+            let (a, b) = std::os::unix::net::UnixStream::pair().map_err(|e| popen_error(&e))?;
+            (OwnedFd::from(a), OwnedFd::from(b))
         } else {
+            let (r, w) = std::io::pipe().map_err(|e| popen_error(&e))?;
             if write {
-                cmd.stdin(Stdio::piped());
+                (OwnedFd::from(w), OwnedFd::from(r))
             } else {
-                cmd.stdout(Stdio::piped());
+                (OwnedFd::from(r), OwnedFd::from(w))
             }
-            let mut child = cmd
-                .spawn()
-                .map_err(|e| crate::builtins::process::spawn_error(&e))?;
-            let f: std::fs::File = if write {
-                std::os::fd::OwnedFd::from(child.stdin.take().expect("stdin was piped")).into()
-            } else {
-                std::os::fd::OwnedFd::from(child.stdout.take().expect("stdout was piped")).into()
-            };
-            popen_value(f, i64::from(child.id()))
         };
-        // `Command` keeps the Stdio fds it was handed until it drops -- for the
-        // duplex socketpair that is the child's own end, and holding it here would
-        // deny the parent its EOF forever. The block form reads below, so drop NOW.
-        drop(cmd);
+        if duplex {
+            launch.give(0, far.try_clone().map_err(|e| popen_error(&e))?);
+        }
+        launch.give(if write && !duplex { 0 } else { 1 }, far);
+        let pid = launch.start()?;
+        let io = popen_value(near.into(), pid);
 
         let Some(RubyValue::Proc(p)) = block else {
             return Ok(io);

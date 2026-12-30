@@ -113,7 +113,10 @@ pub(super) fn literal_box_eval(
     stamp_line(fx, call);
     let (cptr, clen) = super::expr::rodata_name(fx, "Ruby::Box#eval");
     let pushed = fx.call_status("zeo_rt_synthetic_c_frame_push", &[cptr, clen]);
-    let line = body.first().and_then(|&s| fx.location(s)).map_or(1, |(_, l)| l);
+    let line = body
+        .first()
+        .and_then(|&s| fx.location(s))
+        .map_or(1, |(_, l)| l);
     let end_line = body.last().map_or(line, |&s| {
         crate::analyze::source::source_end_line(&fx.an.compiler, s)
     });
@@ -923,7 +926,11 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
             }) else {
                 return Ok(());
             };
-            let pushed = if an.compiler.hir.has_flag(stmt, crate::hir::NodeFlag::ALIAS_METHOD_CALL) {
+            let pushed = if an
+                .compiler
+                .hir
+                .has_flag(stmt, crate::hir::NodeFlag::ALIAS_METHOD_CALL)
+            {
                 let (lptr, llen) = super::expr::rodata_name(fx, "Module#alias_method");
                 fx.call("zeo_rt_synthetic_c_frame_push", &[lptr, llen])
             } else {

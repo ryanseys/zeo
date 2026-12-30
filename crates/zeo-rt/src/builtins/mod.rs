@@ -1420,9 +1420,7 @@ pub(crate) mod gate {
     /// dispatch table built from the reflection list would lose the hidden
     /// rows, whose whole purpose is to be called.
     pub(crate) fn dispatch_names(id: ClassId, side: super::Side) -> &'static [&'static str] {
-        super::side_of(id, side)
-            .map(|m| (m.names)())
-            .unwrap_or(&[])
+        super::side_of(id, side).map(|m| (m.names)()).unwrap_or(&[])
     }
 
     /// One gated class's six filtered fn-pointer views: the class's own

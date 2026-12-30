@@ -9,8 +9,8 @@ mod split;
 mod subst;
 
 use crate::builtins::{
-    arg_error, arg_int, arg_str, block_or_enum, convert, index_error, inherited_row, pack, range_error,
-    recv_str, regexp_error, type_error,
+    arg_error, arg_int, arg_str, block_or_enum, convert, index_error, inherited_row, pack,
+    range_error, recv_str, regexp_error, type_error,
 };
 use crate::{RubyValue, Signal};
 use zeo_macros::ruby_class;

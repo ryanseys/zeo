@@ -435,7 +435,12 @@ pub(super) fn autoload_touch(fx: &mut Fx, cid: crate::compiler::ClassId) {
     // inside `module Kramdown::Converter`, which has a `Kramdown` of its own,
     // `Kramdown::Utils` found nothing and `Configurable`'s target never ran.
     let mut path = vec![cid];
-    while let Some(parent) = fx.an.compiler.class(*path.last().expect("seeded")).lexical_parent {
+    while let Some(parent) = fx
+        .an
+        .compiler
+        .class(*path.last().expect("seeded"))
+        .lexical_parent
+    {
         path.push(parent);
     }
     path.reverse();

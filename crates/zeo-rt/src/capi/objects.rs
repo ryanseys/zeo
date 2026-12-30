@@ -314,7 +314,11 @@ pub unsafe extern "C" fn zeo_rt_const_get_at(
 /// answer for such a name is "constant" before anything loads, and asking
 /// loads nothing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn zeo_rt_autoload_pending(owner: u32, name: *const u8, name_len: usize) -> i8 {
+pub unsafe extern "C" fn zeo_rt_autoload_pending(
+    owner: u32,
+    name: *const u8,
+    name_len: usize,
+) -> i8 {
     if !crate::builtins::rmodule::ANY_PENDING_AUTOLOAD.load(std::sync::atomic::Ordering::Relaxed) {
         return 0;
     }

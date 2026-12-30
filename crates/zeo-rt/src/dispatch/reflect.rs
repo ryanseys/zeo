@@ -112,6 +112,14 @@ pub fn responds_to_value(recv: &RubyValue, name: Symbol, include_all: bool) -> b
     {
         return true;
     }
+    // ENV's rows hang off one object, which `ENV.class` (`Object`) says
+    // nothing about -- the same identity probe dispatch makes.
+    if let RubyValue::Object(o) = recv
+        && crate::builtins::env::is_env_obj(o)
+        && crate::builtins::env::answers(name.name_str())
+    {
+        return true;
+    }
     responds_to(recv.class_id(), name, include_all)
 }
 
