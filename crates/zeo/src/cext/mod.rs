@@ -37,14 +37,11 @@ use std::path::{Path, PathBuf};
 /// two together: an extension that starts passing leaves both.
 pub const BUILTIN_ANSWERS: &[&str] = &[
     "bigdecimal",
-    "date",
     "digest",
     "openssl",
     "prism",
-    "psych",
     "stringio",
     "strscan",
-    "zlib",
 ];
 
 /// MRI's headers, as `(include, config)`, fetched on the first call that

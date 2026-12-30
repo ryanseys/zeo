@@ -99,18 +99,19 @@ Real gaps with a named road; each closes when its road is walked.
 
   | Gem | Through its C extension | Wall |
   |---|---|---|
-  | json, nkf, io-console, prism, syslog | **passes** | -- |
+  | date, erb, io-console, json, nkf, psych, rbs, syslog, zlib | **passes** | -- |
   | bigdecimal | fails at `Init` | `rb_define_class(.., rb_cNumeric)` sees `false` |
-  | date | loads; `>>` and `strftime` wrong | a stray `ractor` send; empty strftime |
-  | debug | does not load | `rb_iseq_code_location` (iseq internals; closed) |
-  | digest | loads; then raises | `Digest::Base cannot be directly inherited` |
-  | erb | loads; SIGSEGV | first `ERB::Escape.html_escape` |
+  | debug | does not load | `rb_objspace_each_objects` and iseq internals (closed) |
+  | digest | loads; SHA2 missing | `digest/sha2` arrives through `const_missing` |
   | fiddle | fails at `Init` | `rb_memory_view_register` is a stub |
-  | openssl | fails at `Init` | `rb_require("digest")` leaves `Digest` undefined |
-  | psych | fails in its Ruby half | `Psych::Config` unresolved on the store road |
-  | rbs | every answer right; SIGSEGV at exit | TypedData teardown |
-  | stringio, zlib | fail at first call | an Integer the boundary refuses to hand over |
-  | strscan | fails at first scan | `rb_reg_onig_match` (refused by decision) |
+  | openssl | does not load | undefined symbol `SSL_get0_signature_name` |
+  | prism | Ruby half runs alone | `Init_prism` never runs |
+  | stringio | fails at `StringIO.new` | `rb_io_extract_modeenc` is a stub |
+  | strscan | does not load | zeo links Oniguruma, not Onigmo |
+
+  A lockfile that names one of the failing gems still gets a working
+  library where zeo has its own: `zeo::cext::BUILTIN_ANSWERS` lists them,
+  and zeo's implementation answers instead of the gem's.
 
   racc is excluded (zeo declines its C accelerator by design) and resolv
   (its only extension is Windows-only).
