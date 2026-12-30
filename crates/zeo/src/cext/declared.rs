@@ -14,6 +14,10 @@
 //! the extension did define the class, so an `#ifdef` that dropped one at
 //! build time drops it here too.
 //!
+//! A class the C asks about first (`rb_const_defined_at`) belongs to someone
+//! else, and is left out: oj makes a `JSON::NestingError` only where the json
+//! gem has not, and with a different parent.
+//!
 //! This is a text scan, not a C parser. A name it cannot follow is left out,
 //! which leaves that class as it was without the scan.
 
@@ -40,6 +44,8 @@ const CALLS: &[&str] = &[
     "rb_const_get",
     "rb_const_get_at",
     "rb_path2class",
+    "rb_const_defined",
+    "rb_const_defined_at",
 ];
 
 /// Ruby source restating every class the C under `dir` defines with a parent
@@ -81,7 +87,9 @@ fn declarations(texts: &[String], known: &dyn Fn(&str) -> bool) -> Option<String
     let mut defs: BTreeMap<String, Definition> = BTreeMap::new();
     let mut disputed = HashSet::new();
     for text in texts {
-        for (path, def) in (Scan::new(&shared)).run(text).defs {
+        let scan = Scan::new(&shared).run(text);
+        disputed.extend(scan.asked);
+        for (path, def) in scan.defs {
             if *defs.entry(path.clone()).or_insert_with(|| def.clone()) != def {
                 disputed.insert(path);
             }
@@ -167,6 +175,8 @@ struct Scan<'a> {
     shared: &'a Vars,
     vars: Vars,
     defs: Vec<(String, Definition)>,
+    /// The paths it asks about before it defines them.
+    asked: Vec<String>,
 }
 
 impl<'a> Scan<'a> {
@@ -175,6 +185,7 @@ impl<'a> Scan<'a> {
             shared,
             vars: Vars::new(),
             defs: Vec::new(),
+            asked: Vec::new(),
         }
     }
 
@@ -205,7 +216,9 @@ impl<'a> Scan<'a> {
             "rb_define_class_under"
             | "rb_define_module_under"
             | "rb_const_get"
-            | "rb_const_get_at" => (Some(self.value(args.first()?)?), &args[1..]),
+            | "rb_const_get_at"
+            | "rb_const_defined"
+            | "rb_const_defined_at" => (Some(self.value(args.first()?)?), &args[1..]),
             _ => (None, args),
         };
         let leaf = constant_name(args.first()?)?;
@@ -213,6 +226,10 @@ impl<'a> Scan<'a> {
             None | Some("Object") => leaf.to_string(),
             Some(outer) => format!("{outer}::{leaf}"),
         };
+        if name.starts_with("rb_const_defined") {
+            self.asked.push(path);
+            return None;
+        }
         let is_module = name.starts_with("rb_define_module");
         if is_module || name.starts_with("rb_define_class") {
             let superclass = match is_module {
@@ -393,6 +410,25 @@ mod tests {
             "#]),
             "class ::BigDecimal < ::Numeric; end if ::Object.const_defined?(\"BigDecimal\")\n\
              class ::Plain; end if ::Object.const_defined?(\"Plain\")\n"
+        );
+    }
+
+    /// oj: the json gem's class has another parent, so the C's is a guess.
+    #[test]
+    fn a_class_the_c_asks_about_first_is_left_out() {
+        let text = declared(&[r#"
+            json = rb_define_module("JSON");
+            if (rb_const_defined_at(json, rb_intern("NestingError"))) {
+                rb_const_get(json, rb_intern("NestingError"));
+            } else {
+                rb_define_class_under(json, "NestingError", rb_eStandardError);
+            }
+            rb_define_class_under(json, "Mine", rb_eStandardError);
+        "#]);
+        assert!(!text.contains("NestingError"), "{text}");
+        assert!(
+            text.contains("class ::JSON::Mine < ::StandardError"),
+            "{text}"
         );
     }
 
