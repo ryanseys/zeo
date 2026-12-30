@@ -167,6 +167,18 @@ pub(super) fn binop(
         super::expr::park_reassignable(fx, Some(recv), a, &[arg])
     };
     let b_op = super::expr::lower_expr(fx, arg)?;
+    if matches!(op, BinOp::Eq | BinOp::Ne)
+        && matches!(b_op, Operand::Nil)
+        && only_nil_equals_nil(fx)
+    {
+        let tag = Side::new(fx, a).tag(fx);
+        let cc = match op {
+            BinOp::Eq => IntCC::Equal,
+            _ => IntCC::NotEqual,
+        };
+        let nil = i64::from(ValueTag::Nil as u8);
+        return Ok(Operand::Bool(fx.b.ins().icmp_imm_u(cc, tag, nil)));
+    }
     boxed_binop(fx, op, name, a, b_op, branch)
 }
 
@@ -189,6 +201,18 @@ fn nil_eq_pristine(fx: &Fx) -> bool {
         && c.method_in_chain(zeo_abi::NIL_CLASS, "!=").is_none()
         && !c.may_be_patched_at_runtime("==")
         && !c.may_be_patched_at_runtime("!=")
+}
+
+/// Whether `x == nil` is true of `nil` alone for the whole run: no class in
+/// the program's text has an `==` or a `!=` of its own, so what answers is a
+/// built-in's, and none of those takes `nil` for an equal. A receiver whose
+/// answer is an error, a husk a Ractor moved out of, has to be ruled out too.
+fn only_nil_equals_nil(fx: &Fx) -> bool {
+    let c = &fx.an.compiler;
+    nil_eq_pristine(fx)
+        && fx.eval_mode.is_none()
+        && !c.moved_receiver_possible()
+        && !c.scopes.iter().any(|s| s.name == "==" || s.name == "!=")
 }
 
 pub(super) fn operator_fast_path(fx: &Fx, name: &str) -> bool {
