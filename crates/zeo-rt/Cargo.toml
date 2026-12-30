@@ -68,6 +68,7 @@ ruby-prism-sys.workspace = true
 parking_lot.workspace = true
 indexmap.workspace = true
 foldhash.workspace = true
+memchr.workspace = true
 # THE regex engine: Oniguruma, which CRuby's Onigmo forked from, speaking
 # Ruby's own syntax (`Syntax::ruby()`). Every `Regexp` compiles and matches
 # here -- one engine, so what it refuses ruby refuses and what it accepts
