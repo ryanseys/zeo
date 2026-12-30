@@ -1,13 +1,10 @@
 //! `Fiber`'s method rows. Every fiber call -- statically typed or a
 //! dynamic `send` -- dispatches through these rows, which wrap
-//! `crate::fiber`'s primitives with CRuby-verbatim error messages.
-//!
-//! zeo has no fiber SCHEDULER, and the scheduler quartet says so rather than
-//! pretending: `.scheduler`/`.current_scheduler` answer nil, `.set_scheduler`
-//! accepts nil alone, and `.schedule` raises the same `RuntimeError` CRuby
-//! raises when no scheduler is installed.
+//! `crate::fiber`'s primitives with CRuby-verbatim error messages. The
+//! scheduler rows are `concurrency::scheduler`'s.
 
 use crate::builtins::{arg_error, type_error};
+use crate::concurrency::scheduler;
 use crate::fiber;
 use crate::signal::Signal;
 use crate::value::RubyValue;
@@ -107,20 +104,17 @@ ruby_class! {
     def self."yield" cfunc (_recv, *args) {
         fiber::fiber_yield(args)
     }
-    // The scheduler quartet. There is no fiber scheduler here, so every query
-    // answers nil, `set_scheduler` takes only the nil that installs none, and
-    // `schedule` raises the very error CRuby raises without one.
-    def self."scheduler" | "current_scheduler" (_recv) {
-        Ok(RubyValue::Nil)
+    def self."scheduler"(_recv) {
+        Ok(scheduler::scheduler())
     }
-    def self."set_scheduler"(_recv, scheduler) {
-        if !scheduler.is_nil() {
-            return Err(crate::builtins::not_impl_error!("zeo has no fiber scheduler"));
-        }
-        Ok(RubyValue::Nil)
+    def self."current_scheduler"(_recv) {
+        Ok(scheduler::current_scheduler().unwrap_or(RubyValue::Nil))
     }
-    def self."schedule" cfunc (_recv, *_args, &_block) {
-        Err(crate::builtins::runtime_error!("No scheduler is available!"))
+    def self."set_scheduler"(_recv, new) {
+        scheduler::set_scheduler(new.clone())
+    }
+    def self."schedule" cfunc (_recv, *args, &block) {
+        scheduler::schedule(args, block)
     }
     // How many reasons the running fiber has to block, or false for none.
     def self."blocking?"(_recv) {

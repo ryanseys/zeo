@@ -53,14 +53,14 @@ ruby_class! {
         })
     }
     def "max="(recv, arg) {
-        queue_set_max(&recv.as_queue_unchecked(), positive_size(arg_int!(arg))?);
+        queue_set_max(&recv.as_queue_unchecked(), positive_size(arg_int!(arg))?)?;
         Ok((*arg).clone())
     }
     // CRuby defines `clear` and `num_waiting` on BOTH Queue and SizedQueue,
     // so each is listed by its own class; the bodies are Queue's.
     def "clear"(recv) {
         let q = crate::builtins::queue::live_queue(recv)?;
-        crate::thread::queue_clear(&q);
+        crate::thread::queue_clear(&q)?;
         Ok(RubyValue::Queue(q))
     }
     def "num_waiting"(recv) {

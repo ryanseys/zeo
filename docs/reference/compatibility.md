@@ -663,12 +663,18 @@ exception reachable from its own VM error slot; a reference count does not.
 
 The fiber surface is faithful, `#transfer` between any two fibers included
 (`test/core/thread/fibers_transfer_between_each_other.rb`,
-`what_ends_a_fiber.rb`, `a_fiber_and_what_it_carries.rb`), with one bound:
+`what_ends_a_fiber.rb`, `a_fiber_and_what_it_carries.rb`).
 
-- **There is no fiber scheduler.** `.scheduler`/`.current_scheduler` answer
-  nil, `.set_scheduler(nil)` succeeds and any other argument raises
-  `NotImplementedError`, and `.schedule` raises the same `RuntimeError: No
-  scheduler is available!` CRuby raises without one.
+A fiber scheduler runs what a fiber waits for in `sleep`, `Mutex`, `Queue`,
+`SizedQueue`, `ConditionVariable` and `Thread#join`
+(`test/core/thread/a_scheduler_runs_the_waits_of_its_fibers.rb`,
+`setting_a_fiber_scheduler.rb`), with one bound:
+
+- **A read, a write or a wait for a child process does not reach the
+  scheduler.** `io_wait`, `io_select`, `io_read`, `io_write`, `io_close`,
+  `process_wait`, `address_resolve`, `blocking_operation_wait` and
+  `fiber_interrupt` are never called: the operation blocks the thread and the
+  answer is the same.
 
 ### `IO#timeout`
 

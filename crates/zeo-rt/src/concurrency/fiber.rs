@@ -979,6 +979,13 @@ pub fn blocking_count() -> u32 {
     BLOCKING.get()
 }
 
+/// `fork` leaves the child one fiber that matters, the one that called it, and
+/// that one blocks: it has taken the place of the thread's own.
+pub(super) fn block_after_fork() {
+    with_current(|c| c.blocking.store(true, Ordering::Relaxed));
+    BLOCKING.set(1);
+}
+
 /// `Fiber.blocking { |fiber| ... }`.
 pub fn fiber_blocking(
     body: impl FnOnce(RubyValue) -> Result<RubyValue, Signal>,

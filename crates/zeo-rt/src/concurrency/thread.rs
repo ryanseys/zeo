@@ -525,7 +525,11 @@ fn locals_of(t: &RThread) -> FiberLocals {
     if !is_current_thread(t) {
         return t.locals.clone();
     }
-    FIBER_LOCALS.with(|s| s.borrow_mut().get_or_insert_with(|| t.locals.clone()).clone())
+    FIBER_LOCALS.with(|s| {
+        s.borrow_mut()
+            .get_or_insert_with(|| t.locals.clone())
+            .clone()
+    })
 }
 
 /// `Thread.current` -- the running thread's object, or the main thread's when
@@ -615,6 +619,10 @@ pub fn thread_start(data: &RThread, block: RubyValue, args: Vec<RubyValue>) -> b
             // a brand-new OS thread whose `frames` TLS starts empty.
             let result = body.call(&args);
             drop((body, args));
+            // The fibers a scheduler still has run to their end first. What it
+            // raises replaces nothing the body raised.
+            let closed = super::scheduler::set_scheduler(RubyValue::Nil);
+            let result = result.and_then(|v| closed.map(|_| v));
             // Suspended fibers this thread created are torn down here, while
             // its thread-locals are alive (see
             // `fiber::terminate_thread_fibers`).
@@ -701,6 +709,11 @@ fn finish(t: &RThread, outcome: Outcome) {
     life.outcome = Some(outcome);
     life.joiners.wake_all();
     drop(life);
+    // What a joiner's scheduler raises becomes this thread's own end, for
+    // whoever asks from here on. That joiner may have read the outcome already.
+    if let Err(sig) = super::scheduler::deliver_unblocks() {
+        t.life.lock().outcome = Some(Outcome::Ended(Err(sig)));
+    }
     // After the joiners are awake, so a program whose last runnable thread
     // ends by releasing another is not a deadlock.
     super::wait::note_dead();
@@ -710,6 +723,8 @@ fn finish(t: &RThread, outcome: Outcome) {
 /// thread, and every other one has ended.
 pub fn after_fork_in_child() {
     super::wait::only_this_thread_is_live();
+    super::scheduler::forget();
+    crate::fiber::block_after_fork();
     let Some(me) = current_thread_opt() else {
         return;
     };
@@ -757,7 +772,7 @@ pub fn terminate_other_threads() {
             if life.outcome.is_some() {
                 continue;
             }
-            life.joiners.enter()
+            life.joiners.enter(|| RubyValue::Nil)
         };
         let slice = Instant::now() + std::time::Duration::from_millis(20);
         masked(|| park(&w, Some(slice), WaitKind::Free));
@@ -1082,15 +1097,17 @@ pub fn thread_stop_current() -> Result<RubyValue, Signal> {
             "stopping only thread\n\tnote: use sleep to stop forever".to_string(),
         ));
     }
-    park(&Waiter::here(), None, WaitKind::OnThreads);
-    check_interrupt()?;
+    let w = Waiter::here(thread_current);
+    park(&w, None, WaitKind::OnThreads);
+    w.interruption()?;
     Ok(RubyValue::Nil)
 }
 
 /// `Kernel#sleep`: until the deadline, or until `#wakeup` ends it early.
 pub fn thread_sleep(deadline: Option<Instant>) -> Result<(), Signal> {
-    park(&Waiter::here(), deadline, WaitKind::Free);
-    check_interrupt()
+    let w = Waiter::here(thread_current);
+    park(&w, deadline, WaitKind::Free);
+    w.interruption()
 }
 
 /// `Thread#wakeup` -- end the wait the target is in. A `Queue#pop` or a
@@ -1101,7 +1118,8 @@ pub fn thread_wakeup(t: &RThread) -> Result<(), &'static str> {
     if !thread_alive(t) {
         return Err("killed thread");
     }
-    if let Some((w, _)) = t.parks.lock().last() {
+    let parked = t.parks.lock().last().map(|(w, _)| w.clone());
+    if let Some(w) = parked {
         w.wake();
     }
     Ok(())
@@ -1322,7 +1340,7 @@ fn wait_for_end(t: &RThread, deadline: Option<Instant>) -> Result<bool, Signal> 
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return Ok(false);
         }
-        let w = life.joiners.enter();
+        let w = life.joiners.enter(|| RubyValue::Thread(t.clone()));
         drop(life);
         let kind = match deadline {
             Some(_) => WaitKind::Free,
@@ -1333,7 +1351,7 @@ fn wait_for_end(t: &RThread, deadline: Option<Instant>) -> Result<bool, Signal> 
         life.joiners.leave(&w);
         if parked == Parked::Interrupted {
             drop(life);
-            check_interrupt()?;
+            w.interruption()?;
             life = t.life.lock();
         }
     }
