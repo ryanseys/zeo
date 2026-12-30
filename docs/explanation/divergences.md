@@ -1,37 +1,8 @@
-# Four divergences, and the mechanism behind each
+# Two divergences, and the mechanism behind each
 
 [Compatibility](../reference/compatibility.md) states what zeo answers
-differently. This page says why, for the four whose reason is structural
-rather than a missing method.
-
-Two come from the same decision: zeo splices every required file into its
-requirer at compile time, so a program is one unit of compilation rather than
-a sequence of loads. Two come from the singleton-class model.
-
-## Where a nested `require` lands
-
-A require the file's load reaches but that is not a top-level statement — one
-under a conditional, in a `begin`, in a class body, in a block — is spliced at
-the position of the **statement that holds it**:
-
-```ruby
-require_relative "../minitest"          # first
-require_relative "spec"                 # second
-require_relative "hell" if ENV["MT_HELL"]   # third, here -- not at the top
-```
-
-The guard itself is not evaluated at compile time (only the platform-detection
-idioms `RUBY_ENGINE == "jruby"` and friends are), so a require in a branch that
-never runs is still compiled in and still executes. That is usually invisible —
-every extension links statically — but not always: `minitest/hell.rb` calls
-`parallelize_me!` and warns about a missing optional gem, neither of which
-CRuby does when `MT_HELL` is unset.
-
-A file loaded this way runs its top level at program START, not on the call, so
-a lazily-required file that only means to *warn and bail* on a missing optional
-dependency does both at startup instead. `irb/ext/tracer.rb` is one; see
-`crates/zeo/src/gems/bundled.rs` for where the bundled libraries come from,
-and `cargo xtask deps` for how they get there.
+differently. This page says why, for the two whose reason is structural
+rather than a missing method. Both come from the singleton-class model.
 
 ## A class written in a `class << self` body
 
@@ -60,15 +31,6 @@ constant and the class to the enclosing module -- there is no compile-time
 surrogate to file them on.
 
 `test/lang/singleton/singleton_body_class_and_self_path.rb` pins the behaviour.
-
-## A top-level `return` inside a required file
-
-`return` at the top level ends the program. In a file the main script
-`require`s, real Ruby ends only THAT file's load and carries on in the
-requirer; Zeo splices required files into their requirer, so the `return`
-reaches the top level of the whole program and ends it. Exit status stays 0 and
-`at_exit` handlers still run, both matching a top-level `return` in the main
-script.
 
 ## `extend` on a class, at runtime
 
