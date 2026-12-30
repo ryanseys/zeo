@@ -16,7 +16,9 @@ use std::sync::Arc;
 use num_bigint::BigInt;
 
 use crate::builtins::integer::int_value;
-use crate::builtins::{arg_error, convert, no_memory_error, range_error, runtime_error, type_error};
+use crate::builtins::{
+    arg_error, convert, no_memory_error, range_error, runtime_error, type_error,
+};
 use crate::collections::{RStr, string_from_bytes};
 use crate::encoding::{ASCII_8BIT, EncodingId, US_ASCII, UTF_8};
 use crate::{RubyValue, Signal};
@@ -275,11 +277,7 @@ fn pack_token(v: &RubyValue) -> u64 {
 }
 
 fn associate(v: &RubyValue, list: Vec<RubyValue>) {
-    crate::value::value_ivars::set(
-        v,
-        ASSOCIATED,
-        RubyValue::Array(crate::array_new(list)),
-    );
+    crate::value::value_ivars::set(v, ASSOCIATED, RubyValue::Array(crate::array_new(list)));
 }
 
 /// The bytes being built. With `buffer:` they land after `kept` bytes of the
@@ -453,10 +451,13 @@ fn pack_directives(
             let big = d.big_endian.unwrap_or(big);
             out.tail
                 .reserve(size * count.min(items.elems.len() - items.next));
-            for _ in 0..count {
-                let bits = low_bits(items.take()?)?;
-                push_bits(&mut out.tail, bits, size, big);
-            }
+            let push = match size {
+                1 => push_run::<1>,
+                2 => push_run::<2>,
+                4 => push_run::<4>,
+                _ => push_run::<8>,
+            };
+            push(&mut out.tail, items, count, big)?;
             continue;
         }
         if let Some((double, big)) = float_layout(d.kind) {
@@ -564,7 +565,11 @@ fn pack_directives(
                 let s = to_s(items.take()?)?;
                 items.not_buffer(&s)?;
                 let g = s.lock();
-                qpencode(&mut out.tail, g.bytes(), if count <= 1 { 72 } else { count });
+                qpencode(
+                    &mut out.tail,
+                    g.bytes(),
+                    if count <= 1 { 72 } else { count },
+                );
             }
             b'p' | b'P' => {
                 let mut n = count;
@@ -599,7 +604,7 @@ fn pack_directives(
 }
 
 /// `rb_obj_as_string`, keeping the bytes `to_s` answered with.
-fn to_s(v: &RubyValue) -> Result<RStr, Signal> {
+pub(super) fn to_s(v: &RubyValue) -> Result<RStr, Signal> {
     if let RubyValue::Str(s) = v {
         return Ok(s.clone());
     }
@@ -676,6 +681,25 @@ fn to_f32(d: f64) -> f32 {
     }
 }
 
+/// `count` Integers of `SIZE` bytes, the size fixed while compiling because a
+/// long run is several times quicker for it.
+fn push_run<const SIZE: usize>(
+    out: &mut Vec<u8>,
+    items: &mut Items<'_>,
+    count: usize,
+    big: bool,
+) -> Result<(), Signal> {
+    for _ in 0..count {
+        let bits = match items.take()? {
+            RubyValue::Int(n) => *n as u64,
+            v => low_bits(v)?,
+        };
+        push_bits(out, bits, SIZE, big);
+    }
+    Ok(())
+}
+
+#[inline(always)]
 fn push_bits(out: &mut Vec<u8>, bits: u64, size: usize, big: bool) {
     if big {
         out.extend_from_slice(&bits.to_be_bytes()[8 - size..]);
@@ -715,7 +739,8 @@ fn push_leb128(out: &mut Vec<u8>, v: &RubyValue, signed: bool) {
         RubyValue::BigInt(b) => (b.bits() as usize, None),
         _ => unreachable!("to_int post-checks its answer"),
     };
-    let groups = bits.div_ceil(7).max(1) + usize::from(signed && bits > 0 && bits.is_multiple_of(7));
+    let groups =
+        bits.div_ceil(7).max(1) + usize::from(signed && bits > 0 && bits.is_multiple_of(7));
     if let Some(n) = small {
         for i in 0..groups {
             let group = (n >> (7 * i).min(63)) as u8 & 0x7f;
@@ -727,7 +752,11 @@ fn push_leb128(out: &mut Vec<u8>, v: &RubyValue, signed: bool) {
         unreachable!("the small case returned")
     };
     let wide = b.to_signed_bytes_le();
-    let ext = if b.sign() == num_bigint::Sign::Minus { 0xff } else { 0 };
+    let ext = if b.sign() == num_bigint::Sign::Minus {
+        0xff
+    } else {
+        0
+    };
     let byte = |i: usize| u16::from(wide.get(i).copied().unwrap_or(ext));
     for i in 0..groups {
         let (at, shift) = (7 * i / 8, 7 * i % 8);
@@ -839,7 +868,9 @@ pub fn unpack(
 ) -> Result<RubyValue, Signal> {
     let offset = match offset {
         None => 0,
-        Some(RubyValue::Nil) => return Err(crate::builtins::no_implicit(&RubyValue::Nil, "Integer")),
+        Some(RubyValue::Nil) => {
+            return Err(crate::builtins::no_implicit(&RubyValue::Nil, "Integer"));
+        }
         Some(v) => convert::to_index(v)?,
     };
     let mut template = Template::new(fmt)?;
@@ -920,11 +951,22 @@ fn unpack_directives(
         if let Some((size, signed, big)) = int_layout(d.kind, d.native) {
             let big = d.big_endian.unwrap_or(big);
             let n = count.min(left / size);
-            for _ in 0..n {
-                let v = read_int(&bytes[pos..pos + size], big, signed);
-                sink.push(template, v)?;
-                pos += size;
+            let run = &bytes[pos..pos + n * size];
+            if matches!(sink.mode, Mode::Array) {
+                // A size known while compiling makes a long run several times
+                // quicker to read.
+                match size {
+                    1 => read_run::<1>(&mut sink.values, run, big, signed),
+                    2 => read_run::<2>(&mut sink.values, run, big, signed),
+                    4 => read_run::<4>(&mut sink.values, run, big, signed),
+                    _ => read_run::<8>(&mut sink.values, run, big, signed),
+                }
+            } else {
+                for bytes in run.chunks_exact(size) {
+                    sink.push(template, read_int(bytes, big, signed))?;
+                }
             }
+            pos += run.len();
             if !star {
                 sink.missing(count - n)?;
             }
@@ -990,7 +1032,10 @@ fn unpack_directives(
                     let digit = bytes[pos + i / per_byte] >> (at * width) & ((1 << width) - 1);
                     digits.push(b"0123456789abcdef"[usize::from(digit)]);
                 }
-                sink.push(template, RubyValue::Str(string_from_bytes(digits, US_ASCII)))?;
+                sink.push(
+                    template,
+                    RubyValue::Str(string_from_bytes(digits, US_ASCII)),
+                )?;
                 pos += len.div_ceil(per_byte);
             }
             b'U' => {
@@ -1110,7 +1155,13 @@ fn unpack_directives(
     Ok(())
 }
 
+fn read_run<const SIZE: usize>(values: &mut Vec<RubyValue>, run: &[u8], big: bool, signed: bool) {
+    let (numbers, _) = run.as_chunks::<SIZE>();
+    values.extend(numbers.iter().map(|n| read_int(n, big, signed)));
+}
+
 /// Up to eight bytes as an unsigned number.
+#[inline(always)]
 fn read_bits(bytes: &[u8], big: bool) -> u64 {
     let mut buf = [0u8; 8];
     if big {
@@ -1122,6 +1173,7 @@ fn read_bits(bytes: &[u8], big: bool) -> u64 {
     }
 }
 
+#[inline(always)]
 fn read_int(bytes: &[u8], big: bool, signed: bool) -> RubyValue {
     let bits = read_bits(bytes, big);
     if signed {
@@ -1253,7 +1305,12 @@ fn base64_decode_strict(bytes: &[u8], pos: &mut usize) -> Result<Vec<u8>, Signal
     if !text.len().is_multiple_of(4) {
         return Err(invalid());
     }
-    let padding = text.iter().rev().take(2).take_while(|c| **c == b'=').count();
+    let padding = text
+        .iter()
+        .rev()
+        .take(2)
+        .take_while(|c| **c == b'=')
+        .count();
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let digits = &text[..text.len() - padding];
     for chunk in digits.chunks(4) {

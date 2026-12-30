@@ -1529,6 +1529,11 @@ pub fn singleton_method_names(recv: &RubyValue) -> Vec<Symbol> {
     if let Some(t) = maps().value_singletons.read().unwrap().get(&key) {
         names.extend(t.keys().copied());
     }
+    // A method this object only inherits joins once its visibility is
+    // re-declared here (`class << obj; public :format; end`).
+    if let Some(t) = maps().singleton_vis.read().unwrap().get(&key) {
+        names.extend(t.keys().filter(|&n| !names.contains(n)).collect::<Vec<_>>());
+    }
     names
 }
 

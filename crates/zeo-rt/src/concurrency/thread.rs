@@ -876,6 +876,10 @@ fn deliver(t: &RThread, blocking: bool) -> Result<(), Signal> {
     if UNINTERRUPTIBLE.get() {
         return Ok(());
     }
+    // OS signals are the main thread's alone, whoever they landed on.
+    if t.is_main() && crate::builtins::signal::queued() {
+        crate::builtins::signal::deliver()?;
+    }
     let taken = {
         let mut ints = t.interrupts.lock();
         ints.due(blocking).and_then(|at| ints.queue.remove(at))
@@ -901,7 +905,26 @@ fn deliver(t: &RThread, blocking: bool) -> Result<(), Signal> {
 /// leaves its list for one.
 pub(super) fn interrupt_deliverable() -> bool {
     !UNINTERRUPTIBLE.get()
-        && current_thread_opt().is_some_and(|t| t.interrupts.lock().due(true).is_some())
+        && current_thread_opt().is_some_and(|t| {
+            t.interrupts.lock().due(true).is_some()
+                || (t.is_main() && crate::builtins::signal::queued())
+        })
+}
+
+/// Wake the main thread if it is parked, for the signal waker. Answers whether
+/// it is inside a blocking primitive, where a system call may need
+/// interrupting too. `try_lock` because a lock's holder is awake.
+pub(crate) fn wake_main_if_blocked() -> bool {
+    let Some(t) = MAIN_THREAD.try_lock().and_then(|m| m.clone()) else {
+        return false;
+    };
+    if !thread_is_asleep(&t) {
+        return false;
+    }
+    if let Some(ctx) = t.ctx.try_lock().and_then(|c| c.clone()) {
+        ctx.wake();
+    }
+    true
 }
 
 /// Run `f` with no interrupt delivered to this thread.

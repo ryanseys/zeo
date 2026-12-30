@@ -70,7 +70,7 @@ pub fn from_c_uint(u: u64) -> RubyValue {
 fn float_range(f: f64, of: &str) -> Signal {
     crate::builtins::range_error!(
         "float {} out of range of {of}",
-        crate::builtins::convert::fmt_g_prec(f, 10)
+        crate::builtins::convert::fmt_g(f)
     )
 }
 

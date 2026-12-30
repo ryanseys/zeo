@@ -326,7 +326,7 @@ fn record_class_miss(
         }
         let tag =
             fx.b.ins()
-                .iconst(types::I8, i64::from(ValueTag::Class as u8));
+                .iconst(types::I64, i64::from(ValueTag::Class as u8));
         fx.b.ins().store(fl, tag, addr, TAG_OFFSET as i32);
         let id = fx.cid_value(cid.0);
         fx.b.ins()

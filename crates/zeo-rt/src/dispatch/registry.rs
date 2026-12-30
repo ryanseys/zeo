@@ -106,6 +106,12 @@ pub(super) struct ClassEntry {
     /// answer "is THIS class's `name` protected"). Consumed by the
     /// `protected_*` reflection and the `*_method_defined?` family.
     pub(super) protected_methods: FSet<Symbol>,
+    /// Visibility re-declared here for a method this class only INHERITS and
+    /// has no row for: `public :raise` over Kernel's, `private :puts` in a
+    /// module. CRuby plants a `VM_METHOD_TYPE_ZSUPER` entry for one
+    /// (`rb_export_method`). A user method re-scoped in a subclass has a
+    /// flattened row, and its mark lives in the two sets above.
+    pub(super) inherited_vis: FMap<Symbol, MethodVisibility>,
     /// The names in `class_methods` this class marks PRIVATE
     /// (`private_class_method :x`, `private_class_method def self.x`). Ruby
     /// has no protected class method and no running class-method default, so
@@ -250,7 +256,7 @@ fn effective_box(id: ClassId, box_id: u32) -> u32 {
 ///
 /// A name is held back whichever ancestor answers it today, because an arming
 /// gate on a more-derived ancestor shadows a row further up.
-fn gated_names(ancestors: &[ClassId], side: Side) -> impl Iterator<Item = Symbol> {
+pub(super) fn gated_names(ancestors: &[ClassId], side: Side) -> impl Iterator<Item = Symbol> {
     ancestors
         .iter()
         .flat_map(move |&a| crate::builtins::gate::gated_rows(a, side))
@@ -299,6 +305,16 @@ pub(super) struct Entries {
     /// shadows the cell from then on.
     errno: Box<[std::sync::OnceLock<ClassEntry>]>,
     errno_base: u32,
+}
+
+impl ClassEntry {
+    /// Whether this class holds a row for instance method `name`, its own or
+    /// one materialization flattened in. The mark sets speak for a row.
+    fn has_row(&self, name: Symbol) -> bool {
+        self.own_methods.contains(&name)
+            || self.methods.contains_key(&name)
+            || self.own_value_names.contains(&name)
+    }
 }
 
 impl Entries {
@@ -486,6 +502,7 @@ impl ClassRegistry {
                 foreign_value_names: FSet::default(),
                 own_value_names: FSet::default(),
                 private_methods: FSet::default(),
+                inherited_vis: FMap::default(),
                 protected_methods: FSet::default(),
                 private_class_methods: FSet::default(),
                 undefined_methods: FSet::default(),
@@ -558,7 +575,10 @@ impl ClassRegistry {
             }
             map
         });
-        let hit = map.get(&name).copied().map_or(Some(None), |h| h.map(Some))?;
+        let hit = map
+            .get(&name)
+            .copied()
+            .map_or(Some(None), |h| h.map(Some))?;
         // The flattened winner may be a row whose UNIT has not run. The map
         // is fill-once, so it cannot be filtered as it is built -- answering
         // "cannot say" instead sends the caller down the real walk, which
@@ -575,11 +595,7 @@ impl ClassRegistry {
     /// `flat_value_hit`'s class-receiver twin: user `def self.x` rows over
     /// the builtin class-method table for `id` itself (no ancestry -- the
     /// walk the caller falls back to covers Class/Module).
-    pub(super) fn flat_class_hit(
-        &self,
-        id: ClassId,
-        name: Symbol,
-    ) -> Option<FlatClassHit> {
+    pub(super) fn flat_class_hit(&self, id: ClassId, name: Symbol) -> Option<FlatClassHit> {
         let entry = self.entries.get(&id.0)?;
         // See `flat_value_hit`: this map is keyed on `id` alone, so one
         // question answers for the whole of it.
@@ -786,6 +802,9 @@ impl ClassRegistry {
     pub fn mark_visibility_rows(&mut self, rows: &[(u32, &str, u8)]) {
         for &(id, name, verb) in rows {
             let sym = Symbol::intern(name);
+            if verb < 3 {
+                self.mark_inherited_visibility(ClassId(id), sym, verb);
+            }
             match verb {
                 0 => self.mark_private(ClassId(id), sym),
                 1 => self.mark_protected(ClassId(id), sym),
@@ -794,6 +813,32 @@ impl ClassRegistry {
                 _ => self.mark_public(ClassId(id), sym),
             }
         }
+    }
+
+    /// The [`ClassEntry::inherited_vis`] half of a 0/1/2 row: a mark whose
+    /// name has no row here to carry it.
+    fn mark_inherited_visibility(&mut self, id: ClassId, name: Symbol, verb: u8) {
+        let Some(e) = self.entries.get_mut(&id.0) else {
+            return;
+        };
+        if e.has_row(name) {
+            return;
+        }
+        let vis = match verb {
+            0 => MethodVisibility::Private,
+            1 => MethodVisibility::Protected,
+            _ => MethodVisibility::Public,
+        };
+        e.inherited_vis.insert(name, vis);
+    }
+
+    /// The [`ClassEntry::inherited_vis`] mark `id` carries for `name`.
+    pub(super) fn inherited_visibility(
+        &self,
+        id: ClassId,
+        name: Symbol,
+    ) -> Option<MethodVisibility> {
+        self.entries.get(&id.0)?.inherited_vis.get(&name).copied()
     }
 
     /// Records `name` as a PRIVATE class method of `id` -- what
@@ -869,12 +914,8 @@ impl ClassRegistry {
         // the builtin table behind it. Without this a unit nobody required
         // made `Module#method_added` read as a public user method, so
         // `private_method_defined?(:method_added)` was false.
-        let defines = (e.own_methods.contains(&name)
-            || e.methods.contains_key(&name)
-            || e.own_value_names.contains(&name))
-            && !super::concealed::is_concealed(id.0, name, false);
-        if !defines {
-            return None;
+        if !e.has_row(name) || super::concealed::is_concealed(id.0, name, false) {
+            return e.inherited_vis.get(&name).copied();
         }
         Some(if e.protected_methods.contains(&name) {
             MethodVisibility::Protected
@@ -1477,6 +1518,11 @@ impl ClassRegistry {
                 continue;
             }
             consider(*name, &mut seen, &mut out);
+        }
+        for (&name, &vis) in &e.inherited_vis {
+            if seen.insert(name) {
+                out.push((name, vis));
+            }
         }
         if !own_only {
             // The materialized set adds the inherited methods flattened onto a

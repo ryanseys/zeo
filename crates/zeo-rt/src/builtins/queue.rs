@@ -43,10 +43,7 @@ fn patience(args: &[RubyValue], lead: usize) -> Result<Patience, crate::Signal> 
 }
 
 /// `SizedQueue#push(object, non_block = false, timeout: nil)`.
-pub(crate) fn sized_push(
-    recv: &RubyValue,
-    args: &[RubyValue],
-) -> Result<RubyValue, crate::Signal> {
+pub(crate) fn sized_push(recv: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, crate::Signal> {
     let patience = patience(args, 1)?;
     match queue_push(&pushable(recv)?, args[0].clone(), patience) {
         Ok(true) => Ok(recv.clone()),

@@ -676,11 +676,7 @@ pub(crate) fn define_accessor(
                 b.ins().call(retain, &[argv]);
             });
             // out <- a bit-copy (owns one of the two retains).
-            let fl = cranelift_codegen::ir::MemFlagsData::trusted();
-            for off in [0, 8, 16] {
-                let w = b.ins().load(types::I64, fl, argv, off);
-                b.ins().store(fl, w, out, off);
-            }
+            super::ownership::copy_words(&mut b, argv, out);
             // The slot consumes the other (ivar_set_slot MOVES from its
             // pointer; the caller's own reference stays untouched because
             // of the double retain).

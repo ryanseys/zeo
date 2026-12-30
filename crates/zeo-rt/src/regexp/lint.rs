@@ -43,7 +43,12 @@ enum Item {
 /// Onigmo's `onig_syntax_warn` appends it. A `binary` pattern's high bytes
 /// are Latin-1 characters here.
 pub(super) fn warnings(source: &str, extended: bool, binary: bool) -> Vec<String> {
-    let mut lint = Lint { b: source.as_bytes(), i: 0, comments: Vec::new(), notes: Vec::new() };
+    let mut lint = Lint {
+        b: source.as_bytes(),
+        i: 0,
+        comments: Vec::new(),
+        notes: Vec::new(),
+    };
     while lint.i < lint.b.len() {
         lint.seq(extended);
         // A stray `)` the engine accepted.
@@ -65,7 +70,13 @@ pub(super) fn warnings(source: &str, extended: bool, binary: bool) -> Vec<String
     // unless four bytes per pattern byte would fit.
     lint.notes
         .into_iter()
-        .map(|n| if n.len() + shown.len() * 4 + 4 < 256 { format!("{n}: /{text}/") } else { n })
+        .map(|n| {
+            if n.len() + shown.len() * 4 + 4 < 256 {
+                format!("{n}: /{text}/")
+            } else {
+                n
+            }
+        })
         .collect()
 }
 
@@ -82,7 +93,10 @@ fn display(pattern: &str, binary: bool) -> String {
                 out.extend(chars.next());
             }
             '/' => out.push_str("\\/"),
-            c if (c as u32) < 0x20 || c == '\x7f' || (binary && matches!(c as u32, 0x80..=0xff)) => {
+            c if (c as u32) < 0x20
+                || c == '\x7f'
+                || (binary && matches!(c as u32, 0x80..=0xff)) =>
+            {
                 out.push_str(&format!("\\x{:02x}", c as u32))
             }
             c => out.push(c),
@@ -163,7 +177,8 @@ impl Lint<'_> {
             b'*' => (0, None, None),
             b'+' => (1, None, None),
             _ => {
-                let (lower, upper, fixed, end) = interval(self.b, self.i).expect("checked by the caller");
+                let (lower, upper, fixed, end) =
+                    interval(self.b, self.i).expect("checked by the caller");
                 self.i = end - 1;
                 (lower, upper, Some(fixed))
             }
@@ -258,7 +273,8 @@ impl Lint<'_> {
                 if next == Some(b'{') {
                     self.skip_past(b'}');
                 } else {
-                    self.notes.push(format!("invalid Unicode Property \\{}", e as char));
+                    self.notes
+                        .push(format!("invalid Unicode Property \\{}", e as char));
                 }
             }
             b'x' if next == Some(b'{') => {
@@ -306,7 +322,8 @@ impl Lint<'_> {
                     if let Some(&e @ (b'p' | b'P')) = self.b.get(self.i + 1)
                         && self.b.get(self.i + 2) != Some(&b'{')
                     {
-                        self.notes.push(format!("invalid Unicode Property \\{}", e as char));
+                        self.notes
+                            .push(format!("invalid Unicode Property \\{}", e as char));
                     }
                     self.i += 1;
                 }
@@ -424,7 +441,9 @@ impl Lint<'_> {
 fn interval(b: &[u8], start: usize) -> Option<(u32, Option<u32>, bool, usize)> {
     let digits = |from: usize| {
         let n = b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
-        let value = std::str::from_utf8(&b[from..from + n]).ok().and_then(|s| s.parse().ok());
+        let value = std::str::from_utf8(&b[from..from + n])
+            .ok()
+            .and_then(|s| s.parse().ok());
         (n, value)
     };
     let mut i = start + 1;
@@ -458,11 +477,16 @@ mod tests {
         let redundant = |q: &str, p: &str| {
             format!("regular expression has redundant nested repeat operator '{q}': /{p}/")
         };
-        assert_eq!(one("a***"), vec![redundant("*", "a***"), redundant("*", "a***")]);
+        assert_eq!(
+            one("a***"),
+            vec![redundant("*", "a***"), redundant("*", "a***")]
+        );
         assert_eq!(one("(?:a*?)+"), vec![redundant("*?", "(?:a*?)+")]);
         assert_eq!(
             one("(?:a*)??"),
-            vec!["nested repeat operator '*' and '??' was replaced with '+ and ??' in regular expression: /(?:a*)??/"]
+            vec![
+                "nested repeat operator '*' and '??' was replaced with '+ and ??' in regular expression: /(?:a*)??/"
+            ]
         );
         assert_eq!(one("a+?**"), vec![redundant("*", "a+?**")]);
         assert_eq!(one("a{0,}**").len(), 2);
@@ -470,7 +494,15 @@ mod tests {
         assert_eq!(one("a***+").len(), 2);
         // A capture, an option group, a possessive repeat, an interval or a
         // list stops the chain.
-        for quiet in ["(a*)*", "(?i:a*)*", "a*+*", "(?:a*){2,3}", "(?:ab*)*", "(?:|a*)*", "(?: a*)*"] {
+        for quiet in [
+            "(a*)*",
+            "(?i:a*)*",
+            "a*+*",
+            "(?:a*){2,3}",
+            "(?:ab*)*",
+            "(?:|a*)*",
+            "(?: a*)*",
+        ] {
             assert!(one(quiet).is_empty(), "{quiet}");
         }
         assert_eq!(one("(?:a*(?#c))*"), vec![redundant("*", "(?:a*(?#))*")]);
@@ -485,7 +517,10 @@ mod tests {
                 "regular expression has redundant nested repeat operator '*': /\\p**/".into(),
             ]
         );
-        assert_eq!(one("[\\P]"), vec!["invalid Unicode Property \\P: /[\\P]/".to_string()]);
+        assert_eq!(
+            one("[\\P]"),
+            vec!["invalid Unicode Property \\P: /[\\P]/".to_string()]
+        );
         assert!(one("\\p{L}\\\\p[\\pL&&\\p{Word}]").len() == 1);
     }
 

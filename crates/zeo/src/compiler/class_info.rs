@@ -716,7 +716,8 @@ impl Compiler {
         if ci.is_module || ci.is_builtin || ci.is_bootstrap {
             return false;
         }
-        self.superclass_chain(cid).any(|a| a == zeo_abi::THREAD_CLASS)
+        self.superclass_chain(cid)
+            .any(|a| a == zeo_abi::THREAD_CLASS)
     }
 
     /// Whether the program defines ANY `class P < Proc`. A `RubyValue::Proc`

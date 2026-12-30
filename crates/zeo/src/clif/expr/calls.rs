@@ -452,9 +452,9 @@ pub(super) fn nil_p_call(fx: &mut Fx, id: NodeId, recv: NodeId) -> CResult<Optio
     fx.b.switch_to_block(fast);
     let btag =
         fx.b.ins()
-            .iconst(types::I8, i64::from(ValueTag::Bool as u8));
+            .iconst(types::I64, i64::from(ValueTag::Bool as u8));
     fx.b.ins().store(fl, btag, dst, TAG_OFFSET as i32);
-    let one = fx.b.ins().iconst(types::I8, 1);
+    let one = fx.b.ins().iconst(types::I64, 1);
     fx.b.ins().store(fl, one, dst, PAYLOAD_OFFSET as i32);
     fx.b.ins().jump(join, &[]);
 
@@ -653,6 +653,10 @@ pub(super) fn method_capture_intrinsic(
 /// named. Copy the value out (retained, pooled) when anything still to be
 /// evaluated can write that name; a call whose arguments assign nothing
 /// keeps the borrow.
+///
+/// The operand says whether there is a borrow at all, since `(a = x)` and
+/// `(c ? a : b)` answer one of the same slot that `a` does. The node only
+/// says whose, and where it does not, any assignment counts.
 pub(crate) fn park_reassignable(
     fx: &mut Fx,
     recv: Option<NodeId>,
@@ -660,16 +664,17 @@ pub(crate) fn park_reassignable(
     later: &[NodeId],
 ) -> Operand {
     let Some(r) = recv else { return op };
-    let HirNode::LocalRead(name) = &fx.an.compiler.hir[r] else {
-        return op;
-    };
-    let name = name.clone();
-    if !matches!(fx.locals.get(&name), Some(crate::clif::ctx::Local::Slot(_))) {
+    let borrowed = matches!(op, Operand::Slot { .. } | Operand::Ptr { .. }) && !op.owned();
+    if !borrowed || matches!(fx.an.compiler.hir[r], HirNode::SelfRef) {
         return op;
     }
+    let name = match &fx.an.compiler.hir[r] {
+        HirNode::LocalRead(name) | HirNode::LocalWrite(name, _) => Some(name.as_str()),
+        _ => None,
+    };
     if !later
         .iter()
-        .any(|&n| crate::analyze::class_query::assigns_local(&fx.an.compiler, n, &name))
+        .any(|&n| crate::analyze::class_query::rebinds_local(&fx.an.compiler, n, name))
     {
         return op;
     }
@@ -682,6 +687,16 @@ pub(crate) fn park_reassignable(
         owned: false,
         tag,
     }
+}
+
+/// Argument `id`, lowered to an operand that still names the value it had
+/// HERE once every node of `later` has run (see [`park_reassignable`]).
+/// ruby takes each argument's value as it goes, so `f(a, a = 2)` passes the
+/// old `a` first -- and a borrow left in place would not only read the new
+/// one, it would point at a value the assignment released.
+pub(crate) fn lower_arg(fx: &mut Fx, id: NodeId, later: &[NodeId]) -> CResult<Operand> {
+    let op = lower_expr(fx, id)?;
+    Ok(park_reassignable(fx, Some(id), op, later))
 }
 
 /// The node ids a call still has to evaluate after its receiver: every

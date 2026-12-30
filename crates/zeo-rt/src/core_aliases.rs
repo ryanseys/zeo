@@ -13,7 +13,11 @@ use zeo_abi::*;
 
 /// The method CRuby aliased `name` from with `rb_define_alias`, which is what
 /// makes `[].method(:append).original_name` answer `:push`.
-pub(crate) fn alias_of(owner: ClassId, kind: MethodKind, name: &'static str) -> Option<&'static str> {
+pub(crate) fn alias_of(
+    owner: ClassId,
+    kind: MethodKind,
+    name: &'static str,
+) -> Option<&'static str> {
     Some(match kind {
         MethodKind::Instance => match (owner, name) {
             (ARRAY_CLASS, "append") => "push",
@@ -108,7 +112,9 @@ fn twin_of(owner: ClassId, kind: MethodKind, name: &str) -> Option<&'static str>
             (ARRAY_CLASS, "replace") => "initialize_copy",
             (ARRAY_CLASS, "size") => "length",
             (BASIC_OBJECT_CLASS, "equal?") => "==",
-            (BASIC_OBJECT_CLASS, "singleton_method_removed" | "singleton_method_undefined") => "singleton_method_added",
+            (BASIC_OBJECT_CLASS, "singleton_method_removed" | "singleton_method_undefined") => {
+                "singleton_method_added"
+            }
             (COMPLEX_CLASS, "quo") => "/",
             (COMPLEX_CLASS, "magnitude") => "abs",
             (COMPLEX_CLASS, "arg" | "phase") => "angle",
@@ -165,7 +171,11 @@ fn twin_of(owner: ClassId, kind: MethodKind, name: &str) -> Option<&'static str>
             (METHOD_CLASS, "to_s") => "inspect",
             (MODULE_CLASS, "module_eval") => "class_eval",
             (MODULE_CLASS, "module_exec") => "class_exec",
-            (MODULE_CLASS, "extended" | "included" | "method_added" | "method_removed" | "method_undefined" | "prepended") => "const_added",
+            (
+                MODULE_CLASS,
+                "extended" | "included" | "method_added" | "method_removed" | "method_undefined"
+                | "prepended",
+            ) => "const_added",
             (NUMERIC_CLASS, "modulo") => "%",
             (NUMERIC_CLASS, "magnitude") => "abs",
             (NUMERIC_CLASS, "arg" | "phase") => "angle",
@@ -174,7 +184,11 @@ fn twin_of(owner: ClassId, kind: MethodKind, name: &str) -> Option<&'static str>
             (PROC_CLASS, "[]" | "call" | "yield") => "===",
             (PROCESS_CLASS, "waitpid") => "wait",
             (PROCESS_CLASS, "waitpid2") => "wait2",
-            (RACTOR_MOVED_OBJECT_CLASS, "!=" | "==" | "__id__" | "__send__" | "equal?" | "instance_eval" | "instance_exec" | "method_missing") => "!",
+            (
+                RACTOR_MOVED_OBJECT_CLASS,
+                "!=" | "==" | "__id__" | "__send__" | "equal?" | "instance_eval" | "instance_exec"
+                | "method_missing",
+            ) => "!",
             (RANDOM_FORMATTER_MODULE, "random_number") => "rand",
             (RANGE_CLASS, "to_a") => "entries",
             (RANGE_CLASS, "member?") => "include?",

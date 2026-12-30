@@ -903,7 +903,11 @@ fn walk_class_body(
                     || compiler.class(class_id).imported_pkg.is_some()
                     || after_undef
                 {
-                    let conditional = if after_undef { Conditional::Yes } else { conditional };
+                    let conditional = if after_undef {
+                        Conditional::Yes
+                    } else {
+                        conditional
+                    };
                     register_body_def_method(compiler, class_id, stmt, conditional)?;
                     compiler.class_body_sites[site_idx].stmts.push(stmt);
                     continue;
@@ -1236,6 +1240,11 @@ fn walk_class_body(
                     compiler.runtime_patches.insert(name);
                     compiler.class_body_sites[site_idx].stmts.push(stmt);
                 } else {
+                    // A builtin's calls compile to its body directly, and only
+                    // the runtime barrier reads this row.
+                    if compiler.class(class_id).is_builtin {
+                        compiler.runtime_patches.insert(name.clone());
+                    }
                     compiler.classes[class_id.0 as usize]
                         .visibility_overrides
                         .push((name, visibility));

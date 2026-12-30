@@ -41,6 +41,46 @@ pub(crate) fn fetch_frame_hot(fx: &mut Fx) -> ir::Value {
     v
 }
 
+/// The recursion guard, ahead of everything a prologue does: the stack
+/// pointer against the header's floor, inline. `zeo_rt_stack_check` runs only
+/// below it -- to raise, or to derive a new thread's floor. The body returns
+/// its signal at once: no frame is pushed yet and nothing is owned.
+pub(crate) fn emit_stack_check(fx: &mut Fx) {
+    emit_stack_check_or(fx, |fx| {
+        let one = fx.b.ins().iconst(types::I32, 1);
+        fx.b.ins().return_(&[one]);
+    });
+}
+
+/// [`emit_stack_check`] with the signal's return spelled by `raise`.
+pub(crate) fn emit_stack_check_or(fx: &mut Fx, raise: impl FnOnce(&mut Fx)) {
+    let ask = fx.b.create_block();
+    let early = fx.b.create_block();
+    let cont = fx.b.create_block();
+    fx.b.set_cold_block(ask);
+    fx.b.set_cold_block(early);
+    if outlined() {
+        fx.b.ins().jump(ask, &[]);
+    } else {
+        let hot = fetch_frame_hot(fx);
+        let floor = fx.b.ins().load(
+            fx.em.ptr,
+            MemFlagsData::trusted(),
+            hot,
+            a::FRAMEHOT_STACK_FLOOR as i32,
+        );
+        let sp = fx.b.ins().get_stack_pointer(fx.em.ptr);
+        let below = fx.b.ins().icmp(IntCC::UnsignedLessThan, sp, floor);
+        fx.b.ins().brif(below, ask, &[], cont, &[]);
+    }
+    fx.b.switch_to_block(ask);
+    let status = fx.call_status("zeo_rt_stack_check", &[]);
+    fx.b.ins().brif(status, early, &[], cont, &[]);
+    fx.b.switch_to_block(early);
+    raise(fx);
+    fx.b.switch_to_block(cont);
+}
+
 /// The already-fetched header, if the prologue fetched one.
 fn hot_of(fx: &Fx) -> Option<ir::Value> {
     fx.frame_hot
@@ -64,6 +104,21 @@ fn indirect_bit(fx: &mut Fx) -> ir::Value {
             .load(types::I16, MemFlagsData::trusted(), base, 0);
     fx.b.ins()
         .band_imm_u(g, i64::from(a::GATE_FRAMES_INDIRECT_BIT))
+}
+
+/// The release-pool watermark: the words between the pool trio's base and
+/// top (both null before the first pooled value, which makes it 0).
+fn pool_words(fx: &mut Fx, hot: ir::Value) -> ir::Value {
+    let fl = MemFlagsData::trusted();
+    let pt =
+        fx.b.ins()
+            .load(fx.em.ptr, fl, hot, a::FRAMEHOT_POOL_TOP as i32);
+    let pb =
+        fx.b.ins()
+            .load(fx.em.ptr, fl, hot, a::FRAMEHOT_POOL_BASE as i32);
+    let bytes = fx.b.ins().isub(pt, pb);
+    fx.b.ins()
+        .ushr_imm_u(bytes, i64::from(a::POOL_MARK_SHIFT))
 }
 
 /// The inline store sequence: bounds test (full -> the capi push, which
@@ -95,17 +150,8 @@ fn push_stores(fx: &mut Fx, hot: ir::Value, args: &[ir::Value; 6]) {
         .store(fl, label_len, top, a::FRAME_METHOD_LEN as i32);
     fx.b.ins().store(fl, line_v, top, a::FRAME_LINE as i32);
     fx.b.ins().store(fl, end_v, top, a::FRAME_END_LINE as i32);
-    // The pool watermark: the value COUNT between the pool trio's base
-    // and top (both null before the first pooled value = count 0).
-    let pt =
-        fx.b.ins()
-            .load(fx.em.ptr, fl, hot, a::FRAMEHOT_POOL_TOP as i32);
-    let pb =
-        fx.b.ins()
-            .load(fx.em.ptr, fl, hot, a::FRAMEHOT_POOL_BASE as i32);
-    let bytes = fx.b.ins().isub(pt, pb);
-    let count = fx.b.ins().udiv_imm_u(bytes, a::VALUE_SIZE as i64);
-    let mark = fx.b.ins().ireduce(types::I32, count);
+    let words = pool_words(fx, hot);
+    let mark = fx.b.ins().ireduce(types::I32, words);
     fx.b.ins().store(fl, mark, top, a::FRAME_POOL_MARK as i32);
     // An inline push takes no handed-over callee: arming one routes every
     // push through the capi call instead.
@@ -123,10 +169,22 @@ fn push_stores(fx: &mut Fx, hot: ir::Value, args: &[ir::Value; 6]) {
 /// handover and trace events included); the fast arm stores the frame
 /// inline and takes the inline checkpoint. Also fetches the header for
 /// the function's later pops and line stamps.
-pub(crate) fn emit_frame_enter(fx: &mut Fx, args: &[ir::Value; 6]) {
-    if outlined() {
+///
+/// `first_line` is the line of the body's first statement when the caller
+/// knows it runs next. The fast arm pushes the frame already on that line,
+/// which saves the statement its own gate test and store; the gated arm
+/// stamps it separately, so a trace still sees the entry and then the line.
+pub(crate) fn emit_frame_enter(fx: &mut Fx, args: &[ir::Value; 6], first_line: Option<u32>) {
+    let stamp = first_line.map(|l| fx.b.ins().iconst(types::I32, i64::from(l)));
+    let gated = |fx: &mut Fx| {
         let status = fx.call_status("zeo_rt_frame_enter", args);
         fx.fallible(status);
+        if let Some(line) = stamp {
+            fx.call("zeo_rt_set_line", &[line]);
+        }
+    };
+    if outlined() {
+        gated(fx);
         return;
     }
     let hot = fetch_frame_hot(fx);
@@ -138,12 +196,13 @@ pub(crate) fn emit_frame_enter(fx: &mut Fx, args: &[ir::Value; 6]) {
     fx.b.ins().brif(ind, slow, &[], fast, &[]);
 
     fx.b.switch_to_block(slow);
-    let status = fx.call_status("zeo_rt_frame_enter", args);
-    fx.fallible(status);
+    gated(fx);
     fx.b.ins().jump(done, &[]);
 
     fx.b.switch_to_block(fast);
-    push_stores(fx, hot, args);
+    let mut args = *args;
+    args[4] = stamp.unwrap_or(args[4]);
+    push_stores(fx, hot, &args);
     fx.check_ints();
     fx.b.ins().jump(done, &[]);
 
@@ -213,20 +272,10 @@ pub(crate) fn emit_frame_pop(fx: &mut Fx) {
     let mark =
         fx.b.ins()
             .load(types::I32, fl, lowered, a::FRAME_POOL_MARK as i32);
-    // NO_MARK (a frame that brackets no pool scope) drains nothing.
-    let no_mark = fx.b.ins().icmp_imm_s(IntCC::Equal, mark, -1);
-    let check = fx.b.create_block();
-    fx.b.ins().brif(no_mark, done, &[], check, &[]);
-
-    fx.b.switch_to_block(check);
-    let pt =
-        fx.b.ins()
-            .load(fx.em.ptr, fl, hot, a::FRAMEHOT_POOL_TOP as i32);
-    let pb =
-        fx.b.ins()
-            .load(fx.em.ptr, fl, hot, a::FRAMEHOT_POOL_BASE as i32);
-    let bytes = fx.b.ins().isub(pt, pb);
-    let count = fx.b.ins().udiv_imm_u(bytes, a::VALUE_SIZE as i64);
+    // Every frame this pops was pushed by the same body, inline or through
+    // `zeo_rt_frame_push`, and both stamp a real watermark -- so `NO_MARK`
+    // (a Rust-side frame's) is not a case here.
+    let count = pool_words(fx, hot);
     let mark_w = fx.b.ins().uextend(types::I64, mark);
     let above = fx.b.ins().icmp(IntCC::UnsignedGreaterThan, count, mark_w);
     let drain = fx.b.create_block();
@@ -241,22 +290,14 @@ pub(crate) fn emit_frame_pop(fx: &mut Fx) {
 }
 
 /// The release-pool watermark, inline when a prologue fetched the
-/// `FrameHot` header: `(pool_top - pool_base) / VALUE_SIZE`. Falls back
+/// `FrameHot` header (see [`pool_words`]). Falls back
 /// to the capi call without one. No gate test: the pool trio is plain
 /// TLS data and the mark fires no events.
 pub(crate) fn emit_pool_mark(fx: &mut Fx) -> ir::Value {
     let Some(hot) = hot_of(fx) else {
         return fx.call_status("zeo_rt_pool_mark", &[]);
     };
-    let fl = MemFlagsData::trusted();
-    let pt =
-        fx.b.ins()
-            .load(fx.em.ptr, fl, hot, a::FRAMEHOT_POOL_TOP as i32);
-    let pb =
-        fx.b.ins()
-            .load(fx.em.ptr, fl, hot, a::FRAMEHOT_POOL_BASE as i32);
-    let bytes = fx.b.ins().isub(pt, pb);
-    fx.b.ins().udiv_imm_u(bytes, a::VALUE_SIZE as i64)
+    pool_words(fx, hot)
 }
 
 /// Drain the release pool to `mark` IF anything sits above it -- the
@@ -270,15 +311,7 @@ pub(crate) fn emit_pool_reset(fx: &mut Fx, mark: ir::Value) {
         fx.call("zeo_rt_pool_reset", &[mark]);
         return;
     };
-    let fl = MemFlagsData::trusted();
-    let pt =
-        fx.b.ins()
-            .load(fx.em.ptr, fl, hot, a::FRAMEHOT_POOL_TOP as i32);
-    let pb =
-        fx.b.ins()
-            .load(fx.em.ptr, fl, hot, a::FRAMEHOT_POOL_BASE as i32);
-    let bytes = fx.b.ins().isub(pt, pb);
-    let count = fx.b.ins().udiv_imm_u(bytes, a::VALUE_SIZE as i64);
+    let count = pool_words(fx, hot);
     let above = fx.b.ins().icmp(IntCC::UnsignedGreaterThan, count, mark);
     let drain = fx.b.create_block();
     let done = fx.b.create_block();
@@ -314,10 +347,10 @@ pub(crate) fn emit_set_line(fx: &mut Fx, line_v: ir::Value) {
     fx.b.switch_to_block(fast);
     let fl = MemFlagsData::trusted();
     let top = fx.b.ins().load(fx.em.ptr, fl, hot, a::FRAMEHOT_TOP as i32);
-    let base = fx.b.ins().load(fx.em.ptr, fl, hot, a::FRAMEHOT_BASE as i32);
-    let empty = fx.b.ins().icmp(IntCC::Equal, top, base);
+    // The body pushed the frame it stamps, so the stack is only empty when
+    // thread teardown detached it -- and a detached trio is all null.
     let stamp = fx.b.create_block();
-    fx.b.ins().brif(empty, done, &[], stamp, &[]);
+    fx.b.ins().brif(top, stamp, &[], done, &[]);
 
     fx.b.switch_to_block(stamp);
     fx.b.ins().store(

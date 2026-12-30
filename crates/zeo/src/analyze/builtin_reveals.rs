@@ -124,10 +124,12 @@ fn an_ancestor_defines(compiler: &Compiler, cid: ClassId, name: &str, singleton:
     let ci = compiler.class(cid);
     if !singleton {
         // The chain carries `cid` itself first, prepends ahead of it.
-        return ci
-            .ancestors
-            .iter()
-            .any(|&a| a != cid && compiler.classes[a.0 as usize].own_method_at.contains_key(name));
+        return ci.ancestors.iter().any(|&a| {
+            a != cid
+                && compiler.classes[a.0 as usize]
+                    .own_method_at
+                    .contains_key(name)
+        });
     }
     // A class method comes from a parent's own `def self.x`, or from a module
     // seated on the singleton chain.
@@ -144,7 +146,11 @@ fn an_ancestor_defines(compiler: &Compiler, cid: ClassId, name: &str, singleton:
     ci.extends
         .iter()
         .chain(ci.class_method_prepends.iter())
-        .any(|&m| compiler.classes[m.0 as usize].own_method_at.contains_key(name))
+        .any(|&m| {
+            compiler.classes[m.0 as usize]
+                .own_method_at
+                .contains_key(name)
+        })
 }
 
 /// Whether ruby's own `cid` answers `name` already. Only a definitive absence

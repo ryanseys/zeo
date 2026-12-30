@@ -548,11 +548,8 @@ ruby_class! {
     // `printf(fmt, *args)`. Without a row here the name resolves to the
     // PRIVATE `Kernel#printf`, so an explicit receiver is refused -- which is
     // exactly what a StringIO is for.
-    def "printf" cfunc (recv, fmt, *args, &_blk) {
-        check_writable(recv)?;
-        let s = crate::builtins::format::sprintf(&fmt.try_display_string()?, args)?;
-        write_at(&mut live_io(recv)?.state.lock(), s.as_bytes());
-        Ok(RubyValue::Nil)
+    def "printf" cfunc (recv, *_args, &_blk) {
+        crate::builtins::kernel::printf_to(recv, __args)
     }
     def "eof?" | "eof" (recv) {
         check_readable(recv)?;
@@ -990,7 +987,10 @@ fn new_stringio(
         // defaults to read-only rather than refusing.
         None | Some(RubyValue::Nil) => (true, !frozen_source, false),
         Some(v) => {
-            let text = crate::builtins::convert::to_rstr(v)?.lock().to_utf8_lossy().into_owned();
+            let text = crate::builtins::convert::to_rstr(v)?
+                .lock()
+                .to_utf8_lossy()
+                .into_owned();
             match mode_bits(&text) {
                 Some(bits) => bits,
                 None => {

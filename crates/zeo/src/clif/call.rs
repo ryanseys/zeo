@@ -12,26 +12,24 @@ use crate::hir::{ArrayElem, NodeId};
 use cranelift_codegen::ir::{InstBuilder, StackSlotData, StackSlotKind, types};
 use cranelift_module::Module;
 
-/// Evaluate plain positional args to borrowable pointers (owned temps hand
-/// their value to the pool -- alive until frame pop / loop latch).
-fn arg_ptrs(
+/// Evaluate plain positional args to operands the callee may borrow (owned
+/// temps hand their value to the pool -- alive until frame pop / loop latch).
+fn arg_ops(
     fx: &mut Fx,
     site: NodeId,
     args: &[ArrayElem],
-) -> CResult<Vec<cranelift_codegen::ir::Value>> {
-    let mut ptrs = Vec::with_capacity(args.len());
-    for arg in args {
+    kwargs: &[crate::hir::KwArg],
+) -> CResult<Vec<Operand>> {
+    let mut ops = Vec::with_capacity(args.len());
+    for (i, arg) in args.iter().enumerate() {
         let ArrayElem::Single(id) = arg else {
             return fx.unsupported(site, "a splat argument");
         };
-        let op = lower_expr(fx, *id)?;
-        let p = ownership::borrow_ptr(fx, &op);
-        if op.owned() {
-            ownership::pool_owned(fx, p, op.tag());
-        }
-        ptrs.push(p);
+        let later = super::expr::later_nodes(&args[i + 1..], kwargs, None);
+        let op = super::expr::lower_arg(fx, *id, &later)?;
+        ops.push(ownership::park(fx, op));
     }
-    Ok(ptrs)
+    Ok(ops)
 }
 
 /// The call site's keyword keys as literal names, in written order.
@@ -115,7 +113,7 @@ pub(crate) fn direct_call_kw(
     block: Option<NodeId>,
 ) -> CResult<Operand> {
     let decl_has_blk = fx.em.methods[name].has_blk;
-    let ptrs = arg_ptrs(fx, site, args)?;
+    let ops = arg_ops(fx, site, args, kw.map_or(&[], |(rows, _)| rows))?;
     // Keyword VALUES evaluate in written order (they are ordinary
     // argument expressions), and land in the callee's DECLARED order --
     // so they are lowered first and permuted after.
@@ -123,11 +121,12 @@ pub(crate) fn direct_call_kw(
         None => Vec::new(),
         Some((rows, order)) => {
             let mut written = Vec::with_capacity(rows.len());
-            for row in rows {
+            for (i, row) in rows.iter().enumerate() {
                 let crate::hir::KwArg::Pair(_, v) = row else {
                     unreachable!("kw_direct_order rejects a ** splat");
                 };
-                let op = lower_expr(fx, *v)?;
+                let later = super::expr::later_nodes(&[], &rows[i + 1..], None);
+                let op = super::expr::lower_arg(fx, *v, &later)?;
                 let p = ownership::borrow_ptr(fx, &op);
                 if op.owned() {
                     ownership::pool_owned(fx, p, op.tag());
@@ -157,9 +156,22 @@ pub(crate) fn direct_call_kw(
     let fref = fx.em.module.declare_func_in_func(func_id, fx.b.func);
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
-    let mut call_args = Vec::with_capacity(ptrs.len() + kw_ptrs.len() + 3);
+    let answer = Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Unknown,
+    };
+    let lane = super::int_lane::try_call(fx, func_id, self_ptr, &ops, out);
+    if let Some(l) = &lane
+        && !l.falls_through
+    {
+        return Ok(super::int_lane::joined(fx, l.join, ss));
+    }
+    let mut call_args = Vec::with_capacity(ops.len() + kw_ptrs.len() + 3);
     call_args.push(self_ptr);
-    call_args.extend(ptrs);
+    for op in &ops {
+        call_args.push(ownership::borrow_ptr(fx, op));
+    }
     call_args.extend(kw_ptrs);
     if let Some(b) = blk_ptr {
         call_args.push(b);
@@ -176,12 +188,13 @@ pub(crate) fn direct_call_kw(
     } else {
         fx.fallible(status);
     }
+    if let Some(l) = lane {
+        let (tag, payload) = ownership::load_pair(fx, out);
+        fx.b.ins().jump(l.join, &[tag.into(), payload.into()]);
+        return Ok(super::int_lane::joined(fx, l.join, ss));
+    }
     fx.owned_created += 1;
-    Ok(Operand::Slot {
-        ss,
-        owned: true,
-        tag: TagInfo::Unknown,
-    })
+    Ok(answer)
 }
 
 /// A receiverless dynamic send on the current `self` -- the implicit-call
@@ -277,6 +290,16 @@ pub(crate) fn build_argv(
     site: NodeId,
     args: &[ArrayElem],
 ) -> CResult<cranelift_codegen::ir::Value> {
+    build_argv_before(fx, site, args, &[])
+}
+
+/// [`build_argv`] at a site that evaluates `kwargs` after its positionals.
+pub(crate) fn build_argv_before(
+    fx: &mut Fx,
+    site: NodeId,
+    args: &[ArrayElem],
+    kwargs: &[crate::hir::KwArg],
+) -> CResult<cranelift_codegen::ir::Value> {
     let argc = args.len();
     let argv = (argc > 0).then(|| {
         fx.b.create_sized_stack_slot(StackSlotData::new(
@@ -289,7 +312,8 @@ pub(crate) fn build_argv(
         let ArrayElem::Single(id) = arg else {
             return fx.unsupported(site, "a splat argument");
         };
-        let op = lower_expr(fx, *id)?;
+        let later = super::expr::later_nodes(&args[i + 1..], kwargs, None);
+        let op = super::expr::lower_arg(fx, *id, &later)?;
         if op.owned() {
             let tag = op.tag();
             let addr = ownership::addr_of(fx, &op);
@@ -551,7 +575,7 @@ pub(crate) fn kw_send(
         }
         None => fx.self_ptr.expect("self_ptr is set in the prologue"),
     };
-    let argv_ptr = build_argv(fx, site, args)?;
+    let argv_ptr = build_argv_before(fx, site, args, kwargs)?;
     let kw_ptr = build_hash(fx, kwargs)?;
     let sym = fx.sym_id(name);
     let zero_box = fx.box_v();
@@ -805,6 +829,101 @@ fn dynamic_send_argv(
     })
 }
 
+/// The receiver at `recv_ptr` is an instance of EXACTLY `cid`, whose methods
+/// are still the ones compiled: [`typed_direct_send`]'s four questions,
+/// continuing where the answer is yes and leaving for `slow` where it is not.
+/// The caller has checked that `cid` has a bit in the patched bitmap.
+pub(crate) fn guard_exact_class(
+    fx: &mut Fx,
+    recv_ptr: cranelift_codegen::ir::Value,
+    cid: crate::compiler::ClassId,
+    slow: cranelift_codegen::ir::Block,
+) {
+    use cranelift_codegen::ir::MemFlagsData;
+    use cranelift_codegen::ir::condcodes::IntCC;
+    use zeo_abi::abi::{TAG_OFFSET, ValueTag};
+    // Packaged id mode: an own-band id is a table LOAD (see
+    // `Fx::cid_value`), so the bitmap word offset, the bit mask, and the
+    // class comparison below all compute from the loaded value instead of
+    // being baked. Emitted here, in the entry flow, so the value dominates
+    // both guard blocks. `None` keeps today's immediates byte for byte.
+    let dyn_cid = match fx.em.id_mode {
+        super::module::IdMode::Packaged { first } if cid.0 >= first => Some(fx.cid_value(cid.0)),
+        _ => None,
+    };
+
+    let gates_chk = fx.b.create_block();
+    let patch_chk = fx.b.create_block();
+    let class_chk = fx.b.create_block();
+    let fast = fx.b.create_block();
+    let fl = MemFlagsData::trusted();
+
+    let tag = fx.b.ins().load(types::I8, fl, recv_ptr, TAG_OFFSET as i32);
+    let is_obj =
+        fx.b.ins()
+            .icmp_imm_u(IntCC::Equal, tag, i64::from(ValueTag::Object as u8));
+    fx.b.ins().brif(is_obj, gates_chk, &[], slow, &[]);
+
+    fx.b.switch_to_block(gates_chk);
+    let gbase = fx.gates_base();
+    let gates = fx.b.ins().load(types::I16, fl, gbase, 0);
+    let wide =
+        fx.b.ins()
+            .band_imm_u(gates, i64::from(zeo_abi::abi::GATE_TYPED_DIRECT_SLOW));
+    fx.b.ins().brif(wide, slow, &[], patch_chk, &[]);
+
+    fx.b.switch_to_block(patch_chk);
+    let pbase = fx.patched_bits_base();
+    let bit = match dyn_cid {
+        None => {
+            let word =
+                fx.b.ins()
+                    .load(types::I64, fl, pbase, ((cid.0 / 64) * 8) as i32);
+            fx.b.ins().band_imm_u(word, (1u64 << (cid.0 % 64)) as i64)
+        }
+        Some(cv) => {
+            let widx = fx.b.ins().ushr_imm_u(cv, 6);
+            let widx64 = fx.b.ins().uextend(types::I64, widx);
+            let boff = fx.b.ins().ishl_imm_u(widx64, 3);
+            let addr = fx.b.ins().iadd(pbase, boff);
+            let word = fx.b.ins().load(types::I64, fl, addr, 0);
+            let sh = fx.b.ins().band_imm_u(cv, 63);
+            let sh64 = fx.b.ins().uextend(types::I64, sh);
+            let shifted = fx.b.ins().ushr(word, sh64);
+            fx.b.ins().band_imm_u(shifted, 1)
+        }
+    };
+    fx.b.ins().brif(bit, slow, &[], class_chk, &[]);
+
+    fx.b.switch_to_block(class_chk);
+    let live_cid = match super::ivars::inline_object(fx, recv_ptr, cid) {
+        None => fx.call_status("zeo_rt_class_of", &[recv_ptr]),
+        Some(at) => {
+            let known = fx.b.create_block();
+            let live = fx.b.append_block_param(known, types::I32);
+            let v = fx
+                .b
+                .ins()
+                .load(types::I32, fl, at.obj, zeo_abi::abi::OBJ_CLASS_ID as i32);
+            fx.b.ins().jump(known, &[v.into()]);
+            fx.b.switch_to_block(at.miss);
+            let v = fx.call_status("zeo_rt_class_of", &[recv_ptr]);
+            fx.b.ins().jump(known, &[v.into()]);
+            fx.b.switch_to_block(known);
+            live
+        }
+    };
+    let hit = match dyn_cid {
+        None => {
+            fx.b.ins()
+                .icmp_imm_u(IntCC::Equal, live_cid, i64::from(cid.0))
+        }
+        Some(cv) => fx.b.ins().icmp(IntCC::Equal, live_cid, cv),
+    };
+    fx.b.ins().brif(hit, fast, &[], slow, &[]);
+    fx.b.switch_to_block(fast);
+}
+
 /// A TYPED direct call: `obj.m(a, b)` where analyze proved the
 /// receiver's static class (`Compiler::typed_call_sites`) and the
 /// emitter holds that class's compiled body (`Emitter::typed_methods`).
@@ -839,9 +958,6 @@ pub(crate) fn typed_direct_send(
     name: &str,
     args: &[ArrayElem],
 ) -> CResult<Option<Operand>> {
-    use cranelift_codegen::ir::MemFlagsData;
-    use cranelift_codegen::ir::condcodes::IntCC;
-    use zeo_abi::abi::{TAG_OFFSET, ValueTag};
     if crate::debug_flags::debug(crate::debug_flags::DebugFlag::NoTypedCalls) {
         return Ok(None);
     }
@@ -915,75 +1031,12 @@ pub(crate) fn typed_direct_send(
     let argv_ptr = build_argv(fx, site, args)?;
     super::stmt::stamp_call_line(fx, site);
 
-    // Packaged id mode: an own-band id is a table LOAD (see
-    // `Fx::cid_value`), so the bitmap word offset, the bit mask, and the
-    // class comparison below all compute from the loaded value instead of
-    // being baked. Emitted here, in the entry flow, so the value dominates
-    // both guard blocks. `None` keeps today's immediates byte for byte.
-    let dyn_cid = match fx.em.id_mode {
-        super::module::IdMode::Packaged { first } if cid.0 >= first => Some(fx.cid_value(cid.0)),
-        _ => None,
-    };
-
-    let gates_chk = fx.b.create_block();
-    let patch_chk = fx.b.create_block();
-    let class_chk = fx.b.create_block();
-    let fast = fx.b.create_block();
     let slow = fx.b.create_block();
     let join = fx.b.create_block();
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
-    let fl = MemFlagsData::trusted();
+    guard_exact_class(fx, recv_ptr, cid, slow);
 
-    let tag = fx.b.ins().load(types::I8, fl, recv_ptr, TAG_OFFSET as i32);
-    let is_obj =
-        fx.b.ins()
-            .icmp_imm_u(IntCC::Equal, tag, i64::from(ValueTag::Object as u8));
-    fx.b.ins().brif(is_obj, gates_chk, &[], slow, &[]);
-
-    fx.b.switch_to_block(gates_chk);
-    let gbase = fx.gates_base();
-    let gates = fx.b.ins().load(types::I16, fl, gbase, 0);
-    let wide =
-        fx.b.ins()
-            .band_imm_u(gates, i64::from(zeo_abi::abi::GATE_TYPED_DIRECT_SLOW));
-    fx.b.ins().brif(wide, slow, &[], patch_chk, &[]);
-
-    fx.b.switch_to_block(patch_chk);
-    let pbase = fx.patched_bits_base();
-    let bit = match dyn_cid {
-        None => {
-            let word =
-                fx.b.ins()
-                    .load(types::I64, fl, pbase, ((cid.0 / 64) * 8) as i32);
-            fx.b.ins().band_imm_u(word, (1u64 << (cid.0 % 64)) as i64)
-        }
-        Some(cv) => {
-            let widx = fx.b.ins().ushr_imm_u(cv, 6);
-            let widx64 = fx.b.ins().uextend(types::I64, widx);
-            let boff = fx.b.ins().ishl_imm_u(widx64, 3);
-            let addr = fx.b.ins().iadd(pbase, boff);
-            let word = fx.b.ins().load(types::I64, fl, addr, 0);
-            let sh = fx.b.ins().band_imm_u(cv, 63);
-            let sh64 = fx.b.ins().uextend(types::I64, sh);
-            let shifted = fx.b.ins().ushr(word, sh64);
-            fx.b.ins().band_imm_u(shifted, 1)
-        }
-    };
-    fx.b.ins().brif(bit, slow, &[], class_chk, &[]);
-
-    fx.b.switch_to_block(class_chk);
-    let live_cid = fx.call_status("zeo_rt_class_of", &[recv_ptr]);
-    let hit = match dyn_cid {
-        None => {
-            fx.b.ins()
-                .icmp_imm_u(IntCC::Equal, live_cid, i64::from(cid.0))
-        }
-        Some(cv) => fx.b.ins().icmp(IntCC::Equal, live_cid, cv),
-    };
-    fx.b.ins().brif(hit, fast, &[], slow, &[]);
-
-    fx.b.switch_to_block(fast);
     let fref = fx.em.module.declare_func_in_func(body_id, fx.b.func);
     let mut call_args = Vec::with_capacity(args.len() + 3);
     call_args.push(recv_ptr);

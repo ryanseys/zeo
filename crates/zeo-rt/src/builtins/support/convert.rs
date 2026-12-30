@@ -271,26 +271,21 @@ fn float_to_long(f: f64) -> Result<i64, Signal> {
     }
 }
 
-/// C's `%g` as CRuby's error messages render floats: 6 significant digits,
-/// trailing zeros trimmed, `e+NN`/`e-NN` exponent form -- with CRuby's
+/// A Float as CRuby's out-of-range messages render it, `%-.10g`: 10 significant
+/// digits, trailing zeros trimmed, `e+NN`/`e-NN` exponent form -- with CRuby's
 /// capitalized specials (`NaN`, `Inf`, `-Inf`). Only consulted for
 /// out-of-integer-range values, which always take the exponent form.
-fn fmt_g(f: f64) -> String {
-    fmt_g_prec(f, 6)
-}
-
-/// [`fmt_g`] at a chosen significant-digit count. `FLOAT_OUT_OF_RANGE`, which
-/// the FFI slot converters raise through, prints `%-.10g` rather than `%g`.
-pub fn fmt_g_prec(f: f64, sig: usize) -> String {
+pub fn fmt_g(f: f64) -> String {
+    const SIGNIFICANT: usize = 10;
     if f.is_nan() {
         return "NaN".to_string();
     }
     if f.is_infinite() {
         return if f > 0.0 { "Inf" } else { "-Inf" }.to_string();
     }
-    // `{:.<sig-1>e}` gives `sig` significant digits; then trim the mantissa's
+    // `{:.<n-1>e}` gives `n` significant digits; then trim the mantissa's
     // trailing zeros and normalize the exponent to `e+NN` (Rust writes `e300`).
-    let s = format!("{f:.*e}", sig.saturating_sub(1));
+    let s = format!("{f:.*e}", SIGNIFICANT - 1);
     let (mantissa, exp) = s.split_once('e').expect("{:e} always has an exponent");
     let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
     let (sign, digits) = match exp.strip_prefix('-') {
@@ -385,7 +380,7 @@ mod tests {
         assert_eq!(fmt_g(1.5e300), "1.5e+300");
         assert_eq!(fmt_g(2e19), "2e+19");
         assert_eq!(fmt_g(9.3e18), "9.3e+18");
-        assert_eq!(fmt_g(1.797e308), "1.797e+308");
+        assert_eq!(fmt_g(1.23456789012345e300), "1.23456789e+300");
         assert_eq!(fmt_g(f64::NAN), "NaN");
         assert_eq!(fmt_g(f64::NEG_INFINITY), "-Inf");
     }

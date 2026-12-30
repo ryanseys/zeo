@@ -189,6 +189,12 @@ pub(crate) fn home_of(recv: &RubyValue, name: Symbol) -> (ClassId, MethodKind) {
             {
                 return (home, MethodKind::Instance);
             }
+            if let RubyValue::Object(o) = recv
+                && crate::builtins::env::is_env_obj(o)
+                && crate::builtins::env::lookup(name.name_str()).is_some()
+            {
+                return (zeo_abi::ENV_SINGLETON_CLASS, MethodKind::Instance);
+            }
             (recv.class_id(), MethodKind::Instance)
         }
     }
@@ -311,9 +317,7 @@ pub(crate) fn resolve_method_name(name_arg: &RubyValue) -> Result<Symbol, Signal
 /// `#<Class:#<Object:0x...>>`. A module is the exception: its metaclass is
 /// made only when something writes to it, so a plain `Comparable` reports
 /// `Module` while `Math`, which holds class methods, reports `#<Class:Math>`.
-fn class_of_name(recv: &RubyValue) -> String {
-    let plain =
-        || crate::dispatch::class_name(recv.class_id()).unwrap_or_else(|| "Object".to_string());
+fn reported_class(recv: &RubyValue) -> ClassId {
     let materialized = match recv {
         RubyValue::Class(cid) => {
             !crate::dispatch::class_is_module(*cid).unwrap_or(false)
@@ -323,11 +327,11 @@ fn class_of_name(recv: &RubyValue) -> String {
         _ => crate::runtime_meta::has_singleton_class(recv),
     };
     if !materialized {
-        return plain();
+        return recv.class_id();
     }
     match crate::runtime_meta::runtime_singleton_class(recv) {
-        Ok(RubyValue::Class(sid)) => crate::dispatch::class_name(sid).unwrap_or_else(plain),
-        _ => plain(),
+        Ok(RubyValue::Class(sid)) => sid,
+        _ => recv.class_id(),
     }
 }
 
@@ -354,10 +358,10 @@ pub fn method_new(recv: &RubyValue, name_arg: &RubyValue) -> Result<RubyValue, S
     {
         // CRuby's phrasing names the receiver's CLASS, not the receiver
         // ("undefined method 'nope' for class '#<Class:String>'").
-        return Err(name_error!(
-            "undefined method '{}' for class '{}'",
-            name.name(),
-            class_of_name(recv)
+        return Err(crate::dispatch::method_name_error(
+            reported_class(recv),
+            name,
+            crate::dispatch::MethodNameError::Undefined,
         ));
     }
     Ok(method_at_home(recv, name))
@@ -431,16 +435,28 @@ pub fn singleton_method_new(recv: &RubyValue, name_arg: &RubyValue) -> Result<Ru
 pub fn public_method_new(recv: &RubyValue, name_arg: &RubyValue) -> Result<RubyValue, Signal> {
     let name = resolve_method_name(name_arg)?;
     let cid = recv.class_id();
-    let class = class_of_name(recv);
     if crate::dispatch::responds_to(cid, name, false) {
         return Ok(method_at_home(recv, name));
     }
-    let msg = if crate::dispatch::responds_to(cid, name, true) {
-        format!("method '{}' for class '{}' is private", name.name(), class)
-    } else {
-        format!("undefined method '{}' for class '{}'", name.name(), class)
-    };
-    Err(crate::builtins::name_error!("{}", msg))
+    Err(crate::dispatch::method_name_error(
+        reported_class(recv),
+        name,
+        not_public(cid, name).unwrap_or(crate::dispatch::MethodNameError::Undefined),
+    ))
+}
+
+/// Why `name` is out of a public lookup's reach on `cid`, or `None` when it is
+/// public or not defined at all.
+pub(crate) fn not_public(cid: ClassId, name: Symbol) -> Option<crate::dispatch::MethodNameError> {
+    match crate::dispatch::instance_method_visibility(cid, name)? {
+        crate::dispatch::MethodVisibility::Public => None,
+        crate::dispatch::MethodVisibility::Private => {
+            Some(crate::dispatch::MethodNameError::Private)
+        }
+        crate::dispatch::MethodVisibility::Protected => {
+            Some(crate::dispatch::MethodNameError::Protected)
+        }
+    }
 }
 
 /// If `v` is a `Method` or `UnboundMethod`, its source `(owning class, method
@@ -470,12 +486,7 @@ fn recv_method(recv: &RubyValue) -> &RMethod {
 
 /// What `m` is a handle on, for `#==` and `#hash`.
 fn definition(m: &RMethod) -> crate::method_meta::Definition {
-    crate::method_meta::definition(
-        m.meta.as_ref(),
-        m.owner().unwrap_or(m.home),
-        m.kind,
-        m.name,
-    )
+    crate::method_meta::definition(m.meta.as_ref(), m.owner().unwrap_or(m.home), m.kind, m.name)
 }
 
 /// Shared body of `>>`/`<<`: both sides go through `#call`, so a Method, a

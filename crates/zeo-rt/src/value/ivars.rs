@@ -42,7 +42,9 @@
 //! a branch.
 
 use crate::RubyValue;
-use parking_lot::Mutex;
+use parking_lot::RawMutex;
+use parking_lot::lock_api::RawMutex as _;
+use std::cell::UnsafeCell;
 
 /// `0` means "never assigned"; every real stamp is 1-based.
 type Seq = u8;
@@ -64,12 +66,10 @@ struct Invented {
     seq: Seq,
 }
 
+/// `repr(C)`: emitted code addresses the stamps and the slots of an inline
+/// cell (`zeo_abi::abi::OBJ_IVAR_STAMPS`, `obj_ivar_slots`).
+#[repr(C)]
 struct Inner<V, Q> {
-    /// `Nil` until assigned -- so a read needs no branch. `seq` is what says
-    /// whether the `Nil` is real.
-    vals: V,
-    seq: Q,
-    next_seq: Seq,
     /// `None` for the overwhelmingly common object that invents nothing. A
     /// `Vec` rather than a map: invented ivars are few, a linear scan over a
     /// handful of names beats hashing, and insertion order is free.
@@ -83,6 +83,11 @@ struct Inner<V, Q> {
         reason = "the Box is the point: it keeps an ivar-less object at 8 bytes"
     )]
     invented: Option<Box<Vec<Invented>>>,
+    next_seq: Seq,
+    seq: Q,
+    /// `Nil` until assigned -- so a read needs no branch. `seq` is what says
+    /// whether the `Nil` is real.
+    vals: V,
 }
 
 impl<V: Store<RubyValue>, Q: Store<Seq>> Inner<V, Q> {
@@ -131,8 +136,13 @@ impl<V: Store<RubyValue>, Q: Store<Seq>> Inner<V, Q> {
     }
 }
 
+/// The lock and what it guards are two fields, not a `parking_lot::Mutex`,
+/// whose layout is its own business: emitted code needs the slots at an
+/// offset it can know.
+#[repr(C)]
 pub struct IvarCellCore<V: Store<RubyValue>, Q: Store<Seq>> {
-    inner: Mutex<Inner<V, Q>>,
+    lock: RawMutex,
+    inner: UnsafeCell<Inner<V, Q>>,
     /// The thread currently inside an accessor, or `0`. Only a diagnostic: it
     /// converts the hang a re-entrant access would otherwise cause into a
     /// panic that names the slot. Debug builds only, which is where it earns
@@ -163,35 +173,42 @@ impl<const N: usize> Default for IvarCell<N> {
     }
 }
 
-/// Pairs the real guard with clearing [`IvarCellCore::holder`] on the way
-/// out, so an unwinding accessor cannot leave a stale owner behind.
-#[cfg(debug_assertions)]
+// SAFETY: `inner` is reached under `lock`, or by the only Ruby thread there
+// is (see [`IvarCellCore::unlocked`]) -- a `Mutex<Inner>`'s own contract.
+unsafe impl<V: Store<RubyValue> + Send, Q: Store<Seq> + Send> Sync for IvarCellCore<V, Q> {}
+
+/// The held lock. A debug build also clears [`IvarCellCore::holder`] on the
+/// way out, so an unwinding accessor cannot leave a stale owner behind.
 struct Held<'a, V: Store<RubyValue>, Q: Store<Seq>> {
     cell: &'a IvarCellCore<V, Q>,
-    guard: parking_lot::MutexGuard<'a, Inner<V, Q>>,
 }
 
-#[cfg(debug_assertions)]
 impl<V: Store<RubyValue>, Q: Store<Seq>> std::ops::Deref for Held<'_, V, Q> {
     type Target = Inner<V, Q>;
+    #[inline(always)]
     fn deref(&self) -> &Inner<V, Q> {
-        &self.guard
+        // SAFETY: the lock is held for as long as `self` lives.
+        unsafe { &*self.cell.inner.get() }
     }
 }
 
-#[cfg(debug_assertions)]
 impl<V: Store<RubyValue>, Q: Store<Seq>> std::ops::DerefMut for Held<'_, V, Q> {
+    #[inline(always)]
     fn deref_mut(&mut self) -> &mut Inner<V, Q> {
-        &mut self.guard
+        // SAFETY: as in `deref`.
+        unsafe { &mut *self.cell.inner.get() }
     }
 }
 
-#[cfg(debug_assertions)]
 impl<V: Store<RubyValue>, Q: Store<Seq>> Drop for Held<'_, V, Q> {
+    #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(debug_assertions)]
         self.cell
             .holder
             .store(0, std::sync::atomic::Ordering::Release);
+        // SAFETY: `held` locked it, and only this guard unlocks it.
+        unsafe { self.cell.lock.unlock() };
     }
 }
 
@@ -252,18 +269,12 @@ impl<V: Store<RubyValue>, Q: Store<Seq>> IvarCellCore<V, Q> {
     /// shared tail of the two aliases' constructors.
     #[inline]
     fn from_storage(vals: V, seq: Q) -> Self {
-        Self {
-            inner: Mutex::new(Inner {
-                vals,
-                seq,
-                next_seq: 1,
-                invented: None,
-            }),
-            #[cfg(debug_assertions)]
-            holder: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(debug_assertions)]
-            fast_owner: std::sync::atomic::AtomicU64::new(0),
-        }
+        Self::from_storage_inner(Inner {
+            vals,
+            seq,
+            next_seq: 1,
+            invented: None,
+        })
     }
 
     #[cfg(debug_assertions)]
@@ -286,15 +297,16 @@ impl<V: Store<RubyValue>, Q: Store<Seq>> IvarCellCore<V, Q> {
              touched the same object -- in a release build that is a permanent \
              hang, not a panic."
         );
-        let guard = self.inner.lock();
+        self.lock.lock();
         self.holder.store(me, Ordering::Release);
-        Held { cell: self, guard }
+        Held { cell: self }
     }
 
     #[cfg(not(debug_assertions))]
     #[inline(always)]
-    fn held(&self) -> parking_lot::MutexGuard<'_, Inner<V, Q>> {
-        self.inner.lock()
+    fn held(&self) -> Held<'_, V, Q> {
+        self.lock.lock();
+        Held { cell: self }
     }
 
     /// Whether this access may skip the lock entirely -- see the module docs.
@@ -380,7 +392,7 @@ impl<V: Store<RubyValue>, Q: Store<Seq>> IvarCellCore<V, Q> {
             // SAFETY: see the module docs. No other thread can reach this cell
             // while `sole_thread` holds, and this borrow ends before the clone
             // returns -- nothing here calls Ruby, so nothing can re-enter.
-            return unsafe { (*self.inner.data_ptr()).vals.as_ref()[index].clone() };
+            return unsafe { (*self.inner.get()).vals.as_ref()[index].clone() };
         }
         self.held().vals.as_ref()[index].clone()
     }
@@ -392,7 +404,7 @@ impl<V: Store<RubyValue>, Q: Store<Seq>> IvarCellCore<V, Q> {
             // borrow is live, exactly as the locked path drops it under the
             // guard -- releasing an object graph reaches other cells, never
             // this one, which the caller is holding a reference to.
-            let inner = unsafe { &mut *self.inner.data_ptr() };
+            let inner = unsafe { &mut *self.inner.get() };
             if inner.seq.as_ref()[index] == 0 {
                 let s = inner.stamp();
                 inner.seq.as_mut()[index] = s;
@@ -412,7 +424,7 @@ impl<V: Store<RubyValue>, Q: Store<Seq>> IvarCellCore<V, Q> {
     pub fn defined(&self, index: usize) -> bool {
         if self.unlocked() {
             // SAFETY: as in `get`.
-            return unsafe { (*self.inner.data_ptr()).seq.as_ref()[index] != 0 };
+            return unsafe { (*self.inner.get()).seq.as_ref()[index] != 0 };
         }
         self.held().seq.as_ref()[index] != 0
     }
@@ -566,7 +578,8 @@ impl<V: Store<RubyValue>, Q: Store<Seq>> IvarCellCore<V, Q> {
     #[inline]
     fn from_storage_inner(inner: Inner<V, Q>) -> Self {
         Self {
-            inner: Mutex::new(inner),
+            lock: RawMutex::INIT,
+            inner: UnsafeCell::new(inner),
             #[cfg(debug_assertions)]
             holder: std::sync::atomic::AtomicU64::new(0),
             #[cfg(debug_assertions)]

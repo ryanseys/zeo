@@ -164,11 +164,19 @@ pub fn arg_encoding(v: &RubyValue) -> Result<EncodingId, Signal> {
     }
 }
 
+/// The encoding of the text the operating system hands over -- `ENV`, chiefly.
+/// Fixed for the life of the process, where `Encoding.default_external` is the
+/// program's to change. zeo starts every program in UTF-8 whatever `LANG` says.
+pub(crate) fn locale_encoding() -> EncodingId {
+    encoding::UTF_8
+}
+
 /// `Encoding.find`'s name resolution, including the runtime selector names
 /// (`"external"`/`"internal"`/`"locale"`/`"filesystem"`).
 fn resolve_name(name: &str) -> Result<EncodingId, Signal> {
     match name.to_ascii_lowercase().as_str() {
-        "external" | "locale" | "filesystem" => return Ok(encoding::default_external()),
+        "external" | "filesystem" => return Ok(encoding::default_external()),
+        "locale" => return Ok(locale_encoding()),
         "internal" => {
             return encoding::default_internal().ok_or_else(|| {
                 // Ruby returns nil for a nil default_internal via find, but
@@ -238,10 +246,10 @@ ruby_class! {
         Ok(RubyValue::Hash(crate::collections::hash_new(pairs)))
     }
     // `Encoding.locale_charmap` -- the encoding the LOCALE names, which is what
-    // `Encoding.default_external` is derived from.
+    // `Encoding.default_external` starts out as.
     def self."locale_charmap"(_recv) {
         Ok(RubyValue::Str(crate::string_new(
-            encoding::default_external().name().to_string(),
+            locale_encoding().name().to_string(),
         )))
     }
     // Marshal's hook pair. `_dump` answers the encoding's NAME, and `_load`

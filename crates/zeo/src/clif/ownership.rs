@@ -11,7 +11,11 @@ use zeo_abi::abi::{FIRST_HEAP_TAG, PAYLOAD_OFFSET, TAG_OFFSET, ValueTag};
 
 /// Write `op`'s tag+payload to memory at `dst` (no ownership transfer --
 /// the raw store both `write_borrow` and `move_into` build on).
-fn store_bits(fx: &mut Fx, op: &Operand, dst: ir::Value) {
+/// Every write of a value is whole WORDS, the tag's included, though a tag is
+/// one byte: a value is copied by the word, and a load that spans a narrower
+/// store still in flight waits for it to reach the cache, some 12 cycles.
+/// [`copy_words`] is the reading half, for a tag the runtime wrote as a byte.
+pub(super) fn store_bits(fx: &mut Fx, op: &Operand, dst: ir::Value) {
     let fl = MemFlagsData::trusted();
     let payload = PAYLOAD_OFFSET as i32;
     match op {
@@ -24,7 +28,7 @@ fn store_bits(fx: &mut Fx, op: &Operand, dst: ir::Value) {
             }
         }
         Operand::Int(v) => {
-            let tag = fx.b.ins().iconst(types::I8, i64::from(ValueTag::Int as u8));
+            let tag = fx.b.ins().iconst(types::I64, i64::from(ValueTag::Int as u8));
             fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
             let v = *v;
             fx.b.ins().store(fl, v, dst, payload);
@@ -32,7 +36,7 @@ fn store_bits(fx: &mut Fx, op: &Operand, dst: ir::Value) {
         Operand::Float(v) => {
             let tag =
                 fx.b.ins()
-                    .iconst(types::I8, i64::from(ValueTag::Float as u8));
+                    .iconst(types::I64, i64::from(ValueTag::Float as u8));
             fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
             let v = *v;
             fx.b.ins().store(fl, v, dst, payload);
@@ -40,17 +44,124 @@ fn store_bits(fx: &mut Fx, op: &Operand, dst: ir::Value) {
         Operand::Bool(v) => {
             let tag =
                 fx.b.ins()
-                    .iconst(types::I8, i64::from(ValueTag::Bool as u8));
+                    .iconst(types::I64, i64::from(ValueTag::Bool as u8));
             fx.b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
-            let v = *v;
+            let v = fx.b.ins().uextend(types::I64, *v);
             fx.b.ins().store(fl, v, dst, payload);
         }
         Operand::Slot { .. } | Operand::Ptr { .. } => {
             let src = addr_of(fx, op);
-            for off in [0, 8, 16] {
-                let w = fx.b.ins().load(types::I64, fl, src, off);
-                fx.b.ins().store(fl, w, dst, off);
-            }
+            copy_words(&mut fx.b, src, dst);
+        }
+        Operand::Regs {
+            tag, payload: p, ss, ..
+        } => {
+            fx.b.ins().store(fl, *tag, dst, TAG_OFFSET as i32);
+            fx.b.ins().store(fl, *p, dst, payload);
+            let src = fx.slot_addr(*ss, 0);
+            let third = fx.b.ins().load(types::I64, fl, src, 16);
+            fx.b.ins().store(fl, third, dst, 16);
+        }
+    }
+}
+
+/// Copy the value at `src` to `dst`, bits only. The tag is read as the byte
+/// it is and written as a word -- see [`store_bits`].
+pub(super) fn copy_words(
+    b: &mut cranelift_frontend::FunctionBuilder,
+    src: ir::Value,
+    dst: ir::Value,
+) {
+    let fl = MemFlagsData::trusted();
+    let tag = b.ins().uload8(types::I64, fl, src, TAG_OFFSET as i32);
+    b.ins().store(fl, tag, dst, TAG_OFFSET as i32);
+    for off in [8, 16] {
+        let w = b.ins().load(types::I64, fl, src, off);
+        b.ins().store(fl, w, dst, off);
+    }
+}
+
+/// Whether the tag word `tag` names a heap value.
+pub(super) fn heap_bit(fx: &mut Fx, tag: ir::Value) -> ir::Value {
+    fx.b.ins().icmp_imm_u(
+        IntCC::UnsignedGreaterThanOrEqual,
+        tag,
+        i64::from(FIRST_HEAP_TAG),
+    )
+}
+
+/// Run `f` only when `bit` is set, off the straight-line path.
+fn when_cold(fx: &mut Fx, bit: ir::Value, f: impl FnOnce(&mut Fx)) {
+    let then = fx.b.create_block();
+    let cont = fx.b.create_block();
+    fx.b.set_cold_block(then);
+    fx.b.ins().brif(bit, then, &[], cont, &[]);
+    fx.b.switch_to_block(then);
+    f(fx);
+    fx.b.ins().jump(cont, &[]);
+    fx.b.switch_to_block(cont);
+}
+
+/// `op` as a borrow that outlives its owner: an owned value moves to the
+/// pool, and what comes back still names it. For an operand something else
+/// is evaluated after, or one that is only read.
+pub(crate) fn park(fx: &mut Fx, op: Operand) -> Operand {
+    if !op.owned() {
+        return op;
+    }
+    if let Operand::Regs {
+        tag, payload, ss, ..
+    } = op
+    {
+        fx.owned_consumed += 1;
+        let heap = heap_bit(fx, tag);
+        when_cold(fx, heap, |fx| {
+            let addr = fx.slot_addr(ss, 0);
+            fx.call("zeo_rt_pool_push", &[addr]);
+        });
+        return Operand::Regs {
+            tag,
+            payload,
+            ss,
+            owned: false,
+        };
+    }
+    let (addr, tag) = (addr_of(fx, &op), op.tag());
+    pool_owned(fx, addr, tag);
+    Operand::Ptr {
+        addr,
+        owned: false,
+        tag,
+    }
+}
+
+/// The two register words of the value at `src`.
+pub(super) fn load_pair(fx: &mut Fx, src: ir::Value) -> (ir::Value, ir::Value) {
+    let fl = MemFlagsData::trusted();
+    let tag = fx.b.ins().uload8(types::I64, fl, src, TAG_OFFSET as i32);
+    let payload = fx.b.ins().load(types::I64, fl, src, PAYLOAD_OFFSET as i32);
+    (tag, payload)
+}
+
+/// The two register words of `op`, whatever holds it. Ownership is
+/// untouched, and a heap value stays where it is.
+pub(super) fn pair_of(fx: &mut Fx, op: &Operand) -> (ir::Value, ir::Value) {
+    let word = |fx: &mut Fx, t: ValueTag| fx.b.ins().iconst(types::I64, i64::from(t as u8));
+    match *op {
+        Operand::Nil => (word(fx, ValueTag::Nil), word(fx, ValueTag::Nil)),
+        Operand::Int(v) => (word(fx, ValueTag::Int), v),
+        Operand::Float(v) => {
+            let bits = fx.b.ins().bitcast(types::I64, MemFlagsData::new(), v);
+            (word(fx, ValueTag::Float), bits)
+        }
+        Operand::Bool(v) => {
+            let bits = fx.b.ins().uextend(types::I64, v);
+            (word(fx, ValueTag::Bool), bits)
+        }
+        Operand::Regs { tag, payload, .. } => (tag, payload),
+        Operand::Slot { .. } | Operand::Ptr { .. } => {
+            let src = addr_of(fx, op);
+            load_pair(fx, src)
         }
     }
 }
@@ -60,6 +171,16 @@ pub(crate) fn addr_of(fx: &mut Fx, op: &Operand) -> ir::Value {
     match op {
         Operand::Slot { ss, .. } => fx.slot_addr(*ss, 0),
         Operand::Ptr { addr, .. } => *addr,
+        Operand::Regs {
+            tag, payload, ss, ..
+        } => {
+            // For a heap value these are the words already there.
+            let fl = MemFlagsData::trusted();
+            let dst = fx.slot_addr(*ss, 0);
+            fx.b.ins().store(fl, *tag, dst, TAG_OFFSET as i32);
+            fx.b.ins().store(fl, *payload, dst, PAYLOAD_OFFSET as i32);
+            dst
+        }
         Operand::Nil | Operand::Int(_) | Operand::Float(_) | Operand::Bool(_) => {
             unreachable!("addr_of on an unboxed operand -- materialize first")
         }
@@ -71,7 +192,7 @@ pub(crate) fn addr_of(fx: &mut Fx, op: &Operand) -> ir::Value {
 /// is untouched.
 pub(crate) fn borrow_ptr(fx: &mut Fx, op: &Operand) -> ir::Value {
     match op {
-        Operand::Slot { .. } | Operand::Ptr { .. } => addr_of(fx, op),
+        Operand::Slot { .. } | Operand::Ptr { .. } | Operand::Regs { .. } => addr_of(fx, op),
         Operand::Nil | Operand::Int(_) | Operand::Float(_) | Operand::Bool(_) => {
             let ss = fx.temp_slot();
             let dst = fx.slot_addr(ss, 0);
@@ -113,6 +234,19 @@ fn take_into(fx: &mut Fx, op: &Operand, dst: ir::Value, release_dst: bool) {
                 retain_if_heap(fx, src);
             }
         }
+    }
+    if let Operand::Regs {
+        owned: false,
+        tag,
+        ss,
+        ..
+    } = *op
+    {
+        let heap = heap_bit(fx, tag);
+        when_cold(fx, heap, |fx| {
+            let src = fx.slot_addr(ss, 0);
+            fx.call("zeo_rt_retain", &[src]);
+        });
     }
     if op.owned() {
         fx.owned_consumed += 1;
@@ -224,11 +358,15 @@ pub(crate) fn retain_if_heap_raw(
 /// materialize plainly.
 pub(crate) fn move_ptr(fx: &mut Fx, op: &Operand) -> ir::Value {
     match op {
-        Operand::Slot { owned: true, .. } | Operand::Ptr { owned: true, .. } => {
+        Operand::Slot { owned: true, .. }
+        | Operand::Ptr { owned: true, .. }
+        | Operand::Regs { owned: true, .. } => {
             fx.owned_consumed += 1;
             addr_of(fx, op)
         }
-        Operand::Slot { owned: false, .. } | Operand::Ptr { owned: false, .. } => {
+        Operand::Slot { owned: false, .. }
+        | Operand::Ptr { owned: false, .. }
+        | Operand::Regs { owned: false, .. } => {
             let ss = fx.temp_slot();
             let dst = fx.slot_addr(ss, 0);
             store_bits(fx, op, dst);
@@ -258,6 +396,12 @@ pub(crate) fn read_local(fx: &mut Fx, name: &str) -> Option<Operand> {
                 tag: TagInfo::Unknown,
             }
         }
+        Local::Int(v) => Operand::Int(v),
+        Local::Borrowed(addr) => Operand::Ptr {
+            addr,
+            owned: false,
+            tag: TagInfo::Unknown,
+        },
         Local::Cell { ss, .. } => {
             let ptr = fx.cell_ptr(ss);
             let t = fx.temp_slot();
@@ -290,17 +434,16 @@ pub(crate) fn write_local(fx: &mut Fx, name: &str, op: &Operand) {
             let mp = move_ptr(fx, op);
             fx.call("zeo_rt_cell_store", &[ptr, mp]);
         }
+        Local::Borrowed(_) | Local::Int(_) => {
+            unreachable!("`{name}` is assigned, so its parameter was given a slot")
+        }
     }
 }
 
 /// Evaluate-and-ignore: an owned result is pooled (heap) or simply
 /// forgotten (immediate); borrowed and unboxed results need nothing.
 pub(crate) fn discard(fx: &mut Fx, op: Operand) {
-    if op.owned() {
-        let tag = op.tag();
-        let addr = addr_of(fx, &op);
-        pool_owned(fx, addr, tag);
-    }
+    park(fx, op);
 }
 
 /// `op` as an i8 truthiness value (0 = falsy). Ownership of a boxed
@@ -310,6 +453,17 @@ pub(crate) fn truthy(fx: &mut Fx, op: Operand) -> ir::Value {
         Operand::Nil => fx.b.ins().iconst(types::I8, 0),
         Operand::Int(_) | Operand::Float(_) => fx.b.ins().iconst(types::I8, 1),
         Operand::Bool(v) => v,
+        Operand::Regs { tag, payload, .. } => {
+            park(fx, op);
+            // As the memory form below: nil and false are the falsy ones,
+            // and a Bool's payload is its low byte.
+            let low = fx.b.ins().ireduce(types::I8, payload);
+            let gt1 = fx.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, tag, 1);
+            let is_bool = fx.b.ins().icmp_imm_u(IntCC::Equal, tag, 1);
+            let nz = fx.b.ins().icmp_imm_u(IntCC::NotEqual, low, 0);
+            let true_bool = fx.b.ins().band(is_bool, nz);
+            fx.b.ins().bor(gt1, true_bool)
+        }
         Operand::Slot { .. } | Operand::Ptr { .. } => {
             let tag = op.tag();
             let addr = addr_of(fx, &op);

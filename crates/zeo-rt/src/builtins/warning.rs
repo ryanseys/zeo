@@ -91,7 +91,7 @@ fn warn_impl(arg1: &RubyValue, arg2: Option<&RubyValue>) -> Result<RubyValue, Si
             }
         }
         let msg = (*arg1).try_display_string()?;
-        eprint!("{msg}");
+        crate::builtins::io::write_bytes(&crate::builtins::io::current_stderr(), msg.as_bytes())?;
         Ok(RubyValue::Nil)
     }
 }
@@ -106,23 +106,29 @@ fn warn_impl(arg1: &RubyValue, arg2: Option<&RubyValue>) -> Result<RubyValue, Si
 /// redirected writer must not turn a warning into an exception, so the write
 /// result is dropped.
 pub fn rb_warn(msg: &str) {
+    if let Some((file, line)) = crate::frames::current_location() {
+        rb_warn_at(file, line, msg);
+    }
+}
+
+/// [`rb_warn`] about a line other than the caller's (`rb_compile_warn`). A
+/// program that replaces `Warning.warn` receives it instead of `$stderr`.
+pub(crate) fn rb_warn_at(file: &str, line: u32, msg: &str) {
     if matches!(crate::globals::global_get(0, "$VERBOSE"), RubyValue::Nil) {
         return;
     }
-    let Some((file, line)) = crate::frames::current_location() else {
-        return;
-    };
-    write_warning(&format!("{file}:{line}: warning: {msg}\n"));
-}
-
-/// Puts already formatted warning lines on the Ruby-level `$stderr`, unless
-/// `$VERBOSE` is `nil`.
-pub(crate) fn write_warning(lines: &str) {
-    if matches!(crate::globals::global_get(0, "$VERBOSE"), RubyValue::Nil) {
+    let line = format!("{file}:{line}: warning: {msg}\n");
+    let warning = zeo_abi::WARNING_MODULE;
+    let hook = Symbol::intern("warn");
+    if crate::runtime_meta::is_live() && !crate::builtins::table_was_dropped(warning)
+        || crate::dispatch::class_defines_own_class_method(warning, hook)
+    {
+        let text = RubyValue::Str(crate::string_new(line));
+        let _ = crate::dispatch::send_value(&RubyValue::Class(warning), hook, &[text], None);
         return;
     }
     let _ =
-        crate::builtins::io::write_bytes(&crate::builtins::io::current_stderr(), lines.as_bytes());
+        crate::builtins::io::write_bytes(&crate::builtins::io::current_stderr(), line.as_bytes());
 }
 
 /// `String#crypt`'s removal notice, which CRuby writes whatever the

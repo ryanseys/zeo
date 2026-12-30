@@ -22,6 +22,15 @@ pub(crate) enum Local {
     /// `owned` = this function created the cell (releases it at exit);
     /// a block body's env cells belong to the proc.
     Cell { ss: ir::StackSlot, owned: bool },
+    /// A parameter nothing in the body assigns: the caller's own 24 bytes,
+    /// read in place and never retained or released. The caller keeps what it
+    /// passed alive for the whole call -- in its release pool, in a slot of
+    /// its suspended frame, or in the runtime's argv -- so a copy would only
+    /// buy a count up and a count down.
+    Borrowed(ir::Value),
+    /// A parameter of an int lane (`int_lane`): an unboxed Int nothing
+    /// assigns.
+    Int(ir::Value),
 }
 
 /// An enclosing native loop's jump targets. `result` is the loop's value
@@ -201,7 +210,9 @@ pub(crate) struct Fx<'e, 'f> {
     pub method_origin: Option<String>,
     /// A method body's `(out, ret_ok)`: `return` writes the value and
     /// jumps; `None` at the toplevel.
-    pub ret: Option<(ir::Value, ir::Block)>,
+    pub ret: Option<(super::operand::Dest, ir::Block)>,
+    /// The int lane being emitted, whose answer leaves in registers.
+    pub lane: Option<super::int_lane::Answer>,
     /// `retry` targets (a rescue clause's begin head), with their ensure
     /// and handling depths.
     pub retries: Vec<(ir::Block, usize, usize)>,
@@ -324,6 +335,7 @@ impl<'e, 'f> Fx<'e, 'f> {
             box_id: 0,
             method_origin: None,
             ret: None,
+            lane: None,
             retries: Vec::new(),
             ensure_depth: 0,
             ensure_jumps: 0,
@@ -362,6 +374,20 @@ impl<'e, 'f> Fx<'e, 'f> {
         }
         self.frefs.insert(name, f);
         f
+    }
+
+    /// Runtime-owned data as a global value -- [`Fx::fref`]'s rule for data:
+    /// the object links against the archive that defines it, so its address
+    /// is a direct relocation and not a load through the GOT.
+    fn runtime_data(&mut self, id: cranelift_module::DataId) -> ir::GlobalValue {
+        let gv = self.em.module.declare_data_in_func(id, self.b.func);
+        if matches!(self.em.module, super::module::ClifModule::Object(_))
+            && let ir::GlobalValueData::Symbol { colocated, .. } =
+                &mut self.b.func.global_values[gv]
+        {
+            *colocated = true;
+        }
+        gv
     }
 
     /// Call capi `name`; the single result when it has one.
@@ -541,14 +567,10 @@ impl<'e, 'f> Fx<'e, 'f> {
     /// could pair an inline push with a traced pop.
     pub fn gates_base(&mut self) -> ir::Value {
         use cranelift_codegen::ir::InstBuilder;
-        use cranelift_module::Module;
         let gv = match self.gates_gv {
             Some(gv) => gv,
             None => {
-                let gv = self
-                    .em
-                    .module
-                    .declare_data_in_func(self.em.gates_id, self.b.func);
+                let gv = self.runtime_data(self.em.gates_id);
                 self.gates_gv = Some(gv);
                 gv
             }
@@ -704,14 +726,10 @@ impl<'e, 'f> Fx<'e, 'f> {
     /// declare-once/materialize-per-site rule.
     pub fn patched_bits_base(&mut self) -> ir::Value {
         use cranelift_codegen::ir::InstBuilder;
-        use cranelift_module::Module;
         let gv = match self.patched_bits_gv {
             Some(gv) => gv,
             None => {
-                let gv = self
-                    .em
-                    .module
-                    .declare_data_in_func(self.em.patched_bits_id, self.b.func);
+                let gv = self.runtime_data(self.em.patched_bits_id);
                 self.patched_bits_gv = Some(gv);
                 gv
             }
@@ -746,10 +764,7 @@ impl<'e, 'f> Fx<'e, 'f> {
     /// races a post sees it at the next checkpoint, same as the called
     /// form did.
     pub fn check_ints(&mut self) {
-        let gv = self
-            .em
-            .module
-            .declare_data_in_func(self.em.pending_id, self.b.func);
+        let gv = self.runtime_data(self.em.pending_id);
         let base = self.b.ins().symbol_value(self.em.ptr, gv);
         let pending = self
             .b
@@ -829,6 +844,7 @@ impl<'e, 'f> Fx<'e, 'f> {
             for (name, l) in &self.locals {
                 let ss = match l {
                     Local::Slot(ss) | Local::Cell { ss, .. } => *ss,
+                    Local::Borrowed(_) | Local::Int(_) => continue,
                 };
                 assert!(
                     init.contains(&ss),

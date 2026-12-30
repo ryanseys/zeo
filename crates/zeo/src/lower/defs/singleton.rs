@@ -260,19 +260,18 @@ fn desugar_singleton_items(
                 // The body's running default (`private` on its own line, or a
                 // `private def`) belongs to the row this just installed. The
                 // install itself has no visibility parameter, so the mark
-                // follows it as the call ruby spells the same thing with.
-                if let Some(mark) =
-                    singleton_visibility_mark(result, hir, recv_node, &marked, visibility)?
-                {
-                    out.push(mark);
+                // follows it as the call ruby spells the same thing with. An
+                // unmarked install is already public.
+                if visibility != crate::hir::Visibility::Public {
+                    out.push(singleton_visibility_mark(
+                        result, hir, recv_node, &marked, visibility,
+                    )?);
                 }
             }
             Item::Vis(mname, visibility) => {
-                if let Some(mark) =
-                    singleton_visibility_mark(result, hir, recv_node, &mname, visibility)?
-                {
-                    out.push(mark);
-                }
+                out.push(singleton_visibility_mark(
+                    result, hir, recv_node, &mname, visibility,
+                )?);
             }
             // `def self.x` inside `class << obj` -- one level further up
             // again, on `obj.singleton_class`'s own singleton.
@@ -694,8 +693,7 @@ fn literal_symbol_args(hir: &Hir, args: &[ArrayElem]) -> Option<Vec<String>> {
 /// written for a specific OBJECT reaches that object's singleton class, which
 /// zeo has no compile-time namespace for.
 /// `recv.singleton_class.send(:private, :name)` -- how ruby spells a
-/// visibility mark on ONE object's row. `None` for `Public`, which is what an
-/// unmarked install already is.
+/// visibility mark on ONE object's row.
 ///
 /// `send` and not a bare call: `Module#private` is itself private, so the
 /// singleton class refuses an explicit-receiver call to it.
@@ -705,9 +703,9 @@ fn singleton_visibility_mark(
     recv_node: &Node<'_>,
     name: &str,
     visibility: crate::hir::Visibility,
-) -> PResult<Option<NodeId>> {
+) -> PResult<NodeId> {
     let verb = match visibility {
-        crate::hir::Visibility::Public => return Ok(None),
+        crate::hir::Visibility::Public => "public",
         crate::hir::Visibility::Private => "private",
         crate::hir::Visibility::Protected => "protected",
     };
@@ -715,7 +713,7 @@ fn singleton_visibility_mark(
     let singleton = hir.push(singleton_class_of(recv));
     let verb_sym = hir.push(HirNode::SymbolLit(verb.to_string()));
     let name_sym = hir.push(HirNode::SymbolLit(name.to_string()));
-    Ok(Some(hir.push(HirNode::Call {
+    Ok(hir.push(HirNode::Call {
         receiver: Some(singleton),
         name: "send".to_string(),
         args: vec![ArrayElem::Single(verb_sym), ArrayElem::Single(name_sym)],
@@ -723,7 +721,7 @@ fn singleton_visibility_mark(
         block: None,
         block_arg: None,
         safe: false,
-    })))
+    }))
 }
 
 fn define_singleton_method_call(

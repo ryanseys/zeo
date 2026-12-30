@@ -12,11 +12,13 @@
 //! every plain Object in the program. So `REnv` implements the lookup
 //! itself and dispatch probes it by IDENTITY (see `dispatch::send_in`).
 
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::sync::{Arc, LazyLock};
 
-use crate::RubyValue;
-use crate::builtins::type_error;
+use crate::builtins::{arg_error, convert, type_error};
 use crate::dispatch::{RObj, RubyObject};
+use crate::{RubyValue, Signal};
 use zeo_abi::{ClassId, OBJECT_CLASS};
 use zeo_macros::ruby_class;
 
@@ -65,36 +67,143 @@ pub fn is_env_obj(o: &crate::dispatch::RObj) -> bool {
     Arc::as_ptr(o) as *const () as usize == *ADDR
 }
 
+/// Whether ENV itself answers `name`: one of its own rows, or one of the
+/// `Enumerable` ones its singleton class includes.
+pub(crate) fn answers(name: &str) -> bool {
+    lookup(name).is_some()
+        || crate::builtins::class_table(zeo_abi::ENUMERABLE_CLASS)
+            .is_some_and(|table| table(name).is_some())
+}
+
 pub fn seed_env() {
     crate::constants::const_set(0, "ENV", env_value());
 }
 
-/// An argument that must be an environment-variable NAME. Real Ruby raises
-/// TypeError for a non-String here (`ENV[:PATH]` is a TypeError, not nil).
-fn key(v: &RubyValue) -> Result<String, crate::Signal> {
-    Ok(crate::builtins::convert::to_rstr(v)?
-        .lock()
-        .to_utf8_lossy()
-        .into_owned())
+/// A name or a value as the bytes `setenv(3)` takes -- `get_env_cstr`'s rules.
+///
+/// Both words are `StringValue`d (`ENV[:PATH]` is a TypeError, not nil), and
+/// then two things a C string cannot carry are refused rather than truncated.
+/// `what` is CRuby's own word for the slot, `name` or `value`.
+fn env_bytes(v: &RubyValue, what: &str) -> Result<OsString, Signal> {
+    let s = convert::to_rstr(v)?;
+    let g = s.lock();
+    if !g.encoding().ascii_compatible() {
+        return Err(arg_error!(
+            "bad environment variable {what}: ASCII incompatible encoding: {}",
+            g.encoding().name()
+        ));
+    }
+    if g.bytes().contains(&0) {
+        return Err(arg_error!(
+            "bad environment variable {what}: contains null byte"
+        ));
+    }
+    Ok(OsString::from_vec(g.bytes().to_vec()))
+}
+
+fn key(v: &RubyValue) -> Result<OsString, Signal> {
+    env_bytes(v, "name")
+}
+
+/// A variable's text as Ruby sees it: FROZEN, tagged with the locale's
+/// encoding, and transcoded to `Encoding.default_internal` when one is set.
+/// Text the transcoder refuses keeps its bytes and the locale's tag.
+fn env_str(s: &OsStr) -> RubyValue {
+    let bytes = s.as_bytes().to_vec();
+    let ext = crate::builtins::encoding::locale_encoding();
+    let v = match crate::encoding::default_internal() {
+        _ if ext == crate::encoding::ASCII_8BIT
+            || (ext == crate::encoding::US_ASCII && !bytes.is_ascii()) =>
+        {
+            crate::string_from_bytes(bytes, crate::encoding::ASCII_8BIT)
+        }
+        Some(int) if int != ext && bytes.is_ascii() => crate::string_from_bytes(bytes, int),
+        Some(int) if int != ext => {
+            let opts = crate::encoding::TranscodeOptions::default();
+            match crate::encoding::transcode(&bytes, ext, int, &opts, None) {
+                Ok(out) => crate::string_from_bytes(out, int),
+                Err(_) => crate::string_from_bytes(bytes, ext),
+            }
+        }
+        _ => crate::string_from_bytes(bytes, ext),
+    };
+    v.set_frozen();
+    RubyValue::Str(v)
+}
+
+/// `getenv(3)`. A name the C call could not even ask about -- empty, or
+/// carrying `=` -- is simply not set, which is what it answers there.
+fn get(k: &OsStr) -> Option<OsString> {
+    std::env::var_os(k)
+}
+
+/// `setenv(3)`/`unsetenv(3)`, reporting the two names it refuses.
+///
+/// `std::env::set_var` PANICS on them, and a panic inside a built-in takes the
+/// process with it, so they are caught first and raise what CRuby raises.
+fn set(k: &OsStr, v: Option<&OsStr>) -> Result<(), Signal> {
+    if k.is_empty() || k.as_bytes().contains(&b'=') {
+        // An absent variable has nothing to remove, whatever its name.
+        let call = match v {
+            Some(_) => "setenv",
+            None => return Ok(()),
+        };
+        return Err(crate::dispatch::raise_error(
+            "Errno::EINVAL",
+            format!("Invalid argument - {call}({})", k.to_string_lossy()),
+        ));
+    }
+    // SAFETY: `set_var` is unsafe since Rust 2024 because it races with a
+    // concurrent `getenv` in OTHER threads (a libc hazard, not a Rust one). A
+    // Ruby program mutating ENV from several threads has the same hazard under
+    // CRuby.
+    unsafe {
+        match v {
+            Some(v) => std::env::set_var(k, v),
+            None => std::env::remove_var(k),
+        }
+    }
+    Ok(())
+}
+
+/// `env_aset`: nil DELETES, and the value is converted before either word is
+/// checked, so a `to_str` that raises leaves the environment alone.
+fn assign(name: &RubyValue, value: &RubyValue) -> Result<(), Signal> {
+    if value.is_nil() {
+        return set(&key(name)?, None);
+    }
+    let name = RubyValue::Str(convert::to_rstr(name)?);
+    let value = RubyValue::Str(convert::to_rstr(value)?);
+    let k = key(&name)?;
+    set(&k, Some(&env_bytes(&value, "value")?))
 }
 
 fn str_val(s: String) -> RubyValue {
     RubyValue::Str(crate::collections::string_new(s))
 }
 
+fn pair(k: &OsStr, v: &OsStr) -> RubyValue {
+    RubyValue::Array(crate::array_new(vec![env_str(k), env_str(v)]))
+}
+
+/// Every pair currently set, in `environ` order -- the order CRuby walks, and
+/// so the order `ENV.keys`, `ENV.each` and `ENV.shift` show.
+fn pairs() -> Vec<(OsString, OsString)> {
+    std::env::vars_os().collect()
+}
+
+/// How many variables are set, for the enumerators ENV's block methods answer.
+pub(crate) fn size() -> i64 {
+    std::env::vars_os().count() as i64
+}
+
 /// `ENV.select`/`filter`/`reject` -- a HASH of the pairs the block keeps
 /// (`keep == false` inverts it). ENV has no copy of itself to answer with, so
 /// CRuby's rows return a plain Hash too.
-fn env_filter(
-    recv: &RubyValue,
-    block: Option<RubyValue>,
-    keep: bool,
-) -> Result<RubyValue, crate::Signal> {
-    let p =
-        crate::builtins::block_or_enum!(recv, if keep { "select" } else { "reject" }, &[], block);
+fn env_filter(p: &crate::RProc, keep: bool) -> Result<RubyValue, Signal> {
     let mut out = Vec::new();
     for (k, v) in pairs() {
-        let (kv, vv) = (str_val(k), str_val(v));
+        let (kv, vv) = (env_str(&k), env_str(&v));
         if p.call(&[kv.clone(), vv.clone()])?.truthy() == keep {
             out.push((kv, vv));
         }
@@ -102,28 +211,45 @@ fn env_filter(
     Ok(RubyValue::Hash(crate::collections::hash_new(out)))
 }
 
-/// Every `name => value` pair currently set, sorted by name so `ENV.to_h`/
-/// `ENV.each` have a deterministic order. (Real Ruby's order is the OS's
-/// `environ` order; nothing may depend on it, and sorted is reproducible.)
-fn pairs() -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = std::env::vars().collect();
-    v.sort_by(|a, b| a.0.cmp(&b.0));
-    v
-}
-
 /// A fresh Hash snapshot of the current environment. ENV's read-only
-/// Hash/Enumerable surface (`count`, `min`, `value?`, `each_value`, `grep`,
-/// `lazy`, `tally`, `assoc`, ...) dispatches through this snapshot -- see the
-/// ENV arm in `dispatch::send_value_in` -- so those methods don't each need a
+/// Hash/Enumerable surface (`count`, `min`, `grep`, `lazy`, `tally`, ...)
+/// dispatches through this snapshot -- see the ENV arm in
+/// `dispatch::send_value_in` -- so those methods don't each need a
 /// hand-written passthrough. Mutators keep their own entries below since they
 /// must write the real environment, not a copy.
 pub fn snapshot() -> RubyValue {
     RubyValue::Hash(crate::collections::hash_new(
         pairs()
-            .into_iter()
-            .map(|(k, v)| (str_val(k), str_val(v)))
+            .iter()
+            .map(|(k, v)| (env_str(k), env_str(v)))
             .collect(),
     ))
+}
+
+/// `rb_get_freeze_opt`'s checks on `clone`'s keywords.
+fn clone_opts(opts: Option<&RubyValue>) -> Result<(), Signal> {
+    let Some(RubyValue::Hash(h)) = opts else {
+        return Ok(());
+    };
+    for (k, v) in crate::collections::hash_pairs(h) {
+        match (&k, &v) {
+            (RubyValue::Symbol(s), RubyValue::Nil | RubyValue::Bool(_))
+                if s.name_str() == "freeze" => {}
+            (RubyValue::Symbol(s), v) if s.name_str() == "freeze" => {
+                return Err(arg_error!(
+                    "unexpected value for freeze: {}",
+                    crate::builtins::class_name_of(v)
+                ));
+            }
+            (k, _) => return Err(arg_error!("unknown keyword: {}", k.inspect_string())),
+        }
+    }
+    Ok(())
+}
+
+/// Whether a Hash-shaped argument IS ENV, which `update`/`replace` skip.
+fn is_env(v: &RubyValue) -> bool {
+    matches!(v, RubyValue::Object(o) if is_env_obj(o))
 }
 
 // ENV's method table. Because ENV is dispatched by IDENTITY (its class is
@@ -136,138 +262,142 @@ ruby_class! {
     Env = zeo_abi::ENV_SINGLETON_CLASS < zeo_abi::OBJECT_CLASS;
 
     def "[]"(_recv, name) {
-        Ok(std::env::var(&key(name)?).map_or(RubyValue::Nil, str_val))
+        Ok(get(&key(name)?).map_or(RubyValue::Nil, |v| env_str(&v)))
     }
     def "[]=" | "store"(_recv, name, value) {
-        let k = key(name)?;
-        match value {
-            // `ENV["X"] = nil` DELETES the variable (real Ruby).
-            RubyValue::Nil => {
-                // SAFETY: see `remove_var`'s note in `delete`.
-                unsafe { std::env::remove_var(&k) };
-                Ok(RubyValue::Nil)
-            }
-            v => {
-                let s = key(v)?;
-                // SAFETY: `set_var` is unsafe since Rust 2024 because it
-                // races with concurrent `getenv` in OTHER threads (a libc
-                // hazard, not a Rust one). A Ruby program mutating ENV from
-                // multiple threads has the same hazard under CRuby; the
-                // single-threaded case this serves is sound.
-                unsafe { std::env::set_var(&k, &s) };
-                Ok(str_val(s))
-            }
-        }
+        assign(name, value)?;
+        Ok(value.clone())
     }
     def "fetch" cfunc (_recv, name, default?, &block) {
         if block.is_some() && default.is_some() {
             crate::builtins::warning::rb_warn("block supersedes default value argument");
         }
-        let k = key(name)?;
-        if let Ok(v) = std::env::var(&k) {
-            return Ok(str_val(v));
-        }
-        // The BLOCK outranks a positional default, as the warning above says.
-        if let Some(RubyValue::Proc(p)) = block {
-            return p.call(std::slice::from_ref(name));
-        }
-        if let Some(d) = default {
-            return Ok(d.clone());
-        }
-        Err(crate::dispatch::raise_error_details(
-            "KeyError",
-            format!("key not found: {}", name.inspect_string()),
-            &[("key", name.clone())],
-        ))
+        fetch(name, default, block.as_ref())
+    }
+    def "fetch_values"(_recv, *names, &block) {
+        let out: Result<Vec<_>, Signal> =
+            names.iter().map(|n| fetch(n, None, block.as_ref())).collect();
+        Ok(RubyValue::Array(crate::array_new(out?)))
     }
     def "key?" | "has_key?" | "include?" | "member?"(_recv, name) {
-        Ok(RubyValue::Bool(std::env::var(&key(name)?).is_ok()))
+        Ok(RubyValue::Bool(get(&key(name)?).is_some()))
     }
     // These would otherwise reach the Hash snapshot (which silently accepts a
     // non-String key); ENV validates the key to a String first, so a Symbol
     // raises TypeError -- matching CRuby.
     def "assoc"(_recv, name) {
         let k = key(name)?;
-        Ok(std::env::var(&k).map_or(RubyValue::Nil, |v| {
-            RubyValue::Array(crate::array_new(vec![str_val(k), str_val(v)]))
-        }))
+        Ok(get(&k).map_or(RubyValue::Nil, |v| pair(&k, &v)))
     }
     def "values_at"(_recv, *names) {
         let mut out = Vec::with_capacity(names.len());
         for a in names {
-            out.push(std::env::var(&key(a)?).map_or(RubyValue::Nil, str_val));
+            out.push(get(&key(a)?).map_or(RubyValue::Nil, |v| env_str(&v)));
         }
         Ok(RubyValue::Array(crate::array_new(out)))
     }
+    // The keys of the answer are the ARGUMENTS, not the names they convert to.
     def "slice"(_recv, *names) {
-        let mut pairs = Vec::new();
+        let mut out = Vec::new();
         for a in names {
-            let k = key(a)?;
-            if let Ok(v) = std::env::var(&k) {
-                pairs.push((str_val(k), str_val(v)));
+            if let Some(v) = get(&key(a)?) {
+                out.push((a.clone(), env_str(&v)));
             }
         }
-        Ok(RubyValue::Hash(crate::collections::hash_new(pairs)))
+        Ok(RubyValue::Hash(crate::collections::hash_new(out)))
     }
     def "delete"(_recv, name, &block) {
         let k = key(name)?;
-        match std::env::var(&k) {
-            Ok(v) => {
-                // SAFETY: same libc-level race note as `[]=` above.
-                unsafe { std::env::remove_var(&k) };
-                Ok(str_val(v))
+        match (get(&k), block) {
+            (Some(v), _) => {
+                set(&k, None)?;
+                Ok(env_str(&v))
             }
             // A miss yields to the block if one was given, else nil.
-            Err(_) => match block {
-                Some(RubyValue::Proc(p)) => p.call(std::slice::from_ref(name)),
-                _ => Ok(RubyValue::Nil),
-            },
+            (None, Some(RubyValue::Proc(p))) => p.call(std::slice::from_ref(name)),
+            (None, _) => Ok(RubyValue::Nil),
         }
     }
     def "key"(_recv, value) {
-        let want = key(value)?;
+        let want = env_bytes(value, "value")?;
         Ok(pairs()
-            .into_iter()
+            .iter()
             .find(|(_, v)| *v == want)
-            .map_or(RubyValue::Nil, |(k, _)| str_val(k)))
+            .map_or(RubyValue::Nil, |(k, _)| env_str(k)))
     }
     def "keys"(_recv) {
         Ok(RubyValue::Array(crate::collections::array_new(
-            pairs().into_iter().map(|(k, _)| str_val(k)).collect(),
+            pairs().iter().map(|(k, _)| env_str(k)).collect(),
         )))
     }
     def "values"(_recv) {
         Ok(RubyValue::Array(crate::collections::array_new(
-            pairs().into_iter().map(|(_, v)| str_val(v)).collect(),
+            pairs().iter().map(|(_, v)| env_str(v)).collect(),
         )))
     }
-    def "to_h" | "to_hash"(_recv) {
+    // `to_h { |name, value| [k, v] }` maps the snapshot. The errors are
+    // `rb_env_to_h`'s own, which carry no element index.
+    def "to_h"(_recv, &block) {
+        let all = snapshot();
+        match block {
+            Some(RubyValue::Proc(p)) => {
+                let RubyValue::Hash(h) = &all else {
+                    unreachable!("the snapshot is a Hash");
+                };
+                let mut out = Vec::new();
+                for (k, v) in crate::collections::hash_pairs(h) {
+                    let answer = p.call(&[k, v])?;
+                    let Some(RubyValue::Array(pair)) =
+                        crate::builtins::convert::check_to_ary(&answer)?
+                    else {
+                        return Err(type_error!(
+                            "wrong element type {} (expected array)",
+                            crate::builtins::class_name_of(&answer)
+                        ));
+                    };
+                    match &pair.lock()[..] {
+                        [k, v] => out.push((k.clone(), v.clone())),
+                        other => {
+                            return Err(arg_error!(
+                                "element has wrong array length (expected 2, was {})",
+                                other.len()
+                            ));
+                        }
+                    }
+                }
+                Ok(RubyValue::Hash(crate::hash_new(out)))
+            }
+            _ => Ok(all),
+        }
+    }
+    def "to_hash"(_recv) {
         Ok(snapshot())
     }
     def "size" | "length"(_recv) {
-        Ok(RubyValue::Int(pairs().len() as i64))
+        Ok(RubyValue::Int(size()))
     }
     def "empty?"(_recv) {
-        Ok(RubyValue::Bool(pairs().is_empty()))
+        Ok(RubyValue::Bool(size() == 0))
     }
+    // One [name, value] pair per yield, which a two-parameter block spreads.
     def "each" | "each_pair"(recv, &block) {
         let p = crate::builtins::block_or_enum!(recv, &[], block);
         for (k, v) in pairs() {
-            p.call(&[str_val(k), str_val(v)])?;
+            p.call(&[env_str(&k), env_str(&v)])?;
         }
         Ok(recv.clone())
     }
     def "each_key"(recv, &block) {
         let p = crate::builtins::block_or_enum!(recv, &[], block);
         for (k, _) in pairs() {
-            p.call(&[str_val(k)])?;
+            p.call(&[env_str(&k)])?;
         }
         Ok(recv.clone())
     }
     def "each_value"(recv, &block) {
         let p = crate::builtins::block_or_enum!(recv, &[], block);
         for (_, v) in pairs() {
-            p.call(&[str_val(v)])?;
+            p.call(&[env_str(&v)])?;
         }
         Ok(recv.clone())
     }
@@ -276,57 +406,41 @@ ruby_class! {
     // the private `Kernel#select` instead (`ENV` is an ordinary object, so
     // the MRO walk continues into Kernel).
     def "select" | "filter"(recv, &block) {
-        env_filter(recv, block, true)
+        env_filter(&crate::builtins::block_or_enum!(recv, &[], block), true)
     }
     def "reject"(recv, &block) {
-        env_filter(recv, block, false)
+        env_filter(&crate::builtins::block_or_enum!(recv, &[], block), false)
     }
     def "to_a"(_recv) {
         Ok(RubyValue::Array(crate::collections::array_new(
-            pairs()
-                .into_iter()
-                .map(|(k, v)| RubyValue::Array(crate::collections::array_new(
-                    vec![str_val(k), str_val(v)],
-                )))
-                .collect(),
+            pairs().iter().map(|(k, v)| pair(k, v)).collect(),
         )))
     }
     def "invert"(_recv) {
         Ok(RubyValue::Hash(crate::collections::hash_new(
-            pairs().into_iter().map(|(k, v)| (str_val(v), str_val(k))).collect(),
+            pairs().iter().map(|(k, v)| (env_str(v), env_str(k))).collect(),
         )))
     }
+    // Both probe with `rb_check_string_type`: a value that is no String cannot
+    // be in the environment, and the answer for one is nil -- not false.
     def "rassoc"(_recv, value) {
-        let want = crate::builtins::convert::to_rstr(value)?
-            .lock()
-            .to_utf8_lossy()
-            .into_owned();
-        Ok(match pairs().into_iter().find(|(_, v)| *v == want) {
-            Some((k, v)) => RubyValue::Array(crate::collections::array_new(
-                vec![str_val(k), str_val(v)],
-            )),
+        let Some(want) = check_value(value)? else {
+            return Ok(RubyValue::Nil);
+        };
+        Ok(pairs()
+            .iter()
+            .find(|(_, v)| *v == want)
+            .map_or(RubyValue::Nil, |(k, v)| pair(k, v)))
+    }
+    def "has_value?" | "value?"(_recv, value) {
+        Ok(match check_value(value)? {
+            Some(want) => RubyValue::Bool(pairs().iter().any(|(_, v)| *v == want)),
             None => RubyValue::Nil,
         })
     }
-    def "has_value?" | "value?"(_recv, value) {
-        let Ok(want) = crate::builtins::convert::to_rstr(value) else {
-            return Ok(RubyValue::Bool(false));
-        };
-        let want = want.lock().to_utf8_lossy().into_owned();
-        Ok(RubyValue::Bool(pairs().iter().any(|(_, v)| *v == want)))
-    }
     def "except"(_recv, *names) {
-        let drop: Vec<String> = names
-            .iter()
-            .map(|n| Ok(crate::builtins::convert::to_rstr(n)?.lock().to_utf8_lossy().into_owned()))
-            .collect::<Result<_, crate::Signal>>()?;
-        Ok(RubyValue::Hash(crate::collections::hash_new(
-            pairs()
-                .into_iter()
-                .filter(|(k, _)| !drop.contains(k))
-                .map(|(k, v)| (str_val(k), str_val(v)))
-                .collect(),
-        )))
+        let all = snapshot();
+        crate::dispatch::send_value(&all, crate::Symbol::intern("except"), names, None)
     }
     // ENV has no hash table of its own to rebuild; CRuby's row answers nil.
     def "rehash"(_recv) {
@@ -334,8 +448,7 @@ ruby_class! {
     }
     def "clear"(recv) {
         for (k, _) in pairs() {
-            // SAFETY: same libc-level race note as `[]=` above.
-            unsafe { std::env::remove_var(&k) };
+            set(&k, None)?;
         }
         Ok(recv.clone())
     }
@@ -357,7 +470,10 @@ ruby_class! {
             "Cannot dup ENV, use ENV.to_h to get a copy of ENV as a hash"
         ))
     }
-    def "clone" cfunc (_recv, **_opts) {
+    // The options are read first, so a bad `freeze:` is an ArgumentError even
+    // though no spelling of the call succeeds.
+    def "clone" cfunc (_recv, **opts) {
+        clone_opts(opts)?;
         Err(type_error!(
             "Cannot clone ENV, use ENV.to_h to get a copy of ENV as a hash"
         ))
@@ -370,16 +486,17 @@ ruby_class! {
     // (key, old, new). Answers ENV.
     def "update" | "merge!"(recv, *hashes, &block) {
         for a in hashes {
-            let h = &crate::builtins::convert::to_rhash(a)?;
-            for (k, v) in crate::collections::hash_pairs(h) {
-                let ks = key(&k)?;
-                let vs = match (&block, std::env::var(&ks)) {
-                    (Some(RubyValue::Proc(p)), Ok(old)) => {
-                        key(&p.call(&[str_val(ks.clone()), str_val(old), v.clone()])?)?
+            if is_env(a) {
+                continue;
+            }
+            for (k, v) in crate::collections::hash_pairs(&convert::to_rhash(a)?) {
+                let v = match (&block, get(&key(&k)?)) {
+                    (Some(RubyValue::Proc(p)), Some(old)) => {
+                        p.call(&[k.clone(), env_str(&old), v])?
                     }
-                    _ => key(&v)?,
+                    _ => v,
                 };
-                unsafe { std::env::set_var(&ks, &vs) };
+                assign(&k, &v)?;
             }
         }
         Ok(recv.clone())
@@ -388,62 +505,95 @@ ruby_class! {
     // ENV. `reject!` is the same removal but answers nil when NOTHING changed
     // (CRuby's bang-method convention).
     def "delete_if"(recv, &block) {
-        remove_matching(&crate::builtins::need_block!(block), true)?;
+        remove_matching(&crate::builtins::block_or_enum!(recv, &[], block), true)?;
         Ok(recv.clone())
     }
     def "reject!"(recv, &block) {
-        let changed = remove_matching(&crate::builtins::need_block!(block), true)?;
-        Ok(if changed { recv.clone() } else { RubyValue::Nil })
+        let p = crate::builtins::block_or_enum!(recv, &[], block);
+        Ok(if remove_matching(&p, true)? { recv.clone() } else { RubyValue::Nil })
     }
     // `ENV.keep_if { |k, v| }` -- remove every pair the block REJECTS; answers
     // ENV. `select!`/`filter!` answer nil when nothing changed.
     def "keep_if"(recv, &block) {
-        remove_matching(&crate::builtins::need_block!(block), false)?;
+        remove_matching(&crate::builtins::block_or_enum!(recv, &[], block), false)?;
         Ok(recv.clone())
     }
     def "select!" | "filter!"(recv, &block) {
-        let changed = remove_matching(&crate::builtins::need_block!(block), false)?;
-        Ok(if changed { recv.clone() } else { RubyValue::Nil })
+        let p = crate::builtins::block_or_enum!(recv, &[], block);
+        Ok(if remove_matching(&p, false)? { recv.clone() } else { RubyValue::Nil })
     }
     // `ENV.shift` -- remove and return the first `[name, value]` pair, nil if
     // the environment is empty.
     def "shift"(_recv) {
-        match pairs().into_iter().next() {
+        match pairs().first() {
             Some((k, v)) => {
-                unsafe { std::env::remove_var(&k) };
-                Ok(RubyValue::Array(crate::array_new(vec![
-                    str_val(k),
-                    str_val(v),
-                ])))
+                set(k, None)?;
+                Ok(pair(k, v))
             }
             None => Ok(RubyValue::Nil),
         }
     }
-    // `ENV.replace(hash)` -- make the environment exactly `hash`.
+    // `ENV.replace(hash)` -- make the environment exactly `hash`. The new pairs
+    // go in first and the leftovers come out after, so a bad pair raises with
+    // the rest of the environment still there.
     def "replace"(recv, hash) {
-        let h = &crate::builtins::convert::to_rhash(hash)?;
-        let next = crate::collections::hash_pairs(h);
-        for (k, _) in pairs() {
-            unsafe { std::env::remove_var(&k) };
+        if is_env(hash) {
+            return Ok(recv.clone());
         }
-        for (k, v) in next {
-            let ks = key(&k)?;
-            let vs = key(&v)?;
-            unsafe { std::env::set_var(&ks, &vs) };
+        let mut stale: Vec<OsString> = pairs().into_iter().map(|(k, _)| k).collect();
+        for (k, v) in crate::collections::hash_pairs(&convert::to_rhash(hash)?) {
+            assign(&k, &v)?;
+            let k = key(&k)?;
+            stale.retain(|s| *s != k);
+        }
+        for k in stale {
+            set(&k, None)?;
         }
         Ok(recv.clone())
     }
+}
+
+/// `ENV.fetch`'s body, which `fetch_values` runs once per name. The BLOCK
+/// outranks a positional default.
+fn fetch(
+    name: &RubyValue,
+    default: Option<&RubyValue>,
+    block: Option<&RubyValue>,
+) -> Result<RubyValue, Signal> {
+    if let Some(v) = get(&key(name)?) {
+        return Ok(env_str(&v));
+    }
+    if let Some(RubyValue::Proc(p)) = block {
+        return p.call(std::slice::from_ref(name));
+    }
+    if let Some(d) = default {
+        return Ok(d.clone());
+    }
+    Err(crate::dispatch::raise_error_details(
+        "KeyError",
+        format!("key not found: \"{}\"", name.try_display_string()?),
+        &[("key", name.clone()), ("receiver", env_value())],
+    ))
+}
+
+/// `rb_check_string_type` on a value being looked FOR: `None` when it is no
+/// String at all.
+fn check_value(v: &RubyValue) -> Result<Option<OsString>, Signal> {
+    Ok(match convert::check_to_str(v)? {
+        Some(RubyValue::Str(s)) => Some(OsString::from_vec(s.lock().bytes().to_vec())),
+        _ => None,
+    })
 }
 
 /// Remove every environment pair for which `block(key, value)`'s truth equals
 /// `remove_when` (`true` for `delete_if`/`reject!`, `false` for `keep_if`/
 /// `select!`). Returns whether anything was removed, which the bang variants
 /// use to answer nil-on-no-change.
-fn remove_matching(p: &crate::RProc, remove_when: bool) -> Result<bool, crate::Signal> {
+fn remove_matching(p: &crate::RProc, remove_when: bool) -> Result<bool, Signal> {
     let mut changed = false;
     for (k, v) in pairs() {
-        if p.call(&[str_val(k.clone()), str_val(v)])?.truthy() == remove_when {
-            unsafe { std::env::remove_var(&k) };
+        if p.call(&[env_str(&k), env_str(&v)])?.truthy() == remove_when {
+            set(&k, None)?;
             changed = true;
         }
     }
@@ -592,10 +742,6 @@ mod tests {
             };
             let names: Vec<String> = ks.lock().iter().map(|k| k.to_display_string()).collect();
             assert!(names.contains(&"ZEO_TEST_TOH".to_string()));
-            // keys are sorted -- a deterministic order to depend on.
-            let mut sorted = names.clone();
-            sorted.sort();
-            assert_eq!(names, sorted);
         });
     }
 

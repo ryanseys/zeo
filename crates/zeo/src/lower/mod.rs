@@ -377,7 +377,10 @@ fn lower_node_inner(result: &ParseResult, hir: &mut Hir, node: &Node<'_>) -> PRe
     // or whatever a `# encoding:` magic comment set. Lowered to the ordinary
     // `Encoding::<NAME>` constant read, which resolves to the seeded singleton.
     if node.as_source_encoding_node().is_some() {
-        let const_name = hir.lowering_script_encoding().unwrap_or("UTF_8").to_string();
+        let const_name = hir
+            .lowering_script_encoding()
+            .unwrap_or("UTF_8")
+            .to_string();
         return Ok(hir.push(HirNode::QualifiedConstRead(
             "Encoding".to_string(),
             const_name,
