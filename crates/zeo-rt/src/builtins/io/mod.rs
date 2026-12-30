@@ -42,9 +42,7 @@ pub(crate) use handle::{
     check_readable, check_writable, file_value, file_value_mode, io_is_closed, pipe_value, raw_fd,
     set_handle_encodings, stream_of, uninit_io,
 };
-pub(crate) use open::{
-    nonblock_raises, popen_value, set_fd_cloexec, set_fd_nonblock, would_block,
-};
+pub(crate) use open::{nonblock_raises, popen_value, set_fd_cloexec, set_fd_nonblock, would_block};
 pub(crate) use read::{int_of, offset_of, stat_value, with_file};
 
 // The only callers are extensions, so a build with the ext features off

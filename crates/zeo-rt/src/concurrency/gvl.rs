@@ -246,8 +246,16 @@ pub struct ThreadCtx {
     /// The wake flag under its lock -- consumed by the sleeper, set by
     /// [`ThreadCtx::wake`]; a flag (not a bare notify) so a wake posted
     /// just BEFORE the sleep starts is not lost.
-    sleep_mx: Mutex<bool>,
+    sleep_mx: Mutex<SleepState>,
     sleep_cv: Condvar,
+}
+
+#[derive(Default)]
+struct SleepState {
+    woke: bool,
+    /// This thread is counted as parked in `wait`'s deadlock balance.
+    /// Whoever wakes it takes it out again.
+    counted: bool,
 }
 
 impl ThreadCtx {
@@ -282,36 +290,52 @@ impl ThreadCtx {
         self.ints.load(Ordering::Relaxed) & bit != 0
     }
 
-    /// Wake a sleeper immediately (`Thread#run`, or any `post`).
+    /// Wake a sleeper immediately (a [`super::wait::Waiter`]'s wake, or any
+    /// `post`).
     pub fn wake(&self) {
-        let mut woke = self.sleep_mx.lock();
-        *woke = true;
+        let mut st = self.sleep_mx.lock();
+        if std::mem::take(&mut st.counted) {
+            super::wait::note_unparked();
+        }
+        st.woke = true;
         self.sleep_cv.notify_all();
     }
 
     /// Interruptible sleep: parks until [`ThreadCtx::wake`] (true) or the
-    /// deadline (false); `None` sleeps forever -- which is exactly what
-    /// makes `sleep` with no argument finally interruptible instead of a
-    /// panic. Consumes the wake flag.
+    /// deadline (false); `None` sleeps until woken. Consumes the wake flag.
     pub fn sleep(&self, dur: Option<Duration>) -> bool {
-        let deadline = dur.map(|d| Instant::now() + d);
-        let mut woke = self.sleep_mx.lock();
+        self.sleep_until(dur.map(|d| Instant::now() + d), false)
+    }
+
+    /// [`ThreadCtx::sleep`] to a point in time. `counted` says only another
+    /// Ruby thread can end this sleep, so it takes part in the deadlock
+    /// verdict.
+    pub(crate) fn sleep_until(&self, deadline: Option<Instant>, counted: bool) -> bool {
+        let mut st = self.sleep_mx.lock();
+        let mut enter = counted && deadline.is_none();
         loop {
-            if *woke {
-                *woke = false;
+            if std::mem::take(&mut st.woke) {
                 return true;
+            }
+            if std::mem::take(&mut enter) {
+                st.counted = true;
+                if super::wait::note_parked() {
+                    // Not under our own lock: the verdict wakes the main
+                    // thread, and that may be this one.
+                    drop(st);
+                    super::wait::declare_deadlock();
+                    st = self.sleep_mx.lock();
+                    continue;
+                }
             }
             match deadline {
                 Some(d) => {
-                    let now = Instant::now();
-                    if now >= d || self.sleep_cv.wait_until(&mut woke, d).timed_out() {
-                        // A wake that raced the timeout still counts as a wake.
-                        let was_woken = *woke;
-                        *woke = false;
-                        return was_woken;
+                    if self.sleep_cv.wait_until(&mut st, d).timed_out() {
+                        // A wake that raced the timeout still counts as one.
+                        return std::mem::take(&mut st.woke);
                     }
                 }
-                None => self.sleep_cv.wait(&mut woke),
+                None => self.sleep_cv.wait(&mut st),
             }
         }
     }
@@ -596,18 +620,6 @@ pub fn without_gvl<R>(f: impl FnOnce() -> R) -> R {
     process_gvl().without(f)
 }
 
-/// [`without_gvl`] for a primitive that usually does not wait: the Gvl is
-/// released, but the thread is not marked asleep. The caller takes
-/// [`crate::thread::block_guard`] itself, once it really has to park.
-///
-/// A `Queue#<<` with room is the case that needs it. Marking it asleep let a
-/// thread that had just pushed answer `stop?` with true on its way to
-/// `Thread.stop`, so a `#run` aimed at the park landed before it and was lost.
-pub(crate) fn without_gvl_awake<R>(f: impl FnOnce() -> R) -> R {
-    crate::builtins::signal::before_blocking();
-    process_gvl().without(f)
-}
-
 std::thread_local! {
     static CTX: std::cell::RefCell<Option<Arc<ThreadCtx>>> =
         const { std::cell::RefCell::new(None) };
@@ -639,170 +651,6 @@ pub fn install_ctx() -> Arc<ThreadCtx> {
 /// coroutine mode, where no ctx exists at all).
 pub fn current_ctx() -> Option<Arc<ThreadCtx>> {
     CTX.with(|c| c.borrow().clone())
-}
-
-/// Deadlock detection: nobody left who could make progress.
-///
-/// CRuby raises `fatal: No live threads left. Deadlock?` when the thread about
-/// to sleep would leave no runnable thread behind. zeo asks the same question
-/// from the other end, because its blocking waits already poll: a wait that
-/// only another RUBY thread can end registers itself here, and when every live
-/// thread is registered, none of them can be the one to end another's wait.
-///
-/// Only untimed waits count. `sleep 2` ends by itself, so a thread inside one
-/// is not blocked on anybody -- CRuby draws the same line.
-///
-/// The verdict needs the condition to hold across two consecutive polls. A
-/// thread between two waits is briefly absent from the count without being
-/// runnable in any useful sense, and one poll would call that a deadlock.
-pub mod deadlock {
-    use super::{AtomicU32, Ordering};
-
-    /// Threads parked in a wait only another Ruby thread can end.
-    static BLOCKED: AtomicU32 = AtomicU32::new(0);
-    /// How many consecutive polls have seen every thread blocked.
-    static STREAK: AtomicU32 = AtomicU32::new(0);
-
-    /// Registers a blocking wait for as long as it lives. A wait on a thread
-    /// ruby does not know about registers nothing -- see
-    /// [`crate::thread::is_ruby_thread`].
-    pub struct Waiting {
-        counted: bool,
-    }
-
-    impl Waiting {
-        /// Enter a wait only another Ruby thread can end.
-        #[must_use]
-        pub fn enter() -> Waiting {
-            let counted = crate::thread::is_ruby_thread();
-            if counted {
-                BLOCKED.fetch_add(1, Ordering::SeqCst);
-            }
-            Waiting { counted }
-        }
-    }
-
-    impl Drop for Waiting {
-        fn drop(&mut self) {
-            if self.counted {
-                BLOCKED.fetch_sub(1, Ordering::SeqCst);
-            }
-            STREAK.store(0, Ordering::SeqCst);
-        }
-    }
-
-    /// A wake that can end another thread's wait -- every queue push, queue
-    /// pop, mutex unlock and ractor send calls this beside its `notify`.
-    ///
-    /// A woken thread is still PARKED for as long as the scheduler takes to
-    /// run it, and it stays in `BLOCKED` that whole time. Counting it as
-    /// blocked is how a BUSY MACHINE turned a working program into a
-    /// deadlock verdict: `SizedQueue(1)` with a producer and a consumer
-    /// reads as "both blocked" in the gap between the pop that frees a slot
-    /// and the producer actually running again.
-    ///
-    /// So a wake resets the streak. Under a real deadlock nobody wakes
-    /// anybody, the streak builds, and the verdict still lands in
-    /// milliseconds.
-    pub fn note_progress() {
-        STREAK.store(0, Ordering::SeqCst);
-    }
-
-    /// Called once per poll from inside a wait. `true` means nothing in this
-    /// process can make progress.
-    ///
-    /// The denominator is the live RUBY thread count, not the number of
-    /// threads that installed a scheduling context. A context is installed
-    /// lazily -- the first time a thread sleeps or waits -- so a runnable
-    /// thread that has never waited is invisible to `live_members`, and using
-    /// that count declares a deadlock while the thread about to push is still
-    /// running. minitest's parallel executor does exactly that on every run.
-    pub fn no_progress_possible() -> bool {
-        if !crate::thread::is_ruby_thread() {
-            return false;
-        }
-        let live = crate::thread::live_thread_count().max(1) as u32;
-        if BLOCKED.load(Ordering::SeqCst) < live {
-            STREAK.store(0, Ordering::SeqCst);
-            return false;
-        }
-        STREAK.fetch_add(1, Ordering::SeqCst) >= STREAK_VERDICT
-    }
-
-    /// Consecutive all-blocked polls with no wake in between before the
-    /// verdict lands -- `STREAK_VERDICT * SLICE`, about a second.
-    ///
-    /// One poll was enough to be wrong, and two were enough to be wrong on a
-    /// loaded machine: a thread woken by another's push can sit unscheduled
-    /// while sixteen test jobs run, COUNTED AS BLOCKED the whole time, and
-    /// only its own next poll can reset the streak. At 8 polls (16ms) a
-    /// full test gate produced exactly that false fatal in minitest's
-    /// parallel executor. A deadlock has nobody to wake it ever, so waiting
-    /// longer costs a real verdict only latency and costs a false one
-    /// everything.
-    const STREAK_VERDICT: u32 = 512;
-
-    /// How long one supervised park lasts before the verdict is re-polled.
-    /// Short enough that a deadlock is reported promptly, long enough that a
-    /// contended wait is not a spin.
-    const SLICE: std::time::Duration = std::time::Duration::from_millis(2);
-
-    /// The supervised half of a blocking wait: registration, plus the
-    /// verdict.
-    ///
-    /// Construct it once you know you are about to block, then park through
-    /// [`SupervisedWait::slice`] instead of an untimed `wait`. Registration
-    /// becomes a property of the PRIMITIVE rather than something each site
-    /// remembers -- which is the whole point. One of six blocking waits
-    /// registered; the other five hung forever where CRuby raises, and the
-    /// sixth was the only one anybody had noticed.
-    ///
-    /// Deliberately NOT constructed on an uncontended fast path: a
-    /// `Mutex#lock` that takes a free lock must not pay an atomic for a wait
-    /// it never enters.
-    pub struct SupervisedWait {
-        _waiting: Waiting,
-    }
-
-    impl SupervisedWait {
-        #[must_use]
-        pub fn enter() -> SupervisedWait {
-            SupervisedWait {
-                _waiting: Waiting::enter(),
-            }
-        }
-
-        /// Parks on `cv` for one slice, then answers whether the program can
-        /// still make progress. `false` means every live Ruby thread is
-        /// blocked on another and none can be the one to wake it -- CRuby's
-        /// `fatal`, not a hang.
-        pub fn slice<T>(
-            &self,
-            cv: &parking_lot::Condvar,
-            guard: &mut parking_lot::MutexGuard<'_, T>,
-        ) -> bool {
-            let woke = !cv.wait_for(guard, SLICE).timed_out();
-            if woke {
-                // A SIGNALED wake is progress by definition -- someone
-                // pushed, unlocked, or notified. Reset here too, because
-                // the notifier's own `note_progress` ran at notify time
-                // and every poll since may have rebuilt the streak while
-                // this thread waited for a core.
-                note_progress();
-                return true;
-            }
-            !no_progress_possible()
-        }
-    }
-
-    /// The `fatal` CRuby raises. Its message is the FIRST LINE of CRuby's,
-    /// which is the part that describes the program rather than the VM: the
-    /// rest is a thread dump of native addresses and `rb_thread_t` pointers
-    /// that no other implementation can produce and no program can act on.
-    #[must_use]
-    pub fn signal() -> crate::Signal {
-        crate::dispatch::raise_error("fatal", "No live threads left. Deadlock?".to_string())
-    }
 }
 
 /// The stop-the-world rendezvous a cycle collection needs.

@@ -112,7 +112,10 @@ pub(super) fn literal_box_eval(
     stamp_line(fx, call);
     let (cptr, clen) = super::expr::rodata_name(fx, "Ruby::Box#eval");
     let pushed = fx.call_status("zeo_rt_synthetic_c_frame_push", &[cptr, clen]);
-    let line = body.first().and_then(|&s| fx.location(s)).map_or(1, |(_, l)| l);
+    let line = body
+        .first()
+        .and_then(|&s| fx.location(s))
+        .map_or(1, |(_, l)| l);
     let end_line = body.last().map_or(line, |&s| {
         crate::analyze::source::source_end_line(&fx.an.compiler, s)
     });
@@ -418,6 +421,9 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
         }
         HirNode::MultiWrite { targets, value } => {
             let (targets, value) = (targets.clone(), *value);
+            if super::multi::lower_pairwise(fx, stmt, &targets, value)? {
+                return Ok(());
+            }
             let op = lower_expr(fx, value)?;
             let ptr = ownership::borrow_ptr(fx, &op);
             if op.owned() {
@@ -881,7 +887,11 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
             }) else {
                 return Ok(());
             };
-            let pushed = if an.compiler.hir.has_flag(stmt, crate::hir::NodeFlag::ALIAS_METHOD_CALL) {
+            let pushed = if an
+                .compiler
+                .hir
+                .has_flag(stmt, crate::hir::NodeFlag::ALIAS_METHOD_CALL)
+            {
                 let (lptr, llen) = super::expr::rodata_name(fx, "Module#alias_method");
                 fx.call("zeo_rt_synthetic_c_frame_push", &[lptr, llen])
             } else {
@@ -1064,6 +1074,14 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
                     &module,
                     mixin_verb(&fx.an.compiler.hir[stmt]),
                 );
+            }
+            // `include M` READS `M` before it mixes anything in, and a read is
+            // what runs an `autoload` target. The ancestry edit already
+            // happened at compile time, so nothing else would ever ask: the
+            // module's own body stayed unrun, and its `included` hook fired
+            // on a module that had not defined it yet.
+            if let Some(mid) = super::boxes::resolve_class_here(fx, &module) {
+                super::consts::autoload_touch(fx, mid);
             }
             // The PRIMITIVE first when the module overrides it -- it is what
             // performs the mixin, and analyze suppressed the static edit on
@@ -1348,6 +1366,9 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
             ownership::discard(fx, op);
             Ok(())
         }
+        // Ruby compiles a `defined?` nobody reads to nothing at all: its
+        // receiver is not even evaluated.
+        HirNode::Defined(..) => Ok(()),
         // Anything else in statement position: try the expression lowering
         // and discard the value (it refuses on its own for shapes outside
         // the slice).
@@ -1395,7 +1416,6 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
         | HirNode::BoxHandle(_)
         | HirNode::LastMatchRef(..)
         | HirNode::SuperCall { .. }
-        | HirNode::Defined(..)
         | HirNode::Call { .. } => {
             let op = lower_expr(fx, stmt)?;
             ownership::discard(fx, op);

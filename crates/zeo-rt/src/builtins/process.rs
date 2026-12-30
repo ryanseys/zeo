@@ -1168,7 +1168,10 @@ fn daemonize(nochdir: bool, noclose: bool) -> std::io::Result<()> {
         std::env::set_current_dir("/")?;
     }
     if !noclose
-        && let Ok(null) = std::fs::File::options().read(true).write(true).open("/dev/null")
+        && let Ok(null) = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/null")
     {
         for fd in 0..3 {
             // SAFETY: `null` is open for the length of the loop.
@@ -1182,6 +1185,8 @@ fn daemonize(nochdir: bool, noclose: bool) -> std::io::Result<()> {
 fn after_fork_in_child() {
     crate::builtins::signal::after_fork_in_child();
     crate::thread::after_fork_in_child();
+    let pid = i64::from(std::process::id());
+    crate::globals::global_set(0, "$$", RubyValue::Int(pid));
 }
 
 /// `Process.fork` and `Kernel#fork`.
@@ -1349,9 +1354,10 @@ fn emulated_clock(name: &str, resolution: bool) -> Option<Reading> {
     // SAFETY throughout: each call takes a zeroed out-param of its own type,
     // or no pointer at all.
     Some(match (name, resolution) {
-        ("GETTIMEOFDAY_BASED_CLOCK_REALTIME" | "GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID", true) => {
-            Reading::nanos(0, 1_000)
-        }
+        (
+            "GETTIMEOFDAY_BASED_CLOCK_REALTIME" | "GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID",
+            true,
+        ) => Reading::nanos(0, 1_000),
         ("TIME_BASED_CLOCK_REALTIME", true) => Reading::nanos(1, 0),
         ("GETTIMEOFDAY_BASED_CLOCK_REALTIME", false) => {
             let now = unsafe {
@@ -1764,8 +1770,8 @@ pub fn backquote(
     let command = crate::builtins::convert::to_str(&args[0])?;
     set_last_child_status(RubyValue::Nil);
     let mut launch = Launch::parse(std::slice::from_ref(&command), false)?;
-    let (mut reader, writer) = std::io::pipe()
-        .map_err(|e| crate::builtins::file::raise_bare_errno_named(&e, "pipe"))?;
+    let (mut reader, writer) =
+        std::io::pipe().map_err(|e| crate::builtins::file::raise_bare_errno_named(&e, "pipe"))?;
     launch.give(1, writer.into());
     let pid = launch.start()?;
     let mut out = Vec::new();

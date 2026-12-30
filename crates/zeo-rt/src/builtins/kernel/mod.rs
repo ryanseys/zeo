@@ -743,13 +743,7 @@ ruby_module! {
     // `respond_to?(name, include_all = false)` -- the second parameter
     // opts private methods back in (CRuby's default ignores them).
     def "respond_to?" cfunc (recv, arg1, arg2?) {
-        let sym = match arg1 {
-            RubyValue::Symbol(s) => *s,
-            RubyValue::Str(s) => Symbol::intern(&s.lock().to_utf8_lossy()),
-            other => {
-                return Err(type_error!("{} is not a symbol nor a string", other.inspect_string()))
-            }
-        };
+        let sym = crate::builtins::convert::to_id(arg1)?;
         let include_all = arg2.is_some_and(|v| v.truthy());
         // The full protocol (`responds_to_or_missing`): per-object
         // singletons, the value-aware walk, then the receiver's
@@ -969,11 +963,7 @@ ruby_module! {
     def "to_enum" | "enum_for"(recv, *args, &block) {
         let meth = match args.first() {
             None => "each".to_string(),
-            Some(RubyValue::Symbol(s)) => s.name().as_str().to_string(),
-            Some(RubyValue::Str(s)) => s.lock().to_utf8_lossy().into_owned(),
-            Some(other) => {
-                return Err(type_error!("{} is not a symbol nor a string", other.inspect_string()))
-            }
+            Some(name) => crate::builtins::convert::to_id_text(name)?,
         };
         let rest = if args.is_empty() { &[] } else { &args[1..] };
         let size = block.filter(|b| matches!(b, RubyValue::Proc(_)));
@@ -1364,57 +1354,16 @@ fn caller_window(start: Option<&RubyValue>, length: Option<&RubyValue>) -> (usiz
     }
 }
 
-/// `Kernel#sleep(seconds)` -- a genuinely interruptible wait on the
-/// thread's own ctx condvar (a `Thread#raise`/`#kill` wakes it
-/// immediately, delivered by the `check_ints` on the wake path); returns
-/// the rounded seconds ACTUALLY slept. `sleep` with NO duration parks
-/// until an interrupt arrives.
+/// `Kernel#sleep(seconds = nil)` -- answers the rounded seconds ACTUALLY
+/// slept, which `Thread#wakeup` can cut short. With no duration (or nil) it
+/// parks until that or an interrupt arrives.
 pub(crate) fn sleep_impl(args: &[RubyValue]) -> Result<RubyValue, Signal> {
-    let secs = match args.first() {
-        Some(RubyValue::Int(n)) if *n >= 0 => Some(*n as f64),
-        Some(RubyValue::Float(f)) if *f >= 0.0 => Some(*f),
-        None => None,
-        // A NEGATIVE number is an ArgumentError about the interval, not a
-        // TypeError about the type: the value converted fine, it is just
-        // out of range. Folded in with the non-numeric arm, it reported
-        // `can't convert Integer into time interval` for `sleep(-1)`.
-        Some(RubyValue::Int(_) | RubyValue::Float(_)) => {
-            return Err(arg_error!("time interval must not be negative"));
-        }
-        Some(other) => {
-            return Err(type_error!(
-                "can't convert {} into time interval",
-                crate::builtins::class_name_of(other)
-            ));
-        }
+    let deadline = match args.first() {
+        Some(v) if !v.is_nil() => crate::builtins::thread::time_interval(v)?,
+        _ => None,
     };
-    let ctx = crate::gvl::install_ctx();
-    crate::thread::register_current_ctx(&ctx);
     let started = std::time::Instant::now();
-    let deadline = secs.map(|s| started + std::time::Duration::from_secs_f64(s));
-    // Park (armed Gvl released; free otherwise) until the deadline,
-    // re-sleeping the remainder after any wake that check_ints doesn't
-    // turn into a delivered kill/raise -- a 100ms quantum tick or other
-    // spurious wake must not cut the sleep short. No deadline means only
-    // an interrupt ever exits the loop.
-    loop {
-        // BEFORE parking, not only after: `Thread#kill`/`#raise` posted while
-        // the target was still starting up finds no ctx to wake (this call
-        // registers it), so a check only on the wake path would sit out the
-        // whole sleep before noticing.
-        crate::blocking_checkpoint()?;
-        let remaining = match deadline {
-            Some(d) => {
-                let now = std::time::Instant::now();
-                if now >= d {
-                    break;
-                }
-                Some(d - now)
-            }
-            None => None,
-        };
-        crate::gvl::without_gvl(|| ctx.sleep(remaining));
-    }
+    crate::thread::thread_sleep(deadline)?;
     Ok(RubyValue::Int(
         started.elapsed().as_secs_f64().round() as i64
     ))

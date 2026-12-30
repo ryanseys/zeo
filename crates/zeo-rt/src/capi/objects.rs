@@ -314,7 +314,11 @@ pub unsafe extern "C" fn zeo_rt_const_get_at(
 /// answer for such a name is "constant" before anything loads, and asking
 /// loads nothing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn zeo_rt_autoload_pending(owner: u32, name: *const u8, name_len: usize) -> i8 {
+pub unsafe extern "C" fn zeo_rt_autoload_pending(
+    owner: u32,
+    name: *const u8,
+    name_len: usize,
+) -> i8 {
     if !crate::builtins::rmodule::ANY_PENDING_AUTOLOAD.load(std::sync::atomic::Ordering::Relaxed) {
         return 0;
     }
@@ -717,6 +721,68 @@ pub unsafe extern "C" fn zeo_rt_const_get_cref(
         &format!("uninitialized constant {qualified}"),
     ));
     STATUS_SIGNAL
+}
+
+/// [`zeo_rt_const_get_cref`] where the innermost scope is a class only the
+/// run time knows: `class C < parent_of(x)` builds `C` when it runs, so its
+/// constants and its parent's are found through the class object itself.
+/// `ids` is the rest of the chain. `site` is null where one site may run for
+/// several classes.
+///
+/// # Safety
+/// The conventions of [`zeo_rt_const_get_cref`]; `class` is a live value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_const_get_cref_in(
+    class: *const RubyValue,
+    site: *const crate::constants::ConstSite,
+    ids: *const u32,
+    n_ids: usize,
+    name: *const u8,
+    name_len: usize,
+    flags: u8,
+    box_id: u32,
+    out: *mut RubyValue,
+) -> i32 {
+    // SAFETY: the caller's contract -- a live class value, `name_len` bytes of
+    // UTF-8, `n_ids` ids, and a site that is a static of the compiled program.
+    let (class, site, name_s, rest) = unsafe {
+        (
+            &*class,
+            site.as_ref::<'static>(),
+            super::str_slice(name, name_len),
+            std::slice::from_raw_parts(ids, n_ids),
+        )
+    };
+    let mut chain = Vec::with_capacity(n_ids + 1);
+    let mut qualified = name_s.to_string();
+    if let RubyValue::Class(cid) = class {
+        chain.push(cid.0);
+        qualified = format!("{}::{name_s}", class.to_display_string());
+    }
+    chain.extend_from_slice(rest);
+    if let Some(site) = site
+        && let Some(v) = site.get(|| cref_table_probe(&chain, name_s, flags, box_id))
+    {
+        super::leakcheck::created(&v);
+        // SAFETY: `out` is the caller's fresh slot.
+        unsafe { out.write(v) };
+        return STATUS_OK;
+    }
+    // SAFETY: `chain` and `qualified` outlive the call; the rest is the
+    // caller's own contract passed on.
+    unsafe {
+        zeo_rt_const_get_cref(
+            chain.as_ptr(),
+            chain.len(),
+            name,
+            name_len,
+            qualified.as_ptr(),
+            qualified.len(),
+            flags,
+            box_id,
+            out,
+        )
+    }
 }
 
 /// An explicit `Scope::NAME` read: the scope operator's own search

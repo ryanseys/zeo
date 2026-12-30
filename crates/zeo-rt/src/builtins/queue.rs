@@ -8,66 +8,57 @@
 //! sibling file) inherits every instance row here through the ancestry walk,
 //! since `SizedQueue < Queue`, and adds the bound (`max`/`max=`) that only a
 //! bounded queue answers.
-use crate::builtins::inherited_row;
-
 use crate::RubyValue;
 use crate::thread::{
-    queue_close, queue_closed, queue_len, queue_new, queue_pop, queue_pop_nonblock,
-    queue_pop_timeout, queue_push,
+    Patience, WaitFailure, queue_close, queue_closed, queue_len, queue_new, queue_pop, queue_push,
 };
 use zeo_macros::ruby_class;
 
-/// `Queue#pop`'s three forms. The declared `params` promised all of them
-/// while the Rust list took NO arguments, so the guard raised
-/// `wrong number of arguments (given 1, expected 0)` for `pop(true)` -- the
-/// declared-arity drift the macro cannot catch, because `params` overrides
-/// only the REPORTED arity.
-fn pop_with_options(
-    q: &crate::thread::RQueue,
-    args: &[RubyValue],
-) -> Result<RubyValue, crate::Signal> {
-    // A trailing kw-marked Hash is the `timeout:` option; anything else
-    // trailing is a positional and must be counted as one.
-    let (positional, timeout) = match args.last() {
-        Some(RubyValue::Hash(h)) if crate::collections::hash_is_kwargs(h) => (
-            &args[..args.len() - 1],
-            Some(crate::hash_get(
-                h,
-                &RubyValue::Symbol(crate::Symbol::intern("timeout")),
-            ))
-            .filter(|v| !v.is_nil()),
-        ),
-        _ => (args, None),
-    };
-    crate::builtins::check_arity(positional.len(), 0, Some(1))?;
-    let non_block = positional.first().is_some_and(RubyValue::truthy);
-
-    if non_block {
+/// The `(non_block = false, timeout: nil)` tail `#pop` and `SizedQueue#push`
+/// share. `lead` is how many positionals come before it.
+///
+/// The declared `params` promised these forms while the Rust list took NO
+/// arguments, so the guard raised `wrong number of arguments (given 1,
+/// expected 0)` for `pop(true)` -- the declared-arity drift the macro cannot
+/// catch, because `params` overrides only the REPORTED arity.
+fn patience(args: &[RubyValue], lead: usize) -> Result<Patience, crate::Signal> {
+    let (options, positional) = crate::builtins::peel_keywords(args, lead);
+    crate::builtins::check_arity(positional.len(), lead, Some(lead + 1))?;
+    let non_block = positional.get(lead).is_some_and(RubyValue::truthy);
+    crate::builtins::kw_check_unknown(options, &["timeout"])?;
+    let timeout = crate::builtins::kw_take(options, "timeout").filter(|v| !v.is_nil());
+    match timeout {
         // The two options are mutually exclusive, and ruby says so rather
         // than picking one.
-        if timeout.is_some() {
-            return Err(crate::builtins::arg_error!(
-                "can't set a timeout if non_block is enabled"
-            ));
-        }
-        return queue_pop_nonblock(q).map_err(crate::thread::WaitFailure::signal);
+        Some(_) if non_block => Err(crate::builtins::arg_error!(
+            "can't set a timeout if non_block is enabled"
+        )),
+        Some(v) => Ok(match crate::builtins::thread::float_seconds(&v)? {
+            Some(deadline) => Patience::Until(deadline),
+            None => Patience::Forever,
+        }),
+        None if non_block => Ok(Patience::None),
+        None => Ok(Patience::Forever),
     }
-    match timeout {
-        None => queue_pop(q),
-        Some(v) => {
-            let secs = match &v {
-                RubyValue::Int(n) => *n as f64,
-                RubyValue::Float(f) => *f,
-                other => {
-                    return Err(crate::builtins::type_error!(
-                        "can't convert {} into time interval",
-                        crate::builtins::class_name_of(other)
-                    ));
-                }
-            };
-            let limit = std::time::Duration::from_secs_f64(secs.max(0.0));
-            Ok(queue_pop_timeout(q, limit)?.unwrap_or(RubyValue::Nil))
-        }
+}
+
+/// `SizedQueue#push(object, non_block = false, timeout: nil)`.
+pub(crate) fn sized_push(recv: &RubyValue, args: &[RubyValue]) -> Result<RubyValue, crate::Signal> {
+    let patience = patience(args, 1)?;
+    match queue_push(&pushable(recv)?, args[0].clone(), patience) {
+        Ok(true) => Ok(recv.clone()),
+        Ok(false) => Ok(RubyValue::Nil),
+        Err(why) => Err(why.signal()),
+    }
+}
+
+/// The receiver of a push. Closure is asked BEFORE seeding, which is ruby's
+/// order: pushing to a closed blank is `ClosedQueueError`, not `not
+/// initialized`.
+fn pushable(recv: &RubyValue) -> Result<crate::thread::RQueue, crate::Signal> {
+    match queue_closed(&recv.as_queue_unchecked()) {
+        true => Ok(recv.as_queue_unchecked()),
+        false => live_queue(recv),
     }
 }
 
@@ -113,17 +104,8 @@ ruby_class! {
     // `push`/`<<`/`enq` enqueue one value and return self; pushing to a
     // closed queue is a `ClosedQueueError`.
     def "push" | "<<" | "enq" (recv, other) {
-        // Closure is asked BEFORE seeding, which is ruby's order: pushing to a
-        // closed blank is `ClosedQueueError`, not `not initialized`.
-        let q = match queue_closed(&recv.as_queue_unchecked()) {
-            true => recv.as_queue_unchecked(),
-            false => live_queue(recv)?,
-        };
-        // The signal is PROPAGATED, not re-labelled: `queue_push` can also
-        // answer CRuby's `fatal` when a SizedQueue's back-pressure can never
-        // be relieved, and swallowing that reported "queue closed" for a
-        // queue nobody had closed.
-        queue_push(&q, (*other).clone()).map_err(crate::thread::WaitFailure::signal)?;
+        let q = pushable(recv)?;
+        queue_push(&q, (*other).clone(), Patience::Forever).map_err(WaitFailure::signal)?;
         Ok(RubyValue::Queue(q))
     }
     // `pop`/`shift`/`deq` -- block (yielding) while empty and open; a closed
@@ -131,7 +113,9 @@ ruby_class! {
     def "pop" params "non_block = nil, timeout: nil"
         | "shift" params "non_block = nil, timeout: nil"
         | "deq" params "non_block = nil, timeout: nil" cfunc (recv, *args) {
-        pop_with_options(&live_queue(recv)?, args)
+        let q = live_queue(recv)?;
+        let popped = queue_pop(&q, patience(args, 0)?).map_err(WaitFailure::signal)?;
+        Ok(popped.unwrap_or(RubyValue::Nil))
     }
     def "close"(recv) {
         let q = recv.as_queue_unchecked();
@@ -163,14 +147,33 @@ ruby_class! {
         if let Some(src) = args.first()
             && !src.is_nil()
         {
-            let RubyValue::Array(items) = src else {
-                return Err(crate::builtins::type_error!(
-                    "can't convert {} into Array",
-                    crate::builtins::class_name_of(src)
-                ));
+            // Only `#to_a` counts here, not `#to_ary` (`rb_convert_type`'s
+            // caller in `queue_initialize` spells it out).
+            let items = match src {
+                RubyValue::Array(items) => items.clone(),
+                other => {
+                    let to_a = crate::Symbol::intern("to_a");
+                    if !crate::dispatch::responds_to_value(other, to_a, true) {
+                        return Err(crate::builtins::type_error!(
+                            "can't convert {} into Array",
+                            crate::builtins::convert_name_of(other)
+                        ));
+                    }
+                    match crate::dispatch::send_value(other, to_a, &[], None)? {
+                        RubyValue::Array(items) => items,
+                        got => {
+                            return Err(crate::builtins::type_error!(
+                                "can't convert {c} to Array ({c}#to_a gives {})",
+                                crate::builtins::class_name_of(&got),
+                                c = crate::builtins::class_name_of(other)
+                            ));
+                        }
+                    }
+                }
             };
-            for v in items.lock().iter() {
-                queue_push(&q, v.clone()).map_err(crate::thread::WaitFailure::signal)?;
+            let items = items.lock().to_vec();
+            for v in items {
+                queue_push(&q, v, Patience::Forever).map_err(WaitFailure::signal)?;
             }
         }
         Ok(recv.clone())
@@ -189,7 +192,11 @@ ruby_class! {
     // ---- rows ruby OWNS on this class while the body lives on an ancestor.
     // Each calls the very row it would otherwise have inherited, so `.owner`
     // and `instance_methods(false)` agree and there is still only one body.
-    def "freeze"(recv) { inherited_row!(kernel, "freeze", recv, __args, None) }
+    // Ruby gives this one a body only to refuse: a frozen queue could not be
+    // pushed to.
+    def "freeze"(recv) {
+        Err(crate::builtins::type_error!("cannot freeze {}", recv.try_inspect_string()?))
+    }
 }
 
 #[cfg(test)]

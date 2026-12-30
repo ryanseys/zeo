@@ -26,7 +26,11 @@ fn area() -> Option<(usize, usize)> {
         let (env_start, env_end) = (fields.next()??, fields.next()??);
         // The two normally adjoin; a title can run on over the environment
         // only if they do.
-        let end = if arg_end == env_start { env_end } else { arg_end };
+        let end = if arg_end == env_start {
+            env_end
+        } else {
+            arg_end
+        };
         if start == 0 || end <= start {
             return None;
         }

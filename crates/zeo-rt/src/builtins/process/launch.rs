@@ -185,9 +185,35 @@ fn io_fd(v: &RubyValue) -> Result<Option<libc::c_int>, Signal> {
 /// The words a POSIX shell gives a meaning of its own, so a command that
 /// starts with one needs the shell although it has no metacharacter.
 const SHELL_WORDS: &[&[u8]] = &[
-    b"!", b".", b":", b"break", b"case", b"continue", b"do", b"done", b"elif", b"else", b"esac",
-    b"eval", b"exec", b"exit", b"export", b"fi", b"for", b"if", b"in", b"readonly", b"return",
-    b"set", b"shift", b"then", b"times", b"trap", b"unset", b"until", b"while",
+    b"!",
+    b".",
+    b":",
+    b"break",
+    b"case",
+    b"continue",
+    b"do",
+    b"done",
+    b"elif",
+    b"else",
+    b"esac",
+    b"eval",
+    b"exec",
+    b"exit",
+    b"export",
+    b"fi",
+    b"for",
+    b"if",
+    b"in",
+    b"readonly",
+    b"return",
+    b"set",
+    b"shift",
+    b"then",
+    b"times",
+    b"trap",
+    b"unset",
+    b"until",
+    b"while",
 ];
 
 /// `rb_exec_fillarg`'s question: can this command line be split on blanks and
@@ -225,8 +251,8 @@ fn find_program(name: &CStr, path: Option<&[u8]>) -> Option<CString> {
         };
         full.push(b'/');
         full.extend_from_slice(bytes);
-        let is_file = std::fs::metadata(std::ffi::OsStr::from_bytes(&full))
-            .is_ok_and(|m| m.is_file());
+        let is_file =
+            std::fs::metadata(std::ffi::OsStr::from_bytes(&full)).is_ok_and(|m| m.is_file());
         let Ok(full) = CString::new(full) else {
             continue;
         };
@@ -292,8 +318,7 @@ impl Launch {
         if let Some(options) = options {
             launch.read_options(crate::collections::hash_pairs(&options))?;
             let exception = RubyValue::Symbol(crate::Symbol::intern("exception"));
-            if !for_system
-                && crate::value::collections::hash_lookup(&options, &exception).is_some()
+            if !for_system && crate::value::collections::hash_lookup(&options, &exception).is_some()
             {
                 return Err(arg_error!("exception option is not allowed"));
             }
@@ -394,10 +419,7 @@ impl Launch {
                 "uid" => self.uid = Some(user_id(&v)?),
                 "gid" => self.gid = Some(group_id(&v)?),
                 _ => {
-                    return Err(arg_error!(
-                        "wrong exec option symbol: {}",
-                        name.as_str()
-                    ));
+                    return Err(arg_error!("wrong exec option symbol: {}", name.as_str()));
                 }
             }
         }
@@ -502,10 +524,9 @@ impl Launch {
     /// lay everything out for the child.
     fn plan(&mut self) -> Result<Plan, Signal> {
         for (fds, path, flags, perm) in std::mem::take(&mut self.open) {
-            let file = crate::gvl::without_gvl(|| {
-                crate::builtins::file::sys_open(&path, flags, perm)
-            })
-            .map_err(|e| spawn_error_for(&e, &path.to_string_lossy()))?;
+            let file =
+                crate::gvl::without_gvl(|| crate::builtins::file::sys_open(&path, flags, perm))
+                    .map_err(|e| spawn_error_for(&e, &path.to_string_lossy()))?;
             let file = OwnedFd::from(file);
             for fd in fds {
                 self.dup2.push((fd, file.as_raw_fd()));
@@ -818,8 +839,7 @@ impl Plan {
             {
                 return fail(Some(c"chdir"));
             }
-            if self.terminal
-                && (libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0)
+            if self.terminal && (libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0)
             {
                 return fail(Some(c"ioctl(TIOCSCTTY)"));
             }
@@ -847,7 +867,11 @@ impl Plan {
                     step: None,
                 };
             };
-            libc::execve(program.as_ptr(), self.argv[1..].as_ptr(), self.envp.as_ptr());
+            libc::execve(
+                program.as_ptr(),
+                self.argv[1..].as_ptr(),
+                self.envp.as_ptr(),
+            );
             // A script with no `#!` line is a shell script, as `execvp` has it.
             if *crate::errno_ptr() == libc::ENOEXEC {
                 self.argv[1] = program.as_ptr();

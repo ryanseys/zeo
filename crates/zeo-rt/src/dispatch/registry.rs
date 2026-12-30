@@ -558,7 +558,10 @@ impl ClassRegistry {
             }
             map
         });
-        let hit = map.get(&name).copied().map_or(Some(None), |h| h.map(Some))?;
+        let hit = map
+            .get(&name)
+            .copied()
+            .map_or(Some(None), |h| h.map(Some))?;
         // The flattened winner may be a row whose UNIT has not run. The map
         // is fill-once, so it cannot be filtered as it is built -- answering
         // "cannot say" instead sends the caller down the real walk, which
@@ -575,11 +578,7 @@ impl ClassRegistry {
     /// `flat_value_hit`'s class-receiver twin: user `def self.x` rows over
     /// the builtin class-method table for `id` itself (no ancestry -- the
     /// walk the caller falls back to covers Class/Module).
-    pub(super) fn flat_class_hit(
-        &self,
-        id: ClassId,
-        name: Symbol,
-    ) -> Option<FlatClassHit> {
+    pub(super) fn flat_class_hit(&self, id: ClassId, name: Symbol) -> Option<FlatClassHit> {
         let entry = self.entries.get(&id.0)?;
         // See `flat_value_hit`: this map is keyed on `id` alone, so one
         // question answers for the whole of it.
@@ -929,6 +928,25 @@ impl ClassRegistry {
         });
         entry.value_methods.insert((box_id, name), ValueImpl::C(f));
         entry.own_value_names.insert(name);
+    }
+
+    /// Files an object-channel row on the VALUE channel too when `id` is a
+    /// subclass of `Proc` or `Thread`.
+    ///
+    /// Their instances are the native `RubyValue::Proc`/`Thread`, which
+    /// dispatch looks up as bare values, so a method on the object channel
+    /// alone would be listed by `instance_methods` and never answer. The row
+    /// is not noted in `own_value_names`: `methods` already says who owns it.
+    pub fn mirror_native_value_row(&mut self, id: ClassId, name: Symbol, f: crate::capi::ValueFn) {
+        if let Some(entry) = self.entries.get_mut(&id.0)
+            && !entry.is_module
+            && entry
+                .ancestors
+                .iter()
+                .any(|a| matches!(*a, zeo_abi::PROC_CLASS | zeo_abi::THREAD_CLASS))
+        {
+            entry.value_methods.insert((0, name), ValueImpl::C(f));
+        }
     }
 
     /// Replace an ALREADY-REGISTERED class's linearized ancestry -- the
@@ -1450,6 +1468,11 @@ impl ClassRegistry {
         // same question `#owner` does, so both read the same mark.
         for (_, name) in e.value_methods.keys() {
             if own_only && e.foreign_value_names.contains(name) {
+                continue;
+            }
+            // A row [`mirror_native_value_row`](Self::mirror_native_value_row)
+            // copied here: `own_methods`, read above, is what owns it.
+            if own_only && !e.own_value_names.contains(name) && e.methods.contains_key(name) {
                 continue;
             }
             consider(*name, &mut seen, &mut out);

@@ -118,11 +118,7 @@ pub(crate) fn name_from_signo(no: i32) -> Option<&'static str> {
 /// `signm2signo`: a signal's NAME -- a String, a Symbol, or anything with
 /// `to_str` -- as its number. `negative` admits the `-TERM` spelling
 /// `Process.kill` reads as "the process group", and `exit` admits `EXIT`.
-pub(crate) fn signo_from_value(
-    v: &RubyValue,
-    negative: bool,
-    exit: bool,
-) -> Result<i32, Signal> {
+pub(crate) fn signo_from_value(v: &RubyValue, negative: bool, exit: bool) -> Result<i32, Signal> {
     let name = match v {
         RubyValue::Symbol(s) => s.name(),
         other => match crate::builtins::convert::check_to_str(other)? {

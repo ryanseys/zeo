@@ -1,84 +1,221 @@
-//! `Thread`/`Mutex`/`Queue` -- Ruby's threading surface over REAL OS
-//! threads (8MiB stacks, one per `Thread.new`), truly parallel by default:
-//! per-object `Arc`/`parking_lot::Mutex` state carries memory
-//! safety, and per-builtin-op atomicity matches the granularity CRuby's
-//! GVL actually guarantees for its C-implemented methods. `ZEO_GVL=1`
-//! arms the opt-in serialized scheduling mode (see `gvl`). Asynchronous
-//! interrupts (`#kill`/`#raise`) deliver at `check_ints` checkpoints --
-//! loop back-edges, method prologues, block exits, and every blocking
-//! primitive here.
+//! `Thread` -- Ruby's threads over REAL OS threads (8MiB stacks, one per
+//! `Thread.new`), truly parallel by default: per-object `Arc`/`parking_lot`
+//! state carries memory safety, and per-builtin-op atomicity matches the
+//! granularity CRuby's GVL actually guarantees for its C-implemented methods.
+//! `ZEO_GVL=1` arms the opt-in serialized scheduling mode (see `gvl`).
+//! `Mutex` and `Queue` are in [`super::sync`], and how any of them waits is in
+//! [`super::wait`].
 //!
-//! Error contract, verified against CRuby `thread.c`/`thread_sync.c`: an
-//! uncaught exception inside a Thread is
-//! STORED and re-raised in whoever calls `#join`/`#value` (`thread.c:1195`)
-//! AND, separately, reported to stderr as the thread terminates unless
-//! `report_on_exception` is off for it -- a program can see both; Ruby
-//! `Mutex` is NOT reentrant and ownership is per-execution-
-//! context (`ec_serial`, `thread_sync.c:9`) -- relock by the owner raises
-//! `ThreadError: "deadlock; recursive locking"`, foreign/idle unlock raises
-//! too; `Queue#pop` on a closed empty queue returns nil, `#push` to a
-//! closed queue raises `ClosedQueueError` (`thread_sync.c:969,1034`). All
-//! exception CONSTRUCTION happens in codegen (the `IndexError` division of
-//! labor); runtime functions return `Err(message)` / enums.
+//! # How a thread ends
 //!
-//! The Ruby `Mutex` is an OWNER CELL plus condvar (not a Rust mutex whose
-//! RAII guard can't span Ruby's split `lock`/`unlock` calls -- a guard is
-//! lifetime-bound to the locking scope; Ruby's isn't): `lock` parks on the
-//! condvar until the cell reads `None`, `unlock` clears it and wakes one
-//! waiter. Owner identity for the error semantics comes from
-//! [`execution_id`], a lazily-assigned per-thread id -- per-EXECUTION-
-//! CONTEXT like CRuby's `ec_serial`.
+//! The thread publishes its own [`Outcome`] as its last act and wakes whoever
+//! joined it, so `#alive?` and `#status` need no joiner to have looked first.
+//! An uncaught exception is both STORED, to be re-raised in every `#join` and
+//! `#value` (`thread.c:1195`), and reported to stderr unless
+//! `report_on_exception` is off. `SystemExit`, and any exception with
+//! `abort_on_exception` on, is raised in the main thread as well.
+//!
+//! # Interrupts
+//!
+//! `#kill` and `#raise` append to the target's queue and wake it. The target
+//! takes them at `check_ints` checkpoints -- loop back-edges, method
+//! prologues, block exits -- and in every wait, filtered by the masks
+//! `Thread.handle_interrupt` pushed. A kill unwinds as a [`Signal::Throw`]
+//! whose tag no program can name: `ensure` bodies run for a throw, no `rescue`
+//! matches one, and `$!` stays what it was. All three are what CRuby's
+//! `TAG_FATAL` gives a kill.
 
+pub use super::sync::*;
+
+pub use super::wait::WaitList;
+use super::wait::{Parked, WaitKind, Waiter, park};
 use crate::{RubyValue, Signal, Symbol};
 use parking_lot::Mutex as PlMutex;
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::Duration;
+use std::time::Instant;
 
-/// A pending asynchronous interrupt delivered by `Thread#kill`/`#raise`. It is
-/// noticed at the next interruption CHECKPOINT the target thread reaches (an
-/// empty `Queue#pop`, which the corpus uses as the deterministic delivery
-/// point); the target then unwinds, running its `ensure` blocks.
-enum InterruptKind {
-    /// `Thread#kill`/`#exit`/`#terminate` -- unwind and die silently. Carried
-    /// as an `Exception` (NOT a `StandardError`), so a bare `rescue` does not
-    /// swallow it; the `was_killed` flag makes termination authoritative even
-    /// past a `rescue Exception`.
-    Kill,
-    /// `Thread#raise(exc)` -- inject `exc`, which an ordinary `rescue` catches.
-    Raise(RubyValue),
+// ---------------------------------------------------------------------------
+// Execution contexts
+// ---------------------------------------------------------------------------
+
+/// The top bit of a thread serial: an OS thread the runtime spawned for its
+/// own purposes, with no `Thread` object behind it.
+const BARE: u64 = 1 << 31;
+
+std::thread_local! {
+    /// `thread serial << 32 | fiber serial`, each half zero until first asked
+    /// for. The fiber half is a member of the [`crate::ec`] bundle.
+    static EXECUTION: Cell<u64> = const { Cell::new(0) };
+    /// Set while [`masked`] runs.
+    static UNINTERRUPTIBLE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// A unique id per execution context (the main coroutine, each Thread) --
-/// CRuby's `ec_serial` analogue, backing `Mutex` ownership.
-fn execution_id() -> u64 {
+fn next_thread_serial() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    std::thread_local!(static ID: u64 = NEXT.fetch_add(1, Ordering::Relaxed));
-    ID.with(|id| *id)
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A unique id per execution context -- each fiber of each thread -- which is
+/// CRuby's `ec_serial` and what a `Mutex` calls its owner. The upper half is
+/// the thread's.
+pub(super) fn execution_id() -> u64 {
+    let id = EXECUTION.get();
+    if id >> 32 != 0 && id & 0xffff_ffff != 0 {
+        return id;
+    }
+    static NEXT_FIBER: AtomicU32 = AtomicU32::new(1);
+    let thread = match id >> 32 {
+        0 => BARE | next_thread_serial(),
+        t => t,
+    };
+    let fiber = match id & 0xffff_ffff {
+        // Zero is "unassigned", so a wrapped counter steps over it.
+        0 => u64::from(NEXT_FIBER.fetch_add(1, Ordering::Relaxed).max(1)),
+        f => f,
+    };
+    EXECUTION.set(thread << 32 | fiber);
+    thread << 32 | fiber
+}
+
+/// Install the entering fiber's half of the execution id, answering the
+/// suspended one's -- an [`crate::ec::swap`] member. Zero is a fiber that has
+/// not needed an id yet.
+pub(crate) fn swap_execution_fiber(new: u32) -> u32 {
+    let id = EXECUTION.get();
+    EXECUTION.set(id & !0xffff_ffff | u64::from(new));
+    id as u32
+}
+
+/// Record on the thread holding `m` that somebody waits for it, so that
+/// thread's exit frees it -- CRuby unlocks every mutex a dying thread still
+/// holds. `false` when the thread is gone already, which makes the lock free.
+///
+/// Asked only of a lock that is taken, so an uncontended `Mutex` keeps no
+/// books.
+pub(super) fn note_contended(m: &RMutex, owner: u64) -> bool {
+    let serial = owner >> 32;
+    if serial & BARE != 0 {
+        return true;
+    }
+    let holder = live()
+        .lock()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find(|t| t.serial == serial);
+    let Some(t) = holder else { return false };
+    let mut contended = t.contended.lock();
+    let Some(list) = &mut *contended else {
+        return false;
+    };
+    if !list
+        .iter()
+        .any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(m)))
+    {
+        list.retain(|w| w.strong_count() > 0);
+        list.push(Arc::downgrade(m));
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------
 // Thread
 // ---------------------------------------------------------------------------
 
-enum ThreadState {
-    Running(std::thread::JoinHandle<Result<RubyValue, Signal>>),
-    /// Cached after the first `join`/`value`, so repeats see the same
-    /// outcome (CRuby: `join` on a dead thread returns immediately; the
-    /// stored exception re-raises on EVERY join).
-    Done(Result<RubyValue, Signal>),
+/// How a thread's body ended.
+enum Outcome {
+    /// Its value, or the exception it died of. Every `join` sees the same.
+    Ended(Result<RubyValue, Signal>),
+    /// A Rust panic, whose payload goes to the first joiner -- the same
+    /// whole-process posture as every other runtime panic.
+    Panicked(Option<Box<dyn std::any::Any + Send>>),
+}
+
+#[derive(Default)]
+struct Life {
+    outcome: Option<Outcome>,
+    joiners: WaitList,
+}
+
+/// One queued asynchronous interrupt.
+enum Pending {
+    Kill,
+    Raise(RubyValue),
+}
+
+/// When a masked interrupt may be delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timing {
+    Immediate,
+    OnBlocking,
+    Never,
+}
+
+#[derive(Default)]
+struct Interrupts {
+    queue: VecDeque<Pending>,
+    /// What `Thread.handle_interrupt` pushed, innermost last.
+    masks: Vec<Vec<(RubyValue, Timing)>>,
+}
+
+impl Interrupts {
+    /// The mask that applies to `p`: the innermost `handle_interrupt` naming
+    /// any class of it. A kill answers to `Integer`, because the marker CRuby
+    /// queues for one is a Fixnum -- so `Object => :never` holds a kill off
+    /// and `Exception => :never` does not.
+    fn timing(&self, p: &Pending) -> Timing {
+        if self.masks.is_empty() {
+            return Timing::Immediate;
+        }
+        let class = pending_class(p);
+        self.masks
+            .iter()
+            .rev()
+            .find_map(|mask| {
+                mask.iter().find_map(|(c, timing)| match c {
+                    RubyValue::Class(c) if crate::dispatch::is_a(class, *c) => Some(*timing),
+                    _ => None,
+                })
+            })
+            .unwrap_or(Timing::Immediate)
+    }
+
+    /// The first queued interrupt that may be delivered now.
+    fn due(&self, blocking: bool) -> Option<usize> {
+        self.queue.iter().position(|p| match self.timing(p) {
+            Timing::Immediate => true,
+            Timing::OnBlocking => blocking,
+            Timing::Never => false,
+        })
+    }
+}
+
+fn pending_class(p: &Pending) -> zeo_abi::ClassId {
+    match p {
+        Pending::Kill => zeo_abi::INTEGER_CLASS,
+        Pending::Raise(exc) => exc.class_id(),
+    }
 }
 
 pub struct ThreadData {
-    state: PlMutex<Option<ThreadState>>,
+    /// The upper half of every [`execution_id`] this thread runs under.
+    serial: u64,
+    life: PlMutex<Life>,
+    /// The OS thread, until the first joiner collects it. Collected after the
+    /// outcome is known, so it never waits for more than the thread's tail.
+    handle: PlMutex<Option<std::thread::JoinHandle<()>>>,
+    /// The mutexes somebody waits for while this thread holds them; `None`
+    /// once it has ended. See [`note_contended`].
+    contended: PlMutex<Option<Vec<Weak<MutexData>>>>,
     /// `Thread#name`/`name=` -- nil until set.
     name: PlMutex<Option<String>>,
     /// `Thread#report_on_exception` -- CRuby defaults this to true.
     report_on_exception: AtomicBool,
     /// `Thread#abort_on_exception` -- CRuby defaults this to false. Set, an
-    /// uncaught exception in this thread takes the whole process down instead
-    /// of dying quietly with the thread (minitest's parallel workers set it).
+    /// uncaught exception in this thread is raised in the main thread too
+    /// (minitest's parallel workers set it).
     abort_on_exception: AtomicBool,
     /// `Thread#[]`/`#[]=` storage for this thread's ROOT fiber. CRuby scopes
     /// this per-FIBER: the RUNNING fiber's map rides in the EC bundle
@@ -89,11 +226,14 @@ pub struct ThreadData {
     locals: FiberLocals,
     /// `Thread#thread_variable_get`/`set` storage -- genuinely per-thread.
     tvars: PlMutex<HashMap<Symbol, RubyValue>>,
-    /// The main thread never holds a join handle yet is always "running"; this
-    /// flag lets `#status`/`#alive?` answer for it without a handle.
-    is_main: bool,
-    /// A pending `Thread#kill`/`#raise`, taken at the next checkpoint.
-    interrupt: PlMutex<Option<InterruptKind>>,
+    /// The main thread never ends as far as a program can ask. A `fork` in
+    /// another thread makes that one the child's main.
+    is_main: AtomicBool,
+    interrupts: PlMutex<Interrupts>,
+    /// Threads waiting to be told where this one is -- see [`trace_of`].
+    trace_requests: PlMutex<Vec<std::sync::mpsc::Sender<Trace>>>,
+    /// The `ThreadGroup`; `None` is `ThreadGroup::Default`.
+    group: PlMutex<Option<RubyValue>>,
     /// Whether this thread's body has reached a checkpoint yet. CRuby has
     /// NO checkpoint between thread start and the body's first back-edge
     /// or call, so an interrupt posted before the body runs is always
@@ -103,36 +243,31 @@ pub struct ThreadData {
     /// protection -- so the FIRST checkpoint a spawned thread reaches
     /// only marks arrival, and delivery starts at the second.
     body_entered: AtomicBool,
-    /// This thread's scheduling ctx, registered by its first interruptible
-    /// sleep -- lets `#kill`/`#raise` wake exactly this sleeper instead of
-    /// waiting out the timeout.
-    ctx: PlMutex<Option<std::sync::Arc<crate::gvl::ThreadCtx>>>,
-    /// Set by `#kill`; makes the thread's outcome a silent `nil` no matter what
-    /// the unwinding exception was (so even a `rescue Exception` can't keep a
-    /// killed thread alive).
-    was_killed: AtomicBool,
+    /// This thread's scheduling ctx, there from its first instruction to its
+    /// last, so whoever queues an interrupt can wake it.
+    ctx: PlMutex<Option<Arc<crate::gvl::ThreadCtx>>>,
+    /// A kill has been delivered and is unwinding: `#status` says "aborting".
+    dying: AtomicBool,
     /// `.frozen?` state -- flag-only (a frozen Thread still runs, joins, and
     /// answers reflection in CRuby; only `#[]=`/`#name=`-style mutations
     /// check it, audited with the mutator family).
     frozen: AtomicBool,
     /// `file:line` where `Thread.new` was called -- shown in `#inspect`
     /// (`#<Thread:0xADDR file:line status>`). `None` for the main thread.
-    origin: Option<String>,
+    origin: OnceLock<String>,
+    /// Whether [`thread_start`] has run: false only between a subclass's
+    /// `new` and the `super` in its `initialize`.
+    started: AtomicBool,
     /// `Thread#priority`/`#priority=` -- stored and read back, never acted on.
     /// CRuby's is advisory too: on the platforms where `setpriority` needs
     /// privileges it also only records the number.
     priority: AtomicI64,
-    /// Set while this thread is parked inside `Thread.stop`, cleared by
-    /// `#wakeup`/`#run` -- what `#stop?` reports for a live thread.
-    stopped: AtomicBool,
-    /// How deep this thread sits inside blocking primitives -- a Queue pop, a
-    /// contended Mutex, `sleep`, a `#join`, an IO syscall. Non-zero is what
-    /// makes `#status` answer "sleep", which is the word CRuby gives all of
-    /// them. It cannot ride on `stopped`: `thread_stop_current` LOOPS on that
-    /// latch, so a blocking primitive that set it would park the thread.
-    ///
-    /// A counter rather than a flag, because blocking nests and an inner
-    /// guard must not un-block the outer one.
+    /// The waits this thread is inside, innermost last. Non-empty is what
+    /// makes `#status` answer "sleep", and `#wakeup` ends the last.
+    parks: PlMutex<Vec<(Arc<Waiter>, WaitKind)>>,
+    /// How deep this thread sits inside blocking syscalls, which also read
+    /// "sleep". A counter, because they nest and an inner one ending must not
+    /// un-block the outer.
     blocking: AtomicU64,
     /// The OS thread id, recorded by the thread ITSELF at start (no other
     /// thread can read it). Zero until then, which is what makes
@@ -160,9 +295,9 @@ pub fn set_report_on_exception_default(on: bool) {
     REPORT_ON_EXCEPTION.store(on, Ordering::Relaxed);
 }
 
-/// `Thread.abort_on_exception` -- the process-wide default each new thread
-/// copies at spawn. False, as in CRuby: a thread that dies of an uncaught
-/// exception normally takes only itself down.
+/// `Thread.abort_on_exception` -- asked as each thread dies, so it applies to
+/// threads already running when it is set. False, as in CRuby: a thread that
+/// dies of an uncaught exception normally takes only itself down.
 static ABORT_ON_EXCEPTION: AtomicBool = AtomicBool::new(false);
 
 pub fn abort_on_exception_default() -> bool {
@@ -174,27 +309,38 @@ pub fn set_abort_on_exception_default(on: bool) {
 }
 
 impl ThreadData {
-    fn build(state: Option<ThreadState>, is_main: bool, origin: Option<String>) -> RThread {
+    fn build(is_main: bool) -> RThread {
         Arc::new(ThreadData {
-            state: PlMutex::new(state),
+            serial: next_thread_serial(),
+            life: PlMutex::new(Life::default()),
+            handle: PlMutex::new(None),
+            contended: PlMutex::new(Some(Vec::new())),
             name: PlMutex::new(None),
             report_on_exception: AtomicBool::new(report_on_exception_default()),
-            abort_on_exception: AtomicBool::new(abort_on_exception_default()),
+            abort_on_exception: AtomicBool::new(false),
             locals: Arc::new(PlMutex::new(HashMap::new())),
             tvars: PlMutex::new(HashMap::new()),
-            is_main,
-            interrupt: PlMutex::new(None),
+            is_main: AtomicBool::new(is_main),
+            interrupts: PlMutex::new(Interrupts::default()),
+            trace_requests: PlMutex::new(Vec::new()),
+            group: PlMutex::new(None),
             body_entered: AtomicBool::new(is_main),
             ctx: PlMutex::new(None),
-            was_killed: AtomicBool::new(false),
+            dying: AtomicBool::new(false),
             frozen: AtomicBool::new(false),
-            origin,
+            origin: OnceLock::new(),
+            started: AtomicBool::new(is_main),
             priority: AtomicI64::new(0),
-            stopped: AtomicBool::new(false),
+            parks: PlMutex::new(Vec::new()),
             blocking: AtomicU64::new(0),
             native_id: AtomicU64::new(0),
             class_id: AtomicU32::new(zeo_abi::THREAD_CLASS.0),
         })
+    }
+
+    /// Whether this is the program's main thread.
+    pub fn is_main(&self) -> bool {
+        self.is_main.load(Ordering::Relaxed)
     }
 
     /// `Thread#frozen?` -- see the `frozen` field.
@@ -231,80 +377,56 @@ fn register_live(t: &RThread) {
 pub fn thread_list() -> Vec<RubyValue> {
     // Make sure main is registered even if no thread was ever spawned.
     let _ = main_thread();
-    let mut guard = live().lock();
-    guard.retain(|w| w.strong_count() > 0);
-    guard
-        .iter()
-        .filter_map(|w| w.upgrade())
-        .filter(thread_alive)
-        .map(RubyValue::Thread)
-        .collect()
+    live_threads().into_iter().map(RubyValue::Thread).collect()
 }
 
-/// A forked child has the calling thread alone: every other `Thread` object it
-/// inherited is of a thread that is not there, and dead.
-pub(crate) fn after_fork_in_child() {
-    // `try_lock` throughout: a lock some other thread held at the fork is
-    // never going to be released.
-    let Some(live) = live().try_lock() else {
-        return;
-    };
-    for t in live.iter().filter_map(Weak::upgrade) {
-        if t.is_main || is_current_thread(&t) {
-            continue;
-        }
-        if let Some(mut state) = t.state.try_lock() {
-            let gone = state.replace(ThreadState::Done(Ok(RubyValue::Nil)));
-            // The handle names a thread of the parent's; there is nothing
-            // here to detach.
-            std::mem::forget(gone);
-        }
-    }
-}
-
-/// How many Ruby threads are alive -- main plus every still-running spawned
-/// one. The deadlock verdict's denominator: [`crate::gvl::Gvl::live_members`]
-/// counts only threads that installed a scheduling CONTEXT, and a thread
-/// installs one lazily, the first time it sleeps or waits. A runnable thread
-/// that has never waited is therefore invisible there, and calling that a
-/// deadlock declares one while the thread about to push is still running --
-/// which is what minitest's parallel executor does on every run.
+/// How many Ruby threads are alive -- main plus every still-running one.
 pub fn live_thread_count() -> usize {
     let _ = main_thread();
-    let mut guard = live().lock();
-    guard.retain(|w| w.strong_count() > 0);
-    guard
-        .iter()
-        .filter_map(|w| w.upgrade())
-        .filter(thread_alive)
-        .count()
+    live_threads().len()
 }
 
-/// The main thread's `Thread` object -- one process-wide instance, so
-/// `Thread.main` and a top-level `Thread.current` are the same identity.
-static MAIN_THREAD: OnceLock<RThread> = OnceLock::new();
+/// Every Ruby thread that has not ended.
+fn live_threads() -> Vec<RThread> {
+    let mut guard = live().lock();
+    guard.retain(|w| w.strong_count() > 0);
+    let all: Vec<RThread> = guard.iter().filter_map(Weak::upgrade).collect();
+    drop(guard);
+    all.into_iter().filter(thread_alive).collect()
+}
+
+/// The main thread's `Thread` object, so `Thread.main` and a top-level
+/// `Thread.current` are the same identity. Replaced only by a `fork` in
+/// another thread.
+static MAIN_THREAD: PlMutex<Option<RThread>> = PlMutex::new(None);
 
 fn main_thread() -> RThread {
-    MAIN_THREAD
-        .get_or_init(|| {
-            let m = ThreadData::build(None, true, None);
-            register_live(&m);
-            m
-        })
-        .clone()
+    let mut slot = MAIN_THREAD.lock();
+    if let Some(m) = &*slot {
+        return m.clone();
+    }
+    let m = ThreadData::build(true);
+    *slot = Some(m.clone());
+    drop(slot);
+    register_live(&m);
+    m
 }
 
 std::thread_local!(static CURRENT: PlMutex<Option<RThread>> = const { PlMutex::new(None) });
 
-/// The [`execution_id`] of the OS thread running the program's toplevel. Zero
-/// until a program starts, which is never in a unit test -- see
-/// [`is_ruby_thread`]. `execution_id` counts from 1, so zero is unambiguous.
-static MAIN_EXECUTION: AtomicU64 = AtomicU64::new(0);
-
-/// Marks this OS thread as the one the toplevel runs on. Called once, from
-/// `exec::run_main`'s program closure, which both backends enter through.
+/// Marks this OS thread as the one the main thread runs on. Called from
+/// `exec::run_main`'s program closure, which both backends enter through, and
+/// again by the OS thread that takes over for `at_exit`.
 pub fn claim_main_os_thread() {
-    MAIN_EXECUTION.store(execution_id(), Ordering::Relaxed);
+    become_thread(&main_thread());
+}
+
+/// Make the calling OS thread `t`'s, before it runs any Ruby.
+fn become_thread(t: &RThread) {
+    EXECUTION.set(t.serial << 32);
+    CURRENT.with(|c| *c.lock() = Some(t.clone()));
+    t.native_id.store(native_id(), Ordering::Relaxed);
+    *t.ctx.lock() = Some(crate::gvl::install_ctx());
 }
 
 /// Whether the current OS thread is a Ruby thread: a `Thread.new` body, or the
@@ -315,25 +437,20 @@ pub fn claim_main_os_thread() {
 /// Queue that a Ruby thread is parked on, so counting its wait against the
 /// Ruby thread total reports a deadlock that a live producer is about to end.
 pub fn is_ruby_thread() -> bool {
-    CURRENT.with(|c| c.lock().is_some()) || execution_id() == MAIN_EXECUTION.load(Ordering::Relaxed)
+    let serial = EXECUTION.get() >> 32;
+    serial != 0 && serial & BARE == 0
 }
 
 /// The calling OS thread's `Thread` object, or `None` when it is one the
 /// runtime spawned for its own purposes. Unlike [`thread_current`] this never
-/// mints the main thread for a bare worker, and it survives TLS teardown.
+/// answers the main thread for a bare worker, and it survives TLS teardown.
 fn current_thread_opt() -> Option<RThread> {
-    match CURRENT.try_with(|c| c.lock().clone()) {
-        Ok(Some(t)) => Some(t),
-        Ok(None) if execution_id() == MAIN_EXECUTION.load(Ordering::Relaxed) => Some(main_thread()),
-        _ => None,
-    }
+    CURRENT.try_with(|c| c.lock().clone()).ok().flatten()
 }
 
 /// Marks the calling Ruby thread blocked for as long as it lives -- see
 /// [`ThreadData::blocking`]. Taken by [`crate::gvl::without_gvl`], the wrapper
-/// a primitive that is about to block goes through, so one site covers
-/// `sleep`, `#join`, ConditionVariable, the Ractor ports and the IO syscalls.
-/// Mutex and the queues take it themselves, and only once they have to wait.
+/// a syscall that is about to block goes through.
 pub struct BlockGuard(Option<RThread>);
 
 pub fn block_guard() -> BlockGuard {
@@ -352,10 +469,33 @@ impl Drop for BlockGuard {
     }
 }
 
-/// Whether `t` is asleep: parked in `Thread.stop`, or inside a blocking
-/// primitive. CRuby reports both as "sleep".
+/// Lists a wait on its thread for as long as it lasts -- see
+/// [`ThreadData::parks`].
+pub(super) struct SleepGuard(Option<RThread>);
+
+/// Taken by [`park`]. The waiter is on the list before anybody can read the
+/// thread as asleep, so a `#wakeup` sent the moment `#stop?` turns true always
+/// has something to end.
+pub(super) fn sleep_guard(w: &Arc<Waiter>, kind: WaitKind) -> SleepGuard {
+    let t = current_thread_opt();
+    if let Some(t) = &t {
+        t.parks.lock().push((w.clone(), kind));
+    }
+    SleepGuard(t)
+}
+
+impl Drop for SleepGuard {
+    fn drop(&mut self) {
+        if let Some(t) = &self.0 {
+            t.parks.lock().pop();
+        }
+    }
+}
+
+/// Whether `t` is in a wait or a blocking syscall. CRuby reports both as
+/// "sleep".
 fn thread_is_asleep(t: &RThread) -> bool {
-    t.stopped.load(Ordering::Relaxed) || t.blocking.load(Ordering::Relaxed) > 0
+    t.blocking.load(Ordering::Relaxed) > 0 || !t.parks.lock().is_empty()
 }
 
 /// One fiber's `Thread#[]` storage -- shared by handle so the root fiber's
@@ -374,14 +514,8 @@ pub fn swap_fiber_locals(new: Option<FiberLocals>) -> Option<FiberLocals> {
 fn is_current_thread(t: &RThread) -> bool {
     CURRENT.with(|c| match &*c.lock() {
         Some(cur) => Arc::ptr_eq(cur, t),
-        None => t.is_main,
+        None => t.is_main(),
     })
-}
-
-/// [`is_current_thread`] for the builtin rows -- `Thread#raise` at yourself
-/// delivers synchronously, and `Thread#join` on yourself is a `ThreadError`.
-pub fn is_current_thread_pub(t: &RThread) -> bool {
-    is_current_thread(t)
 }
 
 /// The map a `Thread#[]`-family call on `t` reads: the RUNNING fiber's map
@@ -419,11 +553,35 @@ pub fn thread_pass() -> RubyValue {
 /// block's params (bound leniently by the ordinary Proc machinery),
 /// matching CRuby.
 pub fn thread_new(block: RubyValue, args: Vec<RubyValue>) -> RubyValue {
+    let t = thread_allocate(zeo_abi::THREAD_CLASS);
+    thread_start(&t, block, args);
+    RubyValue::Thread(t)
+}
+
+/// A thread with no body yet, of `Thread` or a subclass of it.
+pub fn thread_allocate(class: zeo_abi::ClassId) -> RThread {
+    let t = ThreadData::build(false);
+    t.class_id.store(class.0, Ordering::Relaxed);
+    t
+}
+
+/// Run `block` on `data`'s own OS thread. `false` when it already has one.
+pub fn thread_start(data: &RThread, block: RubyValue, args: Vec<RubyValue>) -> bool {
+    if data.started.swap(true, Ordering::Relaxed) {
+        return false;
+    }
     let body = block.as_proc_unchecked();
-    let origin = crate::frames::current_location().map(|(f, l)| format!("{f}:{l}"));
-    let data = ThreadData::build(None, false, origin);
-    register_live(&data);
-    let for_thread = data.clone();
+    if let Some((f, l)) = crate::frames::current_location() {
+        let _ = data.origin.set(format!("{f}:{l}"));
+    }
+    // A thread starts in its creator's group, at its creator's priority.
+    if let Some(creator) = current_thread_opt() {
+        *data.group.lock() = creator.group.lock().clone();
+        data.priority
+            .store(thread_priority(&creator), Ordering::Relaxed);
+    }
+    register_live(data);
+    let me = data.clone();
     // A spawned Thread belongs to the ractor that spawned it (CRuby's
     // threads-within-a-ractor model), so `Ractor.current` and the port
     // creator guards keep answering inside the child.
@@ -436,180 +594,331 @@ pub fn thread_new(block: RubyValue, args: Vec<RubyValue>) -> RubyValue {
     // statement -- and the `ensure` the golden asserts never ran.
     let (started_tx, started_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let run = move || {
-        // Record identity so `Thread.current` inside the body finds THIS
-        // thread rather than falling through to main.
+        // Whether this OS thread really started is what `note_dead` balances.
+        become_thread(&me);
+        // Under an ARMED Gvl the creator is still holding it here, so the
+        // latch has to be released BEFORE the wait for it -- and it need not
+        // be later, because a real Gvl makes `Thread.pass` the handoff
+        // CRuby's is. In the parallel mode `hold` is free, so the latch waits
+        // for the body to be genuinely runnable.
+        let gvl = crate::gvl::process_gvl();
+        if gvl.is_armed() {
+            let _ = started_tx.send(());
+        }
+        let _held = gvl.hold();
+        let _ = started_tx.send(());
         crate::ractor::install_current_ractor(parent_ractor);
-        CURRENT.with(|c| *c.lock() = Some(for_thread.clone()));
-        for_thread.native_id.store(native_id(), Ordering::Relaxed);
-        // The frame stack needs no management here: this closure runs on
-        // a brand-new OS thread whose `frames` TLS starts empty.
-        let result = body.call(&args);
-        // Suspended fibers this thread created are torn down here, while
-        // its thread-locals are alive (see `fiber::terminate_thread_fibers`).
-        crate::fiber::terminate_thread_fibers();
-        crate::builtins::enumerator::terminate_thread_enum_fibers();
-        // A killed thread dies silently with a nil value, whatever exception
-        // unwound it (its `ensure` blocks already ran during that unwind).
-        if for_thread.was_killed.load(Ordering::Relaxed) {
-            return Ok(RubyValue::Nil);
-        }
-        if let Err(Signal::Raise(exc)) = &result {
-            report_terminated(&for_thread, exc);
-        }
-        result
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // The frame stack needs no management here: this closure runs on
+            // a brand-new OS thread whose `frames` TLS starts empty.
+            let result = body.call(&args);
+            drop((body, args));
+            // Suspended fibers this thread created are torn down here, while
+            // its thread-locals are alive (see
+            // `fiber::terminate_thread_fibers`).
+            crate::fiber::terminate_thread_fibers();
+            crate::builtins::enumerator::terminate_thread_enum_fibers();
+            conclude(&me, result)
+        }));
+        finish(
+            &me,
+            match outcome {
+                Ok(result) => Outcome::Ended(result),
+                Err(payload) => Outcome::Panicked(Some(payload)),
+            },
+        );
     };
-    // A real OS thread: CRuby-sized 8MiB stack, its own scheduling ctx
-    // attached to the process Gvl, the (usually disabled, hence free) Gvl
-    // held for the body's duration -- released even on panic via the guard.
     // BEFORE the spawn -- see `gvl::note_thread_spawn`. From here on nothing
     // may take the sole-thread ivar path.
     crate::gvl::note_thread_spawn();
+    super::wait::note_live();
+    // A CRuby-sized 8MiB stack.
     let handle = std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
-        .spawn(move || {
-            let _ctx = crate::gvl::install_ctx();
-            // Under an ARMED Gvl the creator is still holding it here, so
-            // the latch has to be released BEFORE the wait for it -- and
-            // it need not be later, because a real Gvl makes `Thread.pass`
-            // the handoff CRuby's is. In the parallel mode `hold` is free,
-            // so the latch waits for the body to be genuinely runnable.
-            let gvl = crate::gvl::process_gvl();
-            if gvl.is_armed() {
-                let _ = started_tx.send(());
-                let _held = gvl.hold();
-                return run();
-            }
-            let _held = gvl.hold();
-            let _ = started_tx.send(());
-            run()
-        })
+        .spawn(run)
         .expect("spawning a Ruby Thread's OS thread");
-    *data.state.lock() = Some(ThreadState::Running(handle));
+    *data.handle.lock() = Some(handle);
     let _ = started_rx.recv();
-    RubyValue::Thread(data)
+    true
+}
+
+/// What a finished body leaves behind: its value, nil for a kill, or the
+/// exception it died of -- reported, and passed on to the main thread where
+/// ruby does that.
+fn conclude(t: &RThread, result: Result<RubyValue, Signal>) -> Result<RubyValue, Signal> {
+    let exc = match result {
+        Ok(v) => return Ok(v),
+        Err(sig) if is_kill(&sig) => return Ok(RubyValue::Nil),
+        Err(Signal::Raise(exc)) => exc,
+        // Control flow that had nowhere left to go when the block's home is
+        // not on this stack.
+        Err(Signal::Break(_)) => {
+            match crate::builtins::local_jump_error!("break from proc-closure") {
+                Signal::Raise(exc) => exc,
+                other => return Err(other),
+            }
+        }
+        Err(Signal::Return(_)) => match crate::builtins::local_jump_error!("unexpected return") {
+            Signal::Raise(exc) => exc,
+            other => return Err(other),
+        },
+        Err(other) => return Err(other),
+    };
+    let exits = crate::builtins::kernel::system_exit_status(&exc).is_some();
+    if !exits && t.report_on_exception.load(Ordering::Relaxed) {
+        let preamble = format!(
+            "{} terminated with exception (report_on_exception is true):",
+            thread_inspect(t)
+        );
+        crate::builtins::exception::report_exception(&exc, Some(&preamble));
+    }
+    if exits || t.abort_on_exception.load(Ordering::Relaxed) || abort_on_exception_default() {
+        raise_in_main(exc.clone());
+    }
+    Err(Signal::Raise(exc))
+}
+
+/// The thread's last act: free its mutexes, publish how it ended, wake its
+/// joiners.
+fn finish(t: &RThread, outcome: Outcome) {
+    let held = t.contended.lock().take();
+    for m in held.into_iter().flatten().filter_map(|w| w.upgrade()) {
+        mutex_abandon(&m, t.serial);
+    }
+    // An interrupt nobody will take must not keep every other thread on the
+    // slow path of its checkpoints.
+    let dropped = std::mem::take(&mut *t.interrupts.lock());
+    for _ in &dropped.queue {
+        crate::gvl::note_consumed();
+    }
+    drop(dropped);
+    for _ in std::mem::take(&mut *t.trace_requests.lock()) {
+        crate::gvl::note_consumed();
+    }
+    *t.ctx.lock() = None;
+    let mut life = t.life.lock();
+    life.outcome = Some(outcome);
+    life.joiners.wake_all();
+    drop(life);
+    // After the joiners are awake, so a program whose last runnable thread
+    // ends by releasing another is not a deadlock.
+    super::wait::note_dead();
+}
+
+/// `fork` copies the calling thread and no other: in the child it is the main
+/// thread, and every other one has ended.
+pub fn after_fork_in_child() {
+    super::wait::only_this_thread_is_live();
+    let Some(me) = current_thread_opt() else {
+        return;
+    };
+    for t in live_threads() {
+        if Arc::ptr_eq(&t, &me) {
+            continue;
+        }
+        t.is_main.store(false, Ordering::Relaxed);
+        *t.contended.lock() = None;
+        for _ in std::mem::take(&mut *t.interrupts.lock()).queue {
+            crate::gvl::note_consumed();
+        }
+        // The OS thread behind it does not exist here, so nothing may join
+        // it.
+        std::mem::forget(t.handle.lock().take());
+        t.life.lock().outcome = Some(Outcome::Ended(Ok(RubyValue::Nil)));
+    }
+    me.is_main.store(true, Ordering::Relaxed);
+    *MAIN_THREAD.lock() = Some(me);
+}
+
+/// The program is over: kill every other thread and let its `ensure` bodies
+/// run, as CRuby's `rb_thread_terminate_all` does. A thread stuck in a syscall
+/// is left behind after a moment, where CRuby interrupts the call.
+pub fn terminate_other_threads() {
+    let others = || -> Vec<RThread> {
+        live_threads()
+            .into_iter()
+            .filter(|t| !is_current_thread(t) && !t.is_main())
+            .collect()
+    };
+    for t in others() {
+        post(&t, Pending::Kill);
+    }
+    let grace = Instant::now() + std::time::Duration::from_millis(100);
+    loop {
+        let left = others();
+        let stuck = |t: &RThread| t.blocking.load(Ordering::Relaxed) > 0;
+        if left.is_empty() || (Instant::now() > grace && left.iter().all(stuck)) {
+            return;
+        }
+        // Whichever ends first is a reason to look again.
+        let w = {
+            let mut life = left[0].life.lock();
+            if life.outcome.is_some() {
+                continue;
+            }
+            life.joiners.enter()
+        };
+        let slice = Instant::now() + std::time::Duration::from_millis(20);
+        masked(|| park(&w, Some(slice), WaitKind::Free));
+        left[0].life.lock().joiners.leave(&w);
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Asynchronous interrupts (`Thread#kill`/`#raise`) and their checkpoints
 // ---------------------------------------------------------------------------
 
-/// `Thread#kill`/`#exit`/`#terminate` -- request the thread unwind and die. It
-/// takes effect at the target's next checkpoint (or immediately, when it next
-/// reaches one); `was_killed` makes the eventual outcome an authoritative nil.
-pub fn thread_kill(t: &RThread) {
-    t.was_killed.store(true, Ordering::Relaxed);
-    if t.interrupt.lock().replace(InterruptKind::Kill).is_none() {
-        crate::gvl::note_posted();
+/// Queue `p` for `t` and wake it wherever it waits. Nothing happens to a
+/// thread that has ended.
+fn post(t: &RThread, p: Pending) {
+    if !thread_alive(t) {
+        return;
     }
-    wake_target(t);
-}
-
-/// `Thread#raise(exc)` -- queue `exc` to be raised inside the target thread at
-/// its next checkpoint, where an ordinary `rescue` can catch it. The main
-/// thread is a first-class target: `check_ints` checkpoints run in its body
-/// like any other thread's.
-pub fn thread_raise(t: &RThread, exc: RubyValue) {
-    if t.interrupt
-        .lock()
-        .replace(InterruptKind::Raise(exc))
-        .is_none()
-    {
-        crate::gvl::note_posted();
-    }
-    wake_target(t);
-}
-
-/// Wake `t` if it registered an interruptible-sleep ctx (OS-thread mode) --
-/// the queued interrupt delivers on its wake path rather than at timeout.
-fn wake_target(t: &RThread) {
+    t.interrupts.lock().queue.push_back(p);
+    crate::gvl::note_posted();
     if let Some(ctx) = &*t.ctx.lock() {
         ctx.wake();
     }
 }
 
-/// Register the calling OS thread's scheduling ctx on its own `ThreadData`
-/// (main included, via the ordinary `Thread.current` fallback), so posters
-/// can wake it -- `kernel_sleep`'s first os-mode call does this.
-pub(crate) fn register_current_ctx(ctx: &std::sync::Arc<crate::gvl::ThreadCtx>) {
-    let t = CURRENT
-        .with(|c| c.lock().clone())
-        .unwrap_or_else(main_thread);
-    *t.ctx.lock() = Some(ctx.clone());
-}
-
-/// The `Exception` (deliberately NOT a `StandardError`) a `#kill` unwinds with.
-/// Its message is irrelevant -- the `was_killed` flag turns the outcome into
-/// nil regardless -- but its CLASS being `Exception` keeps a bare `rescue`
-/// (which only catches `StandardError`) from swallowing the kill mid-unwind.
+/// The unwinding a kill is: a throw to a tag no program can name. See the
+/// module docs.
 fn kill_signal() -> Signal {
-    crate::dispatch::raise_error("Exception", String::new())
+    Signal::Throw(Box::new(crate::signal::Thrown {
+        tag: kill_tag(),
+        value: RubyValue::Nil,
+    }))
 }
 
-/// A checkpoint: if the CURRENT thread has a pending interrupt, take it and
-/// return the `Signal` that delivers it (unwinding the thread's body). Called
-/// from every blocking primitive that can park a thread indefinitely.
-pub fn check_interrupt() -> Result<(), Signal> {
-    // Outside any spawned coroutine the current thread IS main -- the same
-    // fallback `Thread.current` makes, and what lets `Thread#raise` reach
-    // the main thread's checkpoints.
-    let t = CURRENT
-        .with(|c| c.lock().clone())
-        .unwrap_or_else(main_thread);
-    deliver_pending(&t)
+fn kill_tag() -> RubyValue {
+    static TAG: OnceLock<RubyValue> = OnceLock::new();
+    // Any value with an identity will do, and this one needs no class table.
+    TAG.get_or_init(mutex_new).clone()
 }
 
-/// The EMITTED checkpoint's delivery half (`check_ints`): identical to
-/// [`check_interrupt`], except a spawned thread's FIRST emitted checkpoint
-/// -- its body's prologue, before the first user statement, outside any
-/// `begin` the body opens -- only marks arrival, and delivery starts at
-/// the second. CRuby has no instruction checkpoint there, so an interrupt
-/// posted before the body runs is always delivered inside the body's own
-/// protection. Blocking primitives keep the raw [`check_interrupt`]: a
-/// `sleep` entry IS a delivery point in CRuby, first or not.
-pub fn emitted_checkpoint() -> Result<(), Signal> {
-    let t = CURRENT
-        .with(|c| c.lock().clone())
-        .unwrap_or_else(main_thread);
-    if !t.body_entered.swap(true, Ordering::AcqRel) {
+/// Whether `sig` is a kill on its way out of the thread.
+pub(crate) fn is_kill(sig: &Signal) -> bool {
+    matches!(sig, Signal::Throw(t)
+        if crate::builtins::basic_object::value_identity(&t.tag, &kill_tag()))
+}
+
+/// `Thread#kill`/`#exit`/`#terminate`. Killing yourself takes effect here and
+/// now, and killing the main thread is `exit`, raised in the CALLER.
+pub fn thread_kill(t: &RThread) -> Result<(), Signal> {
+    if t.dying.load(Ordering::Relaxed) || !thread_alive(t) {
         return Ok(());
     }
-    deliver_pending(&t)
+    if t.is_main() {
+        return Err(crate::builtins::kernel::kernel_exit(&[]));
+    }
+    if is_current_thread(t) {
+        return Err(begin_dying(t));
+    }
+    post(t, Pending::Kill);
+    Ok(())
 }
 
-fn deliver_pending(t: &RThread) -> Result<(), Signal> {
-    // OS signals are the main thread's alone, whoever they landed on.
-    if t.is_main && crate::builtins::signal::queued() {
-        crate::builtins::signal::deliver()?;
-    }
-    let taken = t.interrupt.lock().take();
-    if taken.is_some() {
+/// A kill is being delivered: whatever else was queued is moot.
+fn begin_dying(t: &RThread) -> Signal {
+    let dropped = std::mem::take(&mut t.interrupts.lock().queue);
+    for _ in &dropped {
         crate::gvl::note_consumed();
     }
-    match taken {
-        Some(InterruptKind::Kill) => Err(kill_signal()),
-        Some(InterruptKind::Raise(exc)) => Err(Signal::Raise(exc)),
+    t.dying.store(true, Ordering::Relaxed);
+    kill_signal()
+}
+
+/// `Thread#raise(exc)` -- queue `exc` for the target's next checkpoint, where
+/// an ordinary `rescue` can catch it. Raising at yourself is delivered before
+/// this returns, as CRuby's `thread_raise_m` does.
+pub fn thread_raise(t: &RThread, exc: RubyValue) -> Result<(), Signal> {
+    post(t, Pending::Raise(exc));
+    match is_current_thread(t) {
+        true => deliver(t, false),
+        false => Ok(()),
+    }
+}
+
+/// Raise `exc` in the main thread, whichever thread is asking.
+pub(super) fn raise_in_main(exc: RubyValue) {
+    post(&main_thread(), Pending::Raise(exc));
+}
+
+/// The delivery point of a WAIT: whatever is queued for the calling thread and
+/// not masked `:never` unwinds from here.
+pub fn check_interrupt() -> Result<(), Signal> {
+    if !crate::gvl::interrupts_pending_anywhere() {
+        return Ok(());
+    }
+    match current_thread_opt() {
+        Some(t) => deliver(&t, true),
         None => Ok(()),
     }
 }
 
-/// Whether the CURRENT thread has a pending interrupt (a cheap peek used inside
-/// a condvar-wait loop before committing to `check_interrupt`'s take --
-/// `queue_pop`'s here and the ractor port waits' in `ractor.rs`).
-pub(crate) fn interrupt_pending() -> bool {
-    let t = CURRENT
-        .with(|c| c.lock().clone())
-        .unwrap_or_else(main_thread);
-    t.interrupt.lock().is_some() || (t.is_main && crate::builtins::signal::queued())
+/// The EMITTED checkpoint's delivery half (`check_ints`): [`check_interrupt`]
+/// for code that is running rather than waiting, so `:on_blocking` holds. A
+/// spawned thread's FIRST one only marks arrival -- see
+/// [`ThreadData::body_entered`]. Blocking primitives keep the raw
+/// [`check_interrupt`]: a `sleep` entry IS a delivery point in CRuby, first or
+/// not.
+pub fn emitted_checkpoint() -> Result<(), Signal> {
+    let Some(t) = current_thread_opt() else {
+        return Ok(());
+    };
+    if !t.body_entered.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
+    deliver(&t, false)
+}
+
+fn deliver(t: &RThread, blocking: bool) -> Result<(), Signal> {
+    if UNINTERRUPTIBLE.get() {
+        return Ok(());
+    }
+    // OS signals are the main thread's alone, whoever they landed on.
+    if t.is_main() && crate::builtins::signal::queued() {
+        crate::builtins::signal::deliver()?;
+    }
+    let taken = {
+        let mut ints = t.interrupts.lock();
+        ints.due(blocking).and_then(|at| ints.queue.remove(at))
+    };
+    let Some(p) = taken else { return Ok(()) };
+    crate::gvl::note_consumed();
+    match p {
+        Pending::Kill => Err(begin_dying(t)),
+        Pending::Raise(exc) => {
+            // Ruby makes the exception twice, once where `#raise` was called
+            // and once where it lands, and a class with its own `#exception`
+            // can tell.
+            let exc = crate::dispatch::send_value(&exc, Symbol::intern("exception"), &[], None)?;
+            // Here and not where `#raise` was called: the trace is the
+            // target's.
+            crate::builtins::exception::attach_backtrace(&exc);
+            Err(Signal::Raise(exc))
+        }
+    }
+}
+
+/// Whether [`check_interrupt`] would unwind -- what a wait asks before it
+/// leaves its list for one.
+pub(super) fn interrupt_deliverable() -> bool {
+    !UNINTERRUPTIBLE.get()
+        && current_thread_opt().is_some_and(|t| {
+            t.interrupts.lock().due(true).is_some()
+                || (t.is_main() && crate::builtins::signal::queued())
+        })
 }
 
 /// Wake the main thread if it is parked, for the signal waker. Answers whether
 /// it is inside a blocking primitive, where a system call may need
-/// interrupting too. `try_lock` because the lock's holder is awake.
+/// interrupting too. `try_lock` because a lock's holder is awake.
 pub(crate) fn wake_main_if_blocked() -> bool {
-    let Some(t) = MAIN_THREAD.get() else {
+    let Some(t) = MAIN_THREAD.try_lock().and_then(|m| m.clone()) else {
         return false;
     };
-    if !thread_is_asleep(t) {
+    if !thread_is_asleep(&t) {
         return false;
     }
     if let Some(ctx) = t.ctx.try_lock().and_then(|c| c.clone()) {
@@ -618,15 +927,129 @@ pub(crate) fn wake_main_if_blocked() -> bool {
     true
 }
 
-/// `Thread#pending_interrupt?` -- whether an asynchronous `#raise`/`#kill` is
-/// queued for `t` and has not reached a checkpoint yet.
-pub fn thread_pending_interrupt(t: &RThread) -> bool {
-    t.interrupt.lock().is_some()
+/// Run `f` with no interrupt delivered to this thread.
+pub(super) fn masked<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            UNINTERRUPTIBLE.set(self.0);
+        }
+    }
+    let _restore = Restore(UNINTERRUPTIBLE.replace(true));
+    f()
 }
 
-/// `Thread.pending_interrupt?` -- the same question about the caller.
-pub fn current_pending_interrupt() -> bool {
-    interrupt_pending()
+/// `Thread.handle_interrupt(mask) { ... }`. Both edges are delivery points:
+/// the entry for what the new mask makes immediate, the exit for what it held
+/// back.
+pub fn with_interrupt_mask(
+    mask: Vec<(RubyValue, Timing)>,
+    body: impl FnOnce() -> Result<RubyValue, Signal>,
+) -> Result<RubyValue, Signal> {
+    let Some(t) = current_thread_opt() else {
+        return body();
+    };
+    t.interrupts.lock().masks.push(mask);
+    let result = match deliver(&t, false) {
+        Ok(()) => body(),
+        Err(sig) => Err(sig),
+    };
+    t.interrupts.lock().masks.pop();
+    // A kill already unwinding is not replaced by a raise that was waiting.
+    match &result {
+        Err(sig) if is_kill(sig) => {}
+        _ => deliver(&t, false)?,
+    }
+    result
+}
+
+/// `(file, line, label)` rows, innermost first.
+pub type Trace = Vec<(&'static str, u32, &'static str)>;
+
+/// Where `t` is right now, for `#backtrace`. A thread's frames are its own to
+/// read, so another thread asks for them and the target answers at its next
+/// checkpoint; one asleep in a wait is woken to answer and goes back to it.
+/// `None` for a thread that has ended.
+///
+/// A thread inside a blocking SYSCALL reaches no checkpoint, so after a moment
+/// the answer is an empty trace, where ruby -- whose GVL lets it read a
+/// stopped thread's stack -- names the call.
+pub fn trace_of(t: &RThread) -> Option<Trace> {
+    if is_current_thread(t) {
+        return Some(crate::frames::caller_frames(0));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    {
+        // Under the lock `finish` drains the list with, so a request is
+        // either answered or dropped, never left behind.
+        let life = t.life.lock();
+        let going = life.outcome.is_some() || t.dying.load(Ordering::Relaxed);
+        if going || t.ctx.lock().is_none() {
+            return None;
+        }
+        t.trace_requests.lock().push(tx);
+        crate::gvl::note_posted();
+    }
+    if let Some(ctx) = &*t.ctx.lock() {
+        ctx.wake();
+    }
+    let slice = std::time::Duration::from_millis(1);
+    let patience = Instant::now() + std::time::Duration::from_millis(50);
+    loop {
+        match crate::gvl::process_gvl().without(|| rx.recv_timeout(slice)) {
+            Ok(trace) => return Some(trace),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        // Two threads may be asking each other.
+        crate::service_interrupts();
+        if Instant::now() > patience && t.blocking.load(Ordering::Relaxed) > 0 {
+            return Some(Vec::new());
+        }
+    }
+}
+
+/// The target's half of [`trace_of`].
+pub(crate) fn answer_trace_requests() {
+    let Some(t) = current_thread_opt() else {
+        return;
+    };
+    let asked = std::mem::take(&mut *t.trace_requests.lock());
+    if asked.is_empty() {
+        return;
+    }
+    let trace = crate::frames::caller_frames(0);
+    for tx in asked {
+        crate::gvl::note_consumed();
+        // One that gave up has dropped its end.
+        let _ = tx.send(trace.clone());
+    }
+}
+
+/// `Thread#group` -- nil once the thread has ended.
+pub fn thread_group(t: &RThread) -> Option<RubyValue> {
+    if !thread_alive(t) {
+        return None;
+    }
+    let group = t.group.lock().clone();
+    Some(group.unwrap_or_else(crate::builtins::thread_group::default_group))
+}
+
+pub fn thread_set_group(t: &RThread, group: RubyValue) {
+    *t.group.lock() = Some(group);
+}
+
+/// `Thread#pending_interrupt?(error = nil)` -- whether an asynchronous
+/// `#raise`/`#kill` is queued for `t`, and of `class` when one is named.
+pub fn thread_pending_interrupt(t: &RThread, class: Option<zeo_abi::ClassId>) -> bool {
+    let ints = t.interrupts.lock();
+    match class {
+        None => !ints.queue.is_empty(),
+        Some(c) => ints
+            .queue
+            .iter()
+            .any(|p| crate::dispatch::is_a(pending_class(p), c)),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -640,13 +1063,13 @@ pub fn thread_priority(t: &RThread) -> i64 {
 /// `Thread#priority=` -- stored, never acted on. Every thread here is a real
 /// OS thread scheduled by the kernel, and CRuby's own priority is advisory on
 /// the same platforms, so recording the number is the whole honest behavior.
+/// The range is ruby's.
 pub fn thread_set_priority(t: &RThread, v: i64) {
-    t.priority.store(v, Ordering::Relaxed);
+    t.priority.store(v.clamp(-3, 3), Ordering::Relaxed);
 }
 
 /// `Thread.stop` -- park the caller until someone calls `#wakeup`/`#run` on
-/// it. The park is the same interruptible sleep `Kernel#sleep` uses, so a
-/// `#kill`/`#raise` still reaches a stopped thread.
+/// it. A `#kill`/`#raise` still reaches a stopped thread.
 pub fn thread_stop_current() -> Result<RubyValue, Signal> {
     // CRuby's `rb_thread_alone()` check, and NOT a deadlock verdict: only
     // another thread can call `#wakeup`, so with no other thread there is
@@ -658,32 +1081,28 @@ pub fn thread_stop_current() -> Result<RubyValue, Signal> {
             "stopping only thread\n\tnote: use sleep to stop forever".to_string(),
         ));
     }
-    let t = CURRENT
-        .with(|c| c.lock().clone())
-        .unwrap_or_else(main_thread);
-    let ctx = crate::gvl::install_ctx();
-    register_current_ctx(&ctx);
-    t.stopped.store(true, Ordering::Relaxed);
-    // A wake can arrive before the park starts (the flag inside `ThreadCtx`
-    // is what keeps it from being lost), so loop on our own flag rather than
-    // on the sleep's return.
-    while t.stopped.load(Ordering::Relaxed) {
-        // Before parking, for the reason `sleep_impl` documents: an interrupt
-        // posted while this thread was starting up found no ctx to wake.
-        crate::blocking_checkpoint()?;
-        crate::gvl::without_gvl(|| ctx.sleep(None));
-    }
+    park(&Waiter::here(), None, WaitKind::OnThreads);
+    check_interrupt()?;
     Ok(RubyValue::Nil)
 }
 
-/// `Thread#wakeup` -- clear the stop flag and wake the target. `Err` when the
-/// thread is already dead, which CRuby reports as a `ThreadError`.
+/// `Kernel#sleep`: until the deadline, or until `#wakeup` ends it early.
+pub fn thread_sleep(deadline: Option<Instant>) -> Result<(), Signal> {
+    park(&Waiter::here(), deadline, WaitKind::Free);
+    check_interrupt()
+}
+
+/// `Thread#wakeup` -- end the wait the target is in. A `Queue#pop` or a
+/// `Mutex#lock` finds nothing changed and waits again; a `sleep` or a
+/// `Thread.stop` is over. `Err` when the thread is already dead, which CRuby
+/// reports as a `ThreadError`.
 pub fn thread_wakeup(t: &RThread) -> Result<(), &'static str> {
     if !thread_alive(t) {
         return Err("killed thread");
     }
-    t.stopped.store(false, Ordering::Relaxed);
-    wake_target(t);
+    if let Some((w, _)) = t.parks.lock().last() {
+        w.wake();
+    }
     Ok(())
 }
 
@@ -697,13 +1116,6 @@ pub fn thread_is_stopped(t: &RThread) -> bool {
 /// can read, so it is recorded at start. `None` before that and for a thread
 /// that has finished, matching CRuby's nil.
 pub fn thread_native_id(t: &RThread) -> Option<u64> {
-    if t.is_main {
-        // Main never runs `thread_new`'s prologue; fill it in on first ask,
-        // which is necessarily from main itself when it is the live thread.
-        let _ = t
-            .native_id
-            .compare_exchange(0, native_id(), Ordering::Relaxed, Ordering::Relaxed);
-    }
     if !thread_alive(t) {
         return None;
     }
@@ -729,9 +1141,8 @@ fn native_id() -> u64 {
     }
 }
 
-/// `Thread.ignore_deadlock` -- stored, and nothing reads it: zeo runs real OS
-/// threads with no deadlock detector to switch off, so a program that sets it
-/// gets exactly the behavior it asked for.
+/// `Thread.ignore_deadlock` -- set, the verdict in [`super::wait`] is never
+/// raised.
 static IGNORE_DEADLOCK: AtomicBool = AtomicBool::new(false);
 
 pub fn ignore_deadlock() -> bool {
@@ -748,28 +1159,37 @@ pub fn thread_local_fetch(t: &RThread, key: Symbol) -> Option<RubyValue> {
     locals_of(t).lock().get(&key).cloned()
 }
 
-/// `Thread#status` -- "run" while alive, `false` after a clean finish, `nil`
-/// after one that ended in an exception. (We can only observe the exit code
-/// once the outcome is cached, i.e. after a `join`; before that a finished
-/// thread still reads "run", since the outcome isn't observable until
-/// joined.)
+/// `Thread#status` -- "run", "sleep" or "aborting" while alive, `false` after
+/// a clean finish or a kill, `nil` after one that ended in an exception.
 pub fn thread_status(t: &RThread) -> RubyValue {
-    // The main thread reads its state like any other: CRuby reports a main
-    // blocked on a Queue or a `sleep` as "sleep" too.
-    reap_if_finished(t);
-    match &*t.state.lock() {
-        Some(ThreadState::Running(_)) | None => {
-            // A thread parked in `Thread.stop`, or inside a blocking
-            // primitive, reports "sleep" -- CRuby's `THREAD_STOPPED` /
-            // `THREAD_STOPPED_FOREVER` both do.
-            let word = match thread_is_asleep(t) {
-                true => "sleep",
-                false => "run",
-            };
-            RubyValue::Str(crate::string_new(word.to_string()))
-        }
-        Some(ThreadState::Done(Ok(_))) => RubyValue::Bool(false),
-        Some(ThreadState::Done(Err(_))) => RubyValue::Nil,
+    match &t.life.lock().outcome {
+        Some(Outcome::Ended(Ok(_))) => return RubyValue::Bool(false),
+        Some(_) => return RubyValue::Nil,
+        None => {}
+    }
+    let word = match thread_state_word(t) {
+        "sleep_forever" => "sleep",
+        word => word,
+    };
+    RubyValue::Str(crate::string_new(word.to_string()))
+}
+
+/// The word `#inspect` ends with, which tells more than `#status` does.
+fn thread_state_word(t: &RThread) -> &'static str {
+    if !thread_alive(t) {
+        return "dead";
+    }
+    match t.parks.lock().last() {
+        Some((_, WaitKind::OnThreads)) => return "sleep_forever",
+        Some((_, WaitKind::Free)) => return "sleep",
+        None => {}
+    }
+    if t.blocking.load(Ordering::Relaxed) > 0 {
+        return "sleep";
+    }
+    match t.dying.load(Ordering::Relaxed) {
+        true => "aborting",
+        false => "run",
     }
 }
 
@@ -784,61 +1204,32 @@ pub fn thread_set_name(t: &RThread, name: Option<String>) {
     *t.name.lock() = name;
 }
 
-/// `Thread#inspect` -- `#<Thread:0xADDR file:line status>`, CRuby's shape,
-/// including the `Thread.new` call site (the main thread has none). Shared
-/// with the at-termination report, which names the thread the same way.
-///
-/// `status` is the caller's word rather than [`thread_alive`]'s, because a
-/// thread reporting its OWN uncaught exception is plainly still running even
-/// though its state cell may not hold the join handle yet -- `Thread.new`
-/// fills that in after `spawn` returns, which the body can outrun.
-pub fn thread_inspect(t: &RThread, status: &str) -> String {
+/// `Thread#inspect` -- `#<Thread:0xADDR@name file:line status>`, CRuby's
+/// shape, including the `Thread.new` call site (the main thread has none).
+/// Shared with the at-termination report, which names the thread the same way.
+pub fn thread_inspect(t: &RThread) -> String {
+    let class = crate::dispatch::class_name(thread_class_id(t));
+    let class = class.as_deref().unwrap_or("Thread");
     let addr = Arc::as_ptr(t) as usize;
+    let name = t
+        .name
+        .lock()
+        .as_ref()
+        .map_or_else(String::new, |n| format!("@{n}"));
     let origin = thread_origin(t).map_or_else(String::new, |o| format!(" {o}"));
-    format!("#<Thread:0x{addr:016x}{origin} {status}>")
+    let status = thread_state_word(t);
+    format!("#<{class}:0x{addr:016x}{name}{origin} {status}>")
 }
 
-/// CRuby reports a thread that dies of an uncaught exception to stderr as it
-/// terminates -- the thread's own `#inspect`, then the ordinary uncaught
-/// report -- unless `report_on_exception` is off for it. This happens whether
-/// or not anyone later joins: a `#join` re-raise and this report are separate
-/// mechanisms, and a program can see both.
-///
-/// A `SystemExit` is not a failure of the thread at all: `exit` ends the
-/// PROGRAM from wherever it is called, so it goes to the main thread to unwind
-/// from there, and nothing is reported.
-fn report_terminated(t: &RThread, exc: &RubyValue) {
-    if !t.is_main && crate::builtins::kernel::system_exit_status(exc).is_some() {
-        thread_raise(&main_thread(), exc.clone());
-        return;
-    }
-    if t.report_on_exception.load(Ordering::Relaxed) {
-        let preamble = format!(
-            "{} terminated with exception (report_on_exception is true):",
-            thread_inspect(t, "run")
-        );
-        crate::builtins::exception::report_exception(exc, Some(&preamble));
-    }
-    // `abort_on_exception` is the separate, louder flag: CRuby carries the
-    // exception into the MAIN thread, which then dies of it. There is no main
-    // thread to re-raise into from here, so the effect is produced directly --
-    // the ordinary uncaught report, `at_exit` handlers, exit 1 -- which is
-    // what the main thread's own death would have printed and returned.
-    if t.abort_on_exception.load(Ordering::Relaxed)
-        || (ABORT_ON_EXCEPTION.load(Ordering::Relaxed) && !t.is_main)
-    {
-        if !t.report_on_exception.load(Ordering::Relaxed) {
-            crate::builtins::exception::report_exception(exc, None);
-        }
-        crate::run_at_exit(Some(exc.clone()));
-        std::process::exit(1);
-    }
+/// Whether the thread was given a body.
+pub fn thread_started(t: &RThread) -> bool {
+    t.started.load(Ordering::Relaxed)
 }
 
 /// The `Thread.new` call site (`file:line`) that `#inspect` shows. `None` for
 /// the main thread.
 pub fn thread_origin(t: &RThread) -> Option<String> {
-    t.origin.clone()
+    t.origin.get().cloned()
 }
 
 pub fn thread_report_on_exception(t: &RThread) -> bool {
@@ -880,7 +1271,11 @@ pub fn thread_local_get(t: &RThread, key: Symbol) -> RubyValue {
 }
 
 pub fn thread_local_set(t: &RThread, key: Symbol, value: RubyValue) {
-    locals_of(t).lock().insert(key, value);
+    match value.is_nil() {
+        // CRuby deletes the slot, so `key?` turns false again.
+        true => locals_of(t).lock().remove(&key),
+        false => locals_of(t).lock().insert(key, value),
+    };
 }
 
 pub fn thread_local_key(t: &RThread, key: Symbol) -> bool {
@@ -900,7 +1295,11 @@ pub fn thread_variable_get(t: &RThread, key: Symbol) -> RubyValue {
 }
 
 pub fn thread_variable_set(t: &RThread, key: Symbol, value: RubyValue) {
-    t.tvars.lock().insert(key, value);
+    match value.is_nil() {
+        // CRuby deletes the slot, so `thread_variable?` turns false again.
+        true => t.tvars.lock().remove(&key),
+        false => t.tvars.lock().insert(key, value),
+    };
 }
 
 pub fn thread_variable_key(t: &RThread, key: Symbol) -> bool {
@@ -915,667 +1314,95 @@ pub fn thread_variable_keys(t: &RThread) -> Vec<RubyValue> {
         .collect()
 }
 
+/// Waits until the thread has ended, or answers `false` at the deadline.
+fn wait_for_end(t: &RThread, deadline: Option<Instant>) -> Result<bool, Signal> {
+    let mut life = t.life.lock();
+    while life.outcome.is_none() {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return Ok(false);
+        }
+        let w = life.joiners.enter();
+        drop(life);
+        let kind = match deadline {
+            Some(_) => WaitKind::Free,
+            None => WaitKind::OnThreads,
+        };
+        let parked = park(&w, deadline, kind);
+        life = t.life.lock();
+        life.joiners.leave(&w);
+        if parked == Parked::Interrupted {
+            drop(life);
+            check_interrupt()?;
+            life = t.life.lock();
+        }
+    }
+    drop(life);
+    // A thread that ends by raising here queues that before it wakes its
+    // joiners: `SystemExit` arrives once, not again after this returns.
+    check_interrupt()?;
+    // The OS thread is past everything a program can see. Collecting it here
+    // means its thread-locals are released before the joiner goes on.
+    let handle = t.handle.lock().take();
+    if let Some(handle) = handle {
+        let _ = handle.join();
+    }
+    Ok(true)
+}
+
 /// Blocks until the thread finishes, then returns its stored outcome --
 /// `Err(Signal)` re-raises in the CALLER, CRuby's `thread_join` semantics.
 /// A Rust PANIC inside the thread propagates here with its original
 /// payload (same whole-process posture as every other runtime panic).
-/// `join` and `value` share this; only what the codegen arm does with the
+/// `join` and `value` share this; only what the caller does with the
 /// `Ok` differs (`join` -> the thread itself, `value` -> the block's
 /// result).
 pub fn thread_outcome(t: &RThread) -> Result<RubyValue, Signal> {
-    // Take the handle OUT of the lock before joining: a concurrent joiner
-    // must be able to lock the state slot while we block in join.
-    let taken = t.state.lock().take();
-    match taken {
-        Some(ThreadState::Running(handle)) => {
-            // The joiner must not sit on an ARMED Gvl across the blocking
-            // join -- the target needs it to finish (the release is free
-            // when the Gvl is disabled, the default).
-            let joined = crate::gvl::without_gvl(|| handle.join());
-            let outcome = match joined {
-                Ok(result) => result,
-                Err(panic_payload) => std::panic::resume_unwind(panic_payload),
-            };
-            *t.state.lock() = Some(ThreadState::Done(outcome.clone()));
-            outcome
-        }
-        Some(ThreadState::Done(outcome)) => {
-            *t.state.lock() = Some(ThreadState::Done(outcome.clone()));
-            outcome
-        }
-        // Another coroutine is currently INSIDE `handle.join()` for this
-        // same thread (it took the handle; the state slot is empty until it
-        // stores `Done`). CRuby lets every joiner wait and hand each the
-        // same outcome -- poll for the first joiner's stored result, the
-        // same 2ms cadence the queue waits use. (If the target PANICKED,
-        // the first joiner re-threw and the process is already dying;
-        // spinning here briefly is moot.)
-        None => loop {
-            if let Some(ThreadState::Done(outcome)) = &*t.state.lock() {
-                return outcome.clone();
-            }
-            crate::gvl::process_gvl()
-                .without(|| std::thread::sleep(std::time::Duration::from_millis(2)));
-        },
+    refuse_join(t)?;
+    wait_for_end(t, None)?;
+    stored_outcome(t)
+}
+
+fn stored_outcome(t: &RThread) -> Result<RubyValue, Signal> {
+    let payload = match &mut t.life.lock().outcome {
+        Some(Outcome::Ended(result)) => return result.clone(),
+        Some(Outcome::Panicked(payload)) => payload.take(),
+        None => return Ok(RubyValue::Nil),
+    };
+    match payload {
+        Some(payload) => std::panic::resume_unwind(payload),
+        None => panic!("a joined Ruby thread had panicked"),
     }
+}
+
+/// Joining YOURSELF is a `ThreadError`, not a wait: nobody is left to finish
+/// the thread being waited on. The main thread ends only with the program, so
+/// joining it is refused for the same reason.
+fn refuse_join(t: &RThread) -> Result<(), Signal> {
+    let who = match (is_current_thread(t), t.is_main()) {
+        (true, _) => "current",
+        (_, true) => "main",
+        _ => return Ok(()),
+    };
+    Err(crate::dispatch::raise_error(
+        "ThreadError",
+        format!("Target thread must not be {who} thread"),
+    ))
 }
 
 /// `Thread#join(limit = nil)`.
 ///
 /// `Ok(false)` = the limit expired with the thread still running, which is
-/// CRuby's `nil` return. A finished thread re-raises whatever it stored,
-/// through `thread_outcome`.
-///
-/// Joining YOURSELF is a `ThreadError`, not a wait: nobody is left to
-/// finish the thread being waited on, and `Thread.main.join` from the main
-/// thread is the same statement said differently. A wait would park forever.
-pub fn thread_join(t: &RThread, limit: Option<std::time::Duration>) -> Result<bool, Signal> {
-    if is_current_thread(t) {
-        return Err(crate::dispatch::raise_error(
-            "ThreadError",
-            "Target thread must not be current thread".to_string(),
-        ));
+/// CRuby's `nil` return. A finished thread re-raises whatever it stored.
+pub fn thread_join(t: &RThread, deadline: Option<Instant>) -> Result<bool, Signal> {
+    refuse_join(t)?;
+    if !wait_for_end(t, deadline)? {
+        return Ok(false);
     }
-    let Some(limit) = limit else {
-        // `pthread_join` cannot be interrupted, so the wait for a thread that
-        // is still running polls, and only the reaping below joins. Without
-        // it a main thread in `workers.each(&:join)` never saw a signal.
-        let mut slice = std::time::Duration::from_micros(20);
-        while !thread_finished(t) && t.state.lock().is_some() {
-            check_interrupt()?;
-            crate::gvl::without_gvl(|| std::thread::sleep(slice));
-            slice = (slice * 2).min(std::time::Duration::from_micros(500));
-        }
-        // The thread may have ended by sending this one an exception -- `exit`
-        // does -- which is then the same one the outcome holds.
-        check_interrupt()?;
-        thread_outcome(t)?;
-        return Ok(true);
-    };
-    // A limited join polls rather than blocking: the outcome has to be
-    // re-raised the moment it exists, and the deadline has to be honoured
-    // even when it never does.
-    let deadline = std::time::Instant::now() + limit;
-    loop {
-        // `thread_alive` is the wrong test here: the state stays `Running`
-        // until somebody CONSUMES the handle, so a finished thread still
-        // reads alive and every limited join answered nil.
-        if thread_finished(t) {
-            check_interrupt()?;
-            thread_outcome(t)?;
-            return Ok(true);
-        }
-        if std::time::Instant::now() >= deadline {
-            return Ok(false);
-        }
-        check_interrupt()?;
-        let slice = std::time::Duration::from_millis(1)
-            .min(deadline.saturating_duration_since(std::time::Instant::now()));
-        crate::gvl::without_gvl(|| std::thread::sleep(slice));
-    }
+    stored_outcome(t)?;
+    Ok(true)
 }
 
-/// Whether the thread's body has RUN OUT, which `thread_alive` cannot
-/// answer: the state stays `Running` until a joiner consumes the handle, so
-/// a thread that has finished still reads alive there.
-fn thread_finished(t: &RThread) -> bool {
-    match &*t.state.lock() {
-        Some(ThreadState::Done(_)) => true,
-        Some(ThreadState::Running(h)) => h.is_finished(),
-        // Another joiner holds the handle and will store `Done`; that
-        // joiner's own wait is what decides.
-        None => false,
-    }
-}
-
-/// Whether the thread is still running (`Thread#alive?`) -- a peek at the
-/// state that, unlike `thread_outcome`, never joins or consumes the handle.
+/// Whether the thread is still running (`Thread#alive?`).
 pub fn thread_alive(t: &RThread) -> bool {
-    reap_if_finished(t);
-    t.is_main || matches!(&*t.state.lock(), Some(ThreadState::Running(_)))
-}
-
-/// Cache a finished thread's outcome WITHOUT blocking, so `#status` and
-/// `#alive?` can answer for a thread nobody has joined.
-///
-/// CRuby has no join handle: a thread marks itself dead as it exits, and
-/// every observer sees that at once. zeo only learned the outcome at the
-/// `join`, so a thread killed by `#raise` read "run" and `alive?` true for
-/// the rest of the program.
-fn reap_if_finished(t: &RThread) {
-    let mut slot = t.state.lock();
-    if !matches!(&*slot, Some(ThreadState::Running(h)) if h.is_finished()) {
-        return;
-    }
-    let Some(ThreadState::Running(handle)) = slot.take() else {
-        return;
-    };
-    // `is_finished` just said the OS thread is done, so this cannot block.
-    match handle.join() {
-        Ok(outcome) => *slot = Some(ThreadState::Done(outcome)),
-        // Same whole-process posture as `thread_outcome`: a Rust panic in a
-        // thread body propagates with its original payload.
-        Err(payload) => {
-            drop(slot);
-            std::panic::resume_unwind(payload)
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Mutex
-// ---------------------------------------------------------------------------
-
-pub struct MutexData {
-    /// `Some(execution_id)` while held. The one cell both the CRuby error
-    /// semantics (owner identity) and the blocking handoff key off --
-    /// waiters park on `freed` until it reads `None`.
-    owner: PlMutex<Option<u64>>,
-    freed: parking_lot::Condvar,
-    /// `.frozen?` state -- flag-only (CRuby allows locking a frozen Mutex,
-    /// oracle-verified).
-    frozen: AtomicBool,
-}
-
-pub type RMutex = Arc<MutexData>;
-
-impl MutexData {
-    /// `Mutex#frozen?` -- see the `frozen` field.
-    pub fn is_frozen(&self) -> bool {
-        self.frozen.load(Ordering::Relaxed)
-    }
-
-    /// `Mutex#freeze`'s storage half; repeat calls are harmless no-ops.
-    pub fn set_frozen(&self) {
-        self.frozen.store(true, Ordering::Relaxed);
-    }
-}
-
-pub fn mutex_new() -> RubyValue {
-    RubyValue::Mutex(Arc::new(MutexData {
-        owner: PlMutex::new(None),
-        freed: parking_lot::Condvar::new(),
-        frozen: AtomicBool::new(false),
-    }))
-}
-
-/// Why a blocking primitive gave up.
-///
-/// The runtime carries the REASON and the row builds the exception -- the
-/// split every other primitive here already makes, and the reason these
-/// stay testable without a registry installed.
-#[derive(Debug, PartialEq, Eq)]
-pub enum WaitFailure {
-    /// CRuby's `ThreadError`, with its exact text.
-    Thread(&'static str),
-    /// CRuby's `ClosedQueueError`.
-    Closed,
-    /// Nothing left running could end this wait -- CRuby's `fatal`.
-    Deadlock,
-}
-
-impl WaitFailure {
-    #[must_use]
-    pub fn signal(self) -> Signal {
-        match self {
-            WaitFailure::Thread(msg) => {
-                crate::dispatch::raise_error("ThreadError", msg.to_string())
-            }
-            WaitFailure::Closed => {
-                crate::dispatch::raise_error("ClosedQueueError", "queue closed".to_string())
-            }
-            WaitFailure::Deadlock => crate::gvl::deadlock::signal(),
-        }
-    }
-}
-
-/// A `ThreadError` on recursive locking, and CRuby's `fatal` when nothing
-/// left running could ever unlock it.
-pub fn mutex_lock(m: &RMutex) -> Result<(), WaitFailure> {
-    let me = execution_id();
-    // The whole potentially-blocking section runs with an armed Gvl
-    // released (free otherwise) -- a waiter holding the scheduling lock
-    // would starve the very owner it waits on. The recursive-lock check
-    // lives inside so the read and the park see one consistent owner.
-    crate::gvl::without_gvl_awake(|| {
-        let mut owner = m.owner.lock();
-        if *owner == Some(me) {
-            return Err(WaitFailure::Thread("deadlock; recursive locking"));
-        }
-        // The uncontended path is straight-line and builds nothing: a lock
-        // that is free must not pay for a wait it never enters.
-        if owner.is_none() {
-            *owner = Some(me);
-            return Ok(());
-        }
-        let wait = crate::gvl::deadlock::SupervisedWait::enter();
-        let _asleep = block_guard();
-        while owner.is_some() {
-            if !wait.slice(&m.freed, &mut owner) {
-                return Err(WaitFailure::Deadlock);
-            }
-        }
-        *owner = Some(me);
-        Ok(())
-    })
-}
-
-pub fn mutex_unlock(m: &RMutex) -> Result<(), &'static str> {
-    let me = execution_id();
-    let mut owner = m.owner.lock();
-    match *owner {
-        None => return Err("Attempt to unlock a mutex which is not locked"),
-        Some(o) if o != me => {
-            return Err("Attempt to unlock a mutex which is locked by another thread/fiber");
-        }
-        Some(_) => {}
-    }
-    *owner = None;
-    drop(owner);
-    crate::gvl::deadlock::note_progress();
-    m.freed.notify_one();
-    Ok(())
-}
-
-pub fn mutex_locked(m: &RMutex) -> bool {
-    m.owner.lock().is_some()
-}
-
-/// `Mutex#try_lock` -- acquire without blocking. `true` if the lock was free
-/// and is now ours; `false` if it was already held (by anyone, including
-/// ourselves -- CRuby never deadlocks on a recursive `try_lock`).
-pub fn mutex_try_lock(m: &RMutex) -> bool {
-    let me = execution_id();
-    let mut owner = m.owner.lock();
-    match *owner {
-        None => {
-            *owner = Some(me);
-            true
-        }
-        Some(_) => false,
-    }
-}
-
-pub fn mutex_owned(m: &RMutex) -> bool {
-    *m.owner.lock() == Some(execution_id())
-}
-
-// ---------------------------------------------------------------------------
-// Queue
-// ---------------------------------------------------------------------------
-
-struct QueueInner {
-    items: VecDeque<RubyValue>,
-    closed: bool,
-    /// False for the blank `Queue.allocate` answers. Ruby refuses `push`,
-    /// `pop`, `size` and `clear` on one; a `SizedQueue` blank additionally
-    /// has a bound of 0, so letting `push` through does not answer wrongly --
-    /// it BLOCKS forever waiting for room that cannot arrive.
-    initialized: bool,
-    /// `Some(n)` for a `SizedQueue` -- `push` back-pressures at `n` items.
-    /// `None` for an unbounded `Queue`. Mutable via `SizedQueue#max=`.
-    max: Option<usize>,
-}
-
-pub struct QueueData {
-    inner: PlMutex<QueueInner>,
-    not_empty: parking_lot::Condvar,
-    /// Wakes a `push` back-pressured on a full `SizedQueue` after a `pop`
-    /// frees a slot.
-    not_full: parking_lot::Condvar,
-    /// How many threads are parked in `pop` (or, for a full `SizedQueue`, in
-    /// `push`) right now -- what `#num_waiting` reports.
-    waiting: std::sync::atomic::AtomicUsize,
-    /// Whether this value is a `SizedQueue` (vs a plain `Queue`) -- fixed at
-    /// construction, so `class_id` reads it lock-free. Distinct from `max`,
-    /// which is the (mutable) bound: the class never changes even if `max=`
-    /// does.
-    is_sized: bool,
-}
-
-pub type RQueue = Arc<QueueData>;
-
-/// Whether a queue value is a `SizedQueue` -- drives `RubyValue::class_id`.
-pub fn queue_is_sized(q: &RQueue) -> bool {
-    q.is_sized
-}
-
-fn queue_with(max: Option<usize>, is_sized: bool) -> RubyValue {
-    RubyValue::Queue(Arc::new(QueueData {
-        inner: PlMutex::new(QueueInner {
-            items: VecDeque::new(),
-            closed: false,
-            initialized: true,
-            max,
-        }),
-        not_empty: parking_lot::Condvar::new(),
-        not_full: parking_lot::Condvar::new(),
-        waiting: std::sync::atomic::AtomicUsize::new(0),
-        is_sized,
-    }))
-}
-
-pub fn queue_new() -> RubyValue {
-    queue_with(None, false)
-}
-
-/// `Queue.allocate` / `SizedQueue.allocate` -- a queue no `initialize` has
-/// seeded. `queue_is_initialized` is the read side.
-pub fn queue_uninit(is_sized: bool) -> RubyValue {
-    let q = queue_with(is_sized.then_some(0), is_sized);
-    if let RubyValue::Queue(inner) = &q {
-        inner.inner.lock().initialized = false;
-    }
-    q
-}
-
-/// Whether an `initialize` has seeded this queue -- false only for the blank
-/// `allocate` answers.
-pub fn queue_is_initialized(q: &RQueue) -> bool {
-    q.inner.lock().initialized
-}
-
-/// `Queue#initialize`'s half of the seed, so a blank becomes usable.
-pub fn queue_mark_initialized(q: &RQueue) {
-    q.inner.lock().initialized = true;
-}
-
-/// `SizedQueue.new(n)` -- a bounded queue whose `push` blocks once `n`
-/// items are enqueued, until a `pop` frees a slot.
-pub fn sized_queue_new(n: i64) -> RubyValue {
-    queue_with(Some(n.max(0) as usize), true)
-}
-
-/// `SizedQueue#max` -- the current bound (`None` for an unbounded `Queue`).
-pub fn queue_max(q: &RQueue) -> Option<i64> {
-    q.inner.lock().max.map(|m| m as i64)
-}
-
-/// `SizedQueue#max=` -- raise or lower the bound; a raised bound wakes any
-/// back-pressured pushers.
-pub fn queue_set_max(q: &RQueue, n: i64) {
-    let mut inner = q.inner.lock();
-    inner.max = Some(n.max(0) as usize);
-    drop(inner);
-    crate::gvl::deadlock::note_progress();
-    q.not_full.notify_all();
-}
-
-/// `Err` = `ClosedQueueError` for a closed queue, or CRuby's `fatal` when a
-/// `SizedQueue`'s back-pressure can never be relieved.
-pub fn queue_push(q: &RQueue, value: RubyValue) -> Result<(), WaitFailure> {
-    // The WHOLE lock-wait-store section runs with an armed Gvl released
-    // (plain call-through otherwise). The release must wrap the queue's
-    // own mutex region, not sit inside it: re-acquiring the Gvl while
-    // still holding the queue guard inverts lock order against a holder
-    // trying to lock this same queue -- the armed-mode gate found exactly
-    // that deadlock on the SizedQueue back-pressure tests.
-    crate::gvl::without_gvl_awake(|| queue_push_locked(q, value))
-}
-
-fn queue_push_locked(q: &RQueue, value: RubyValue) -> Result<(), WaitFailure> {
-    let mut inner = q.inner.lock();
-    // Built lazily: an unbounded queue, or one with room, never blocks and
-    // must not pay for the registration.
-    let mut wait: Option<crate::gvl::deadlock::SupervisedWait> = None;
-    let mut asleep: Option<BlockGuard> = None;
-    loop {
-        if inner.closed {
-            return Err(WaitFailure::Closed);
-        }
-        // A `SizedQueue` at capacity back-pressures until a `pop` frees a
-        // slot; an unbounded `Queue` (`max` = None) never waits.
-        match inner.max {
-            Some(m) if inner.items.len() >= m => {
-                let w = wait.get_or_insert_with(crate::gvl::deadlock::SupervisedWait::enter);
-                asleep.get_or_insert_with(block_guard);
-                q.waiting.fetch_add(1, Ordering::Relaxed);
-                // Supervised: with every other thread blocked, no pop can
-                // free the slot this push waits for, and CRuby raises
-                // rather than hanging.
-                let progress = w.slice(&q.not_full, &mut inner);
-                q.waiting.fetch_sub(1, Ordering::Relaxed);
-                if !progress {
-                    return Err(WaitFailure::Deadlock);
-                }
-            }
-            _ => break,
-        }
-    }
-    inner.items.push_back(value);
-    crate::gvl::deadlock::note_progress();
-    q.not_empty.notify_one();
-    Ok(())
-}
-
-/// Blocks while empty and open; a CLOSED empty queue
-/// returns nil -- CRuby `thread_sync.c:1034`. This is an interruption
-/// CHECKPOINT: a `Thread#kill`/`#raise` on the blocked thread is delivered
-/// here (`Err(Signal)`), so the wait uses a short TIMEOUT and re-checks the
-/// interrupt each cycle (the killer doesn't own this condvar to notify it).
-pub fn queue_pop(q: &RQueue) -> Result<RubyValue, Signal> {
-    check_interrupt()?;
-    // Whole lock-wait-take section under one armed-Gvl release -- see
-    // `queue_push` for the lock-order rationale (the Gvl must never be
-    // re-acquired while the queue's own guard is held).
-    crate::gvl::without_gvl_awake(|| queue_pop_locked(q))
-}
-
-/// `Queue#pop(true)` -- take a queued value or raise, never wait.
-///
-/// An EMPTY queue is `ThreadError: queue empty` whether it is closed or
-/// not, which is the one place the non-blocking form differs from the
-/// blocking one (that answers nil for a closed empty queue).
-pub fn queue_pop_nonblock(q: &RQueue) -> Result<RubyValue, WaitFailure> {
-    check_interrupt().map_err(|_| WaitFailure::Thread("queue empty"))?;
-    let mut inner = q.inner.lock();
-    match inner.items.pop_front() {
-        Some(v) => {
-            crate::gvl::deadlock::note_progress();
-            q.not_full.notify_one();
-            Ok(v)
-        }
-        None => Err(WaitFailure::Thread("queue empty")),
-    }
-}
-
-/// `Queue#pop(timeout: n)` -- wait at most `limit`, then answer `None`.
-pub fn queue_pop_timeout(q: &RQueue, limit: Duration) -> Result<Option<RubyValue>, Signal> {
-    check_interrupt()?;
-    let deadline = std::time::Instant::now() + limit;
-    crate::gvl::without_gvl_awake(|| {
-        let mut inner = q.inner.lock();
-        let mut asleep: Option<BlockGuard> = None;
-        loop {
-            if let Some(v) = inner.items.pop_front() {
-                crate::gvl::deadlock::note_progress();
-                q.not_full.notify_one();
-                return Ok(Some(v));
-            }
-            if inner.closed {
-                return Ok(None);
-            }
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                return Ok(None);
-            }
-            asleep.get_or_insert_with(block_guard);
-            q.waiting.fetch_add(1, Ordering::Relaxed);
-            let slice = Duration::from_millis(2).min(deadline - now);
-            let _ = q.not_empty.wait_for(&mut inner, slice);
-            q.waiting.fetch_sub(1, Ordering::Relaxed);
-            if interrupt_pending() {
-                drop(inner);
-                check_interrupt()?;
-                inner = q.inner.lock();
-            }
-        }
-    })
-}
-
-fn queue_pop_locked(q: &RQueue) -> Result<RubyValue, Signal> {
-    // Only another Ruby thread can end this wait, so it counts toward the
-    // deadlock verdict for as long as it lasts.
-    let _waiting = crate::gvl::deadlock::Waiting::enter();
-    let mut inner = q.inner.lock();
-    let mut asleep: Option<BlockGuard> = None;
-    loop {
-        if let Some(v) = inner.items.pop_front() {
-            // A freed slot may unblock a `SizedQueue` pusher.
-            crate::gvl::deadlock::note_progress();
-            q.not_full.notify_one();
-            return Ok(v);
-        }
-        if inner.closed {
-            return Ok(RubyValue::Nil);
-        }
-        asleep.get_or_insert_with(block_guard);
-        q.waiting.fetch_add(1, Ordering::Relaxed);
-        let _ = q.not_empty.wait_for(&mut inner, Duration::from_millis(2));
-        q.waiting.fetch_sub(1, Ordering::Relaxed);
-        // Nobody left who could push: CRuby's `fatal`, not a hang.
-        if crate::gvl::deadlock::no_progress_possible() {
-            drop(inner);
-            return Err(crate::gvl::deadlock::signal());
-        }
-        // Deliver a pending kill/raise now that we're awake, dropping the lock
-        // first so the unwinding thread isn't holding the queue mutex.
-        if interrupt_pending() {
-            drop(inner);
-            check_interrupt()?;
-            // No interrupt after all (a spurious peek); re-acquire and continue.
-            inner = q.inner.lock();
-        }
-    }
-}
-
-/// `Queue#num_waiting` -- how many threads are parked in `pop` (or, for a full
-/// `SizedQueue`, in `push`) right now.
-pub fn queue_num_waiting(q: &RQueue) -> i64 {
-    q.waiting.load(Ordering::Relaxed) as i64
-}
-
-/// `Queue#clear` -- drop every queued element and let any back-pressured
-/// pusher through. Answers nothing; the caller returns the queue.
-pub fn queue_clear(q: &RQueue) {
-    q.inner.lock().items.clear();
-    crate::gvl::deadlock::note_progress();
-    q.not_full.notify_all();
-}
-
-pub fn queue_close(q: &RQueue) {
-    let mut inner = q.inner.lock();
-    inner.closed = true;
-    // Every parked popper must wake to observe closure (and drain or nil).
-    crate::gvl::deadlock::note_progress();
-    q.not_empty.notify_all();
-}
-
-pub fn queue_closed(q: &RQueue) -> bool {
-    q.inner.lock().closed
-}
-
-pub fn queue_len(q: &RQueue) -> i64 {
-    q.inner.lock().items.len() as i64
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn queue_rendezvous_and_close_semantics() {
-        let q_val = queue_new();
-        let RubyValue::Queue(q) = &q_val else {
-            panic!()
-        };
-        queue_push(q, RubyValue::Int(1)).unwrap();
-        queue_push(q, RubyValue::Int(2)).unwrap();
-        assert_eq!(queue_len(q), 2);
-        assert!(matches!(queue_pop(q), Ok(RubyValue::Int(1))));
-        queue_close(q);
-        assert!(
-            queue_push(q, RubyValue::Int(3)).is_err(),
-            "push to closed queue"
-        );
-        // Closed queues still DRAIN before returning nil.
-        assert!(matches!(queue_pop(q), Ok(RubyValue::Int(2))));
-        assert!(matches!(queue_pop(q), Ok(RubyValue::Nil)));
-    }
-
-    #[test]
-    fn mutex_error_semantics_match_cruby() {
-        let m_val = mutex_new();
-        let RubyValue::Mutex(m) = &m_val else {
-            panic!()
-        };
-        assert_eq!(
-            mutex_unlock(m).unwrap_err(),
-            "Attempt to unlock a mutex which is not locked"
-        );
-        mutex_lock(m).unwrap();
-        assert!(mutex_locked(m));
-        assert!(mutex_owned(m));
-        assert_eq!(
-            mutex_lock(m).unwrap_err(),
-            WaitFailure::Thread("deadlock; recursive locking")
-        );
-        mutex_unlock(m).unwrap();
-        assert!(!mutex_locked(m));
-    }
-
-    /// `execution_id` (the Mutex-ownership key) is a thread-local read:
-    /// stable within one OS thread, distinct across OS threads.
-    #[test]
-    fn execution_ids_isolate_per_bare_os_thread() {
-        let main_a = execution_id();
-        let main_b = execution_id();
-        assert_eq!(main_a, main_b, "stable within a thread");
-        let t1 = std::thread::spawn(execution_id).join().unwrap();
-        let t2 = std::thread::spawn(execution_id).join().unwrap();
-        assert_ne!(t1, main_a);
-        assert_ne!(t2, main_a);
-        assert_ne!(t1, t2);
-    }
-
-    /// An empty `Queue#pop` parks a bare OS thread; a push from ANOTHER
-    /// bare OS thread wakes it with the value.
-    #[test]
-    fn queue_pop_parks_and_wakes_across_bare_os_threads() {
-        let q_val = queue_new();
-        let RubyValue::Queue(q) = &q_val else {
-            panic!()
-        };
-        let q2 = q.clone();
-        let popper = std::thread::spawn(move || queue_pop(&q2));
-        // Let the popper reach the parked wait before the push.
-        std::thread::sleep(Duration::from_millis(20));
-        queue_push(q, RubyValue::Int(7)).unwrap();
-        assert!(matches!(popper.join().unwrap(), Ok(RubyValue::Int(7))));
-    }
-
-    /// A contended Ruby `Mutex` blocks a bare OS thread until the owning
-    /// THREAD unlocks, and ownership (keyed by per-thread execution id)
-    /// transfers to the waiter.
-    #[test]
-    fn mutex_token_hands_off_across_bare_os_threads() {
-        let m_val = mutex_new();
-        let RubyValue::Mutex(m) = &m_val else {
-            panic!()
-        };
-        mutex_lock(m).unwrap();
-        let m2 = m.clone();
-        let waiter = std::thread::spawn(move || {
-            mutex_lock(&m2).unwrap();
-            let owned = mutex_owned(&m2);
-            mutex_unlock(&m2).unwrap();
-            owned
-        });
-        std::thread::sleep(Duration::from_millis(20));
-        mutex_unlock(m).unwrap();
-        assert!(
-            waiter.join().unwrap(),
-            "the waiter thread must own the mutex after the handoff"
-        );
-    }
+    t.life.lock().outcome.is_none()
 }

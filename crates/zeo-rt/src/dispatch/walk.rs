@@ -98,7 +98,9 @@ pub fn super_defined(recv: &RubyValue, defining_class: ClassId, name: Symbol) ->
     // split [`send_super_from`] makes one function below, and for the same
     // reason: the object channel asks `Class`'s own instance ancestry, which
     // holds no `def self.x` and so answers no every time.
-    if let RubyValue::Class(cid) = recv {
+    if let RubyValue::Class(cid) = recv
+        && !runs_as_an_instance(recv, defining_class)
+    {
         return super_class_defined(*cid, defining_class, name);
     }
     // An unrecognized `defining_class` -- a `define_method` body installed on
@@ -108,6 +110,17 @@ pub fn super_defined(recv: &RubyValue, defining_class: ClassId, name: Symbol) ->
     super_resume(ancestors, defining_class)
         .and_then(|from| crate::dispatch::reflect::scan_owner_from(recv.class_id(), from, name))
         .is_some()
+}
+
+/// Whether `defining_class` is on the INSTANCE chain of a class object whose
+/// class the program wrote: `class Types < Module; def initialize; super()`
+/// runs with a module as `self`, and its `super` goes on to `Module`'s own
+/// instance methods, not to the module's singleton chain.
+fn runs_as_an_instance(recv: &RubyValue, defining_class: ClassId) -> bool {
+    let class = recv.class_id();
+    class != zeo_abi::CLASS_CLASS
+        && class != zeo_abi::MODULE_CLASS
+        && ancestors_of_value(class).contains(&defining_class)
 }
 
 /// The `super` dispatch for an exception-backed receiver.
@@ -138,7 +151,9 @@ pub fn send_super_from(
     // through a runtime extend/singleton-prepend wrapper. Its `super` walks
     // the receiver's CLASS-method chain; the object channel would walk
     // `Class`'s own instance ancestry and miss.
-    if let RubyValue::Class(cid) = recv {
+    if let RubyValue::Class(cid) = recv
+        && !runs_as_an_instance(recv, defining_class)
+    {
         return send_super_class_from(*cid, defining_class, name, args, block);
     }
     // Resume AFTER the class this `super` is written in; an unrecognized

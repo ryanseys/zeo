@@ -719,18 +719,20 @@ the fact they report is resolved at COMPILE time and left no runtime record:
 A Zeo `Thread` is a REAL OS thread, so the whole scheduling and storage surface
 answers for itself: `#join`/`#value`, `#kill`/`#raise` and their checkpoints,
 `Thread.stop`/`#run`/`#wakeup`/`#stop?`, `#priority`, `#fetch`, the
-thread-variable pair, `#native_thread_id`, `Thread.list` and
-`.handle_interrupt` are oracle-matched live (`test/compiler/builtins/thread_surface.rb`). Four
-rows report less than CRuby's, and all four have the same cause — one OS thread
-cannot read another's execution state:
+thread-variable pair, `#native_thread_id`, `Thread.list`,
+`.handle_interrupt`, deadlock detection and `Thread.ignore_deadlock` are
+oracle-matched live (`test/compiler/builtins/thread_surface.rb`,
+`test/core/thread/`). What still differs:
 
-- **`#backtrace`/`#backtrace_locations` answer `[]` for another LIVE thread.**
-  The current thread's own frames are real, and a dead thread answers `nil`,
-  both as CRuby does; only the cross-thread read is empty.
+- **`#backtrace`/`#backtrace_locations` answer `[]` for a thread that does not
+  reply.** One OS thread cannot read another's frames, so the target is asked
+  for them and answers from its next checkpoint or from inside its wait. One
+  blocked in a system call reaches neither, and the read gives up after 50 ms.
+  `#kill` and `#raise` reach such a thread when its call returns.
+- **A deadlock report is its first line.** CRuby's `fatal` goes on to dump
+  every thread's native state.
 - **`#priority=` records the number and nothing acts on it.** The kernel
   schedules these threads. CRuby's priority is advisory on the same platforms.
-- **`Thread.ignore_deadlock` is stored and read back.** There is no deadlock
-  detector here to switch off.
 - **`#set_trace_func`/`#add_trace_func` refuse a Proc** with
   `NotImplementedError`, and accept `nil` (there is no hook to clear). This is
   the rule `TracePoint.new` already follows for the events Zeo cannot raise:

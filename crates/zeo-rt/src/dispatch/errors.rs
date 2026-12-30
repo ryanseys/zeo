@@ -238,7 +238,10 @@ pub fn describe_receiver(recv: &RubyValue) -> String {
         },
         // Every remaining variant maps to a builtin ClassId via the ABI table.
         _ => {
-            let name = zeo_abi::builtin_name(recv.class_id()).unwrap_or("Object");
+            // A `class P < Proc` instance is one of these too, and reports `P`.
+            let cid = recv.class_id();
+            let name = zeo_abi::builtin_name(cid).map_or_else(|| named(cid), str::to_string);
+            let name = name.as_str();
             if crate::runtime_meta::has_singleton_class(recv) {
                 address_form(recv, name)
             } else {

@@ -138,9 +138,7 @@ fn ripper_is_prisms_translation() {
     // name. The golden `stdlib/ripper/` compares its answers with ruby's;
     // this pins that the constant IS prism's class, which no golden can say
     // because ruby's Ripper is its own C class.
-    let result = run_ruby(
-        "require \"ripper\"\np Ripper.equal?(Prism::Translation::Ripper)\n",
-    );
+    let result = run_ruby("require \"ripper\"\np Ripper.equal?(Prism::Translation::Ripper)\n");
     assert!(result.status.success(), "stderr: {}", result.stderr);
     assert_eq!(result.stdout, "true\n");
 }

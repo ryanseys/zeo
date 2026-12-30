@@ -102,7 +102,8 @@ pub(crate) struct ProgramEnd {
 
 /// The first half of a program's end, for the toplevel and for a forked
 /// child alike (`rb_ec_teardown`): the `EXIT` trap, then the `at_exit`
-/// handlers. What the trap raises is not theirs to see.
+/// handlers, then every other thread. What the trap raises is not the
+/// handlers' to see.
 pub(crate) fn end_program(result: Result<RubyValue, Signal>) -> ProgramEnd {
     let body = match &result {
         Err(Signal::Raise(exc)) => Some(exc.clone()),
@@ -132,6 +133,7 @@ pub(crate) fn end_program(result: Result<RubyValue, Signal>) -> ProgramEnd {
             if same { None } else { last }
         }
     };
+    crate::thread::terminate_other_threads();
     ProgramEnd { result, replaced }
 }
 
@@ -201,7 +203,6 @@ where
     let program = move || {
         crate::gvl::mark_sole_thread();
         crate::thread::claim_main_os_thread();
-        crate::thread::register_current_ctx(&crate::gvl::install_ctx());
         crate::builtins::signal::install();
         let _held = crate::gvl::process_gvl().hold();
         let result = body();
@@ -271,11 +272,10 @@ where
     // ruby-main thread stamped -- give up this thread's sole-thread claim so
     // those accesses take the locks (see `gvl::clear_sole_thread`).
     crate::gvl::clear_sole_thread();
-    // It is also the main Ruby thread now: `at_exit` handlers still take
-    // signals, and `ruby-main`'s ctx must not outlive it -- the collector
-    // would wait for a thread that can no longer answer.
+    // It is the same Ruby thread from here on, `Thread.current` and the
+    // mutexes it holds included, and the one `at_exit` handlers take signals
+    // on.
     crate::thread::claim_main_os_thread();
-    crate::thread::register_current_ctx(&crate::gvl::install_ctx());
     crate::builtins::signal::main_moved_here();
     match joined {
         Ok(result) => result,

@@ -273,6 +273,7 @@ static SINGLETON_PARAMS: LazyLock<RwLock<FMap<usize, FMap<Symbol, SingletonMeta>
 struct SingletonMeta {
     params: Descriptor,
     source: Option<(&'static str, u32)>,
+    original_name: Option<Symbol>,
 }
 
 /// A `Proc`'s parameter metadata as a method [`Descriptor`]. Codegen records a
@@ -295,8 +296,25 @@ pub(crate) fn record_singleton_params(key: usize, name: Symbol, body: &crate::RP
             // Where the body was written -- `def obj.m` reports it like any
             // other Ruby definition.
             source: body.location(),
+            original_name: None,
         },
     );
+}
+
+/// [`record_copy`] for one object: `alias` inside `class << obj`.
+pub(crate) fn record_singleton_copy(recv: &RubyValue, key: usize, new: Symbol, old: Symbol) {
+    let class = recv.class_id();
+    let kind = MethodKind::Instance;
+    let meta = SingletonMeta {
+        params: printable_params(None, Some(recv), class, kind, old),
+        source: source_pair(None, Some(recv), class, kind, old),
+        original_name: Some(original_name(Some(recv), class, kind, old)),
+    };
+    SINGLETON_PARAMS
+        .write()
+        .entry(key)
+        .or_default()
+        .insert(new, meta);
 }
 
 /// Record what a runtime `define_method` / `class_eval`-`def` installed on
@@ -325,6 +343,23 @@ pub(crate) fn record_runtime_params(
         original_name: None,
     };
     META.write().insert(key, Arc::new(meta));
+}
+
+/// Record `class`'s `new` as a COPY of `from`'s `old` -- an `alias_method`, or
+/// a `define_method` handed a Method. The copy reports the source's birth name
+/// (so a chain, `alias b a; alias c b`, still answers `:a`) and the source's
+/// own signature and definition site.
+pub(crate) fn record_copy(class: ClassId, new: Symbol, from: ClassId, old: Symbol) {
+    let kind = MethodKind::Instance;
+    let origin = original_name(None, from, kind, old);
+    let mut meta = MethodMeta::instance(class.0, &new.name()).aliased_from(&origin.name());
+    if let Some(source) = lookup(from, kind, old) {
+        meta = meta.with_params(source.params().clone());
+        meta.source = source.source();
+    } else if let Some(arity) = builtin_arity(from, kind, old) {
+        meta = meta.with_params(anonymous_descriptor(arity));
+    }
+    meta.register();
 }
 
 /// The signature a per-object singleton on `recv` carries, if the runtime
@@ -704,17 +739,26 @@ pub(crate) fn printable_params(
 
 /// Where the `def` was written, for the ` file:line` tail of `#inspect`.
 pub(crate) fn source_of(
+    snap: Option<&Arc<MethodMeta>>,
     class: ClassId,
     kind: MethodKind,
     name: Symbol,
 ) -> Option<(&'static str, u32)> {
-    lookup(class, kind, name)?.source
+    match snap {
+        Some(m) => m.source,
+        None => lookup(class, kind, name)?.source,
+    }
 }
 
 /// `Method#original_name`: the name this method was born under -- its own
 /// unless an `alias` renamed it.
-pub fn original_name(class: ClassId, kind: MethodKind, name: Symbol) -> Symbol {
-    alias_origin(class, kind, name).unwrap_or(name)
+pub fn original_name(
+    recv: Option<&RubyValue>,
+    class: ClassId,
+    kind: MethodKind,
+    name: Symbol,
+) -> Symbol {
+    alias_origin(recv, class, kind, name).unwrap_or(name)
 }
 
 /// The birth name only when it DIFFERS from the name in hand -- the
@@ -723,12 +767,141 @@ pub fn original_name(class: ClassId, kind: MethodKind, name: Symbol) -> Symbol {
 /// An alias of a BUILTIN (`alias_method :raise!, :raise`) has no body to
 /// clone and so no row here, only a name indirection in the class registry;
 /// that indirection is the birth name just the same.
-pub(crate) fn alias_origin(class: ClassId, kind: MethodKind, name: Symbol) -> Option<Symbol> {
+pub(crate) fn alias_origin(
+    recv: Option<&RubyValue>,
+    class: ClassId,
+    kind: MethodKind,
+    name: Symbol,
+) -> Option<Symbol> {
+    // A per-object singleton shadows the class's own row, as in `source_pair`.
+    if let Some(m) = recv.and_then(|r| singleton_meta(r, name)) {
+        return m.original_name.filter(|&origin| origin != name);
+    }
     let origin = match lookup(class, kind, name) {
-        Some(meta) => meta.original_name,
-        None => crate::dispatch::alias_target(class, name),
+        Some(meta) => meta.original_name.map(|o| born_as(class, kind, &meta, o)),
+        None => crate::dispatch::alias_target(class, name).or_else(|| {
+            let (owner, kind) = resolved_home(owner_of(class, kind, name).unwrap_or(class), kind);
+            crate::core_aliases::alias_of(owner, kind, name.name_str()).map(Symbol::intern)
+        }),
     };
     origin.filter(|&origin| origin != name)
+}
+
+/// The end of an alias CHAIN whose links sit in different classes. Within one
+/// body the compiler resolves the chain; `alias c b` below a class that wrote
+/// `alias b a` records only `b`.
+fn born_as(class: ClassId, kind: MethodKind, meta: &MethodMeta, origin: Symbol) -> Symbol {
+    match lookup(class, kind, origin) {
+        // The same body, so not a later method that took the name.
+        Some(up) if up.source.is_some() && up.source == meta.source => match up.original_name {
+            Some(further) if further != origin => born_as(class, kind, &up, further),
+            _ => origin,
+        },
+        _ => origin,
+    }
+}
+
+/// The class whose own row `name` resolves to from `class`.
+fn owner_of(class: ClassId, kind: MethodKind, name: Symbol) -> Option<ClassId> {
+    match kind {
+        MethodKind::Instance => crate::dispatch::method_owner(class, name),
+        MethodKind::Singleton => crate::dispatch::class_method_owner_reported(class, name),
+    }
+}
+
+/// What makes two method objects the same method to `==` and `hash`: ruby
+/// compares DEFINITIONS, so an alias equals its source, and `map` equals
+/// `collect` because both name one C function.
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct Definition {
+    pub(crate) owner: ClassId,
+    pub(crate) kind: MethodKind,
+    name: Symbol,
+    /// Tells a method from the redefinition that replaced it.
+    source: Option<(&'static str, u32)>,
+}
+
+/// A singleton class's instance methods are its owner's class methods, and
+/// that is the side every row about them is keyed on.
+fn resolved_home(owner: ClassId, kind: MethodKind) -> (ClassId, MethodKind) {
+    if kind == MethodKind::Instance
+        && let Some(RubyValue::Class(class)) = crate::runtime_meta::singleton_owner_value(owner)
+    {
+        return (class, MethodKind::Singleton);
+    }
+    (owner, kind)
+}
+
+/// The [`Definition`] behind `name` as `owner` holds it. `snap` is the row the
+/// handle froze, so a redefinition since does not change the answer.
+pub(crate) fn definition(
+    snap: Option<&Arc<MethodMeta>>,
+    owner: ClassId,
+    kind: MethodKind,
+    name: Symbol,
+) -> Definition {
+    // One object's own method is keyed by the object.
+    if let Some(m) =
+        crate::runtime_meta::singleton_owner_value(owner).and_then(|o| singleton_meta(&o, name))
+    {
+        return Definition {
+            owner,
+            kind,
+            name: m.original_name.unwrap_or(name),
+            source: m.source,
+        };
+    }
+    let (owner, kind) = resolved_home(owner, kind);
+    let meta = snap.cloned().or_else(|| lookup(owner, kind, name));
+    let origin = match &meta {
+        Some(m) => born_as(owner, kind, m, m.original_name()),
+        None => original_name(None, owner, kind, name),
+    };
+    // An alias of an inherited method is a name indirection with no row.
+    let meta = meta.or_else(|| lookup(owner, kind, origin));
+    let origin = meta
+        .as_ref()
+        .map_or(origin, |m| born_as(owner, kind, m, m.original_name()));
+    let Some(source) = meta.and_then(|m| m.source) else {
+        // A builtin, or a user's alias of one.
+        let owner = match origin == name {
+            true => owner,
+            false => owner_of(owner, kind, origin).unwrap_or(owner),
+        };
+        let core = match crate::core_aliases::alias_of(owner, kind, name.name_str()) {
+            Some(_) => name,
+            None => origin,
+        };
+        let (owner, name) = crate::core_aliases::canonical(owner, kind, core.name_str());
+        return Definition {
+            owner,
+            kind,
+            name: Symbol::intern(name),
+            source: None,
+        };
+    };
+    // An alias of an inherited method, and a re-scoped one (`private :x` in a
+    // subclass), are the ANCESTOR's definition: the furthest class up that
+    // holds a row for this very body.
+    let map = META.read();
+    let owner = crate::dispatch::ancestors_of_value(owner)
+        .iter()
+        .copied()
+        .rfind(|anc| {
+            map.get(&MethodKey {
+                class: anc.0,
+                kind,
+                name: origin,
+            })
+            .is_some_and(|m| m.source == Some(source))
+        })
+        .unwrap_or(owner);
+    Definition {
+        owner,
+        kind,
+        name: origin,
+        source: Some(source),
+    }
 }
 
 /// The nameless descriptor CRuby reports for a method defined in C, derived

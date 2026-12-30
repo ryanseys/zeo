@@ -17,8 +17,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::sync::{Arc, LazyLock};
 
 use crate::builtins::{arg_error, convert, type_error};
-use crate::{RubyValue, Signal};
 use crate::dispatch::{RObj, RubyObject};
+use crate::{RubyValue, Signal};
 use zeo_abi::{ClassId, OBJECT_CLASS};
 use zeo_macros::ruby_class;
 

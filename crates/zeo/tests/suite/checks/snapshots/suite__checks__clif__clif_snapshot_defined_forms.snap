@@ -1,6 +1,5 @@
 ---
 source: crates/zeo/tests/suite/checks/clif.rs
-assertion_line: 278
 expression: "clif_of(\"p defined?(@x)\\np defined?($~)\\np defined?(puts)\\np defined?(Math::PI)\\n\",)"
 ---
 ;; zeo_toplevel
@@ -37,7 +36,7 @@ function %zeo_toplevel(i64) -> i32 ccall {
     sig10 = (i64, i64, i8 uext, i64) ccall
     sig11 = (i64, i32, i64, i32, i64, i64, i64, i64) -> i32 ccall
     sig12 = (i64) ccall
-    sig13 = (i64, i32, i8 uext, i64) ccall
+    sig13 = (i64, i32, i32, i64) ccall
     sig14 = (i32, i64, i64) -> i8 ccall
     sig15 = (i32, i64, i64) -> i8 ccall
     sig16 = () ccall
@@ -51,7 +50,7 @@ function %zeo_toplevel(i64) -> i32 ccall {
     fn7 = colocated %zeo_rt_const_set_at sig7
     fn8 = colocated %zeo_rt_set_line sig8
     fn9 = colocated %zeo_rt_defined_ivar sig9
-    fn10 = colocated %zeo_rt_str_new sig10
+    fn10 = colocated %zeo_rt_str_lit sig10
     fn11 = colocated %zeo_rt_send_value_cached sig11
     fn12 = colocated %zeo_rt_pool_reset sig12
     fn13 = colocated %zeo_rt_defined_method sig13
@@ -203,8 +202,8 @@ block18:
     v73 = iconst.i64 25
     v74 = iadd.i64 v1, v73  ; v73 = 25
     v75 = iconst.i64 17
-    v76 = iconst.i8 1
-    call fn10(v74, v75, v76, v72)  ; v75 = 17, v76 = 1
+    v76 = iconst.i8 2
+    call fn10(v74, v75, v76, v72)  ; v75 = 17, v76 = 2
     jump block20
 
 block19:
@@ -300,8 +299,8 @@ block30:
     v119 = iconst.i64 42
     v120 = iadd.i64 v1, v119  ; v119 = 42
     v121 = iconst.i64 15
-    v122 = iconst.i8 1
-    call fn10(v120, v121, v122, v118)  ; v121 = 15, v122 = 1
+    v122 = iconst.i8 2
+    call fn10(v120, v121, v122, v118)  ; v121 = 15, v122 = 2
     v123 = stack_addr.i64 ss7
     call fn5(v123)
     v124 = stack_addr.i64 ss8
@@ -379,8 +378,8 @@ block39:
     v162 = stack_addr.i64 ss6
     v163 = stack_addr.i64 ss7
     v164 = load.i32 notrap aligned v2+4
-    v165 = iconst.i8 1
-    call fn13(v29, v164, v165, v163)  ; v165 = 1
+    v165 = iconst.i32 -1
+    call fn13(v29, v164, v165, v163)  ; v165 = -1
     jump block42
 
 block42:
@@ -391,8 +390,8 @@ block43:
     v167 = iconst.i64 57
     v168 = iadd.i64 v1, v167  ; v167 = 57
     v169 = iconst.i64 6
-    v170 = iconst.i8 1
-    call fn10(v168, v169, v170, v162)  ; v169 = 6, v170 = 1
+    v170 = iconst.i8 2
+    call fn10(v168, v169, v170, v162)  ; v169 = 6, v170 = 2
     jump block41
 
 block44:
@@ -513,8 +512,8 @@ block59:
     v226 = iconst.i64 65
     v227 = iadd.i64 v1, v226  ; v226 = 65
     v228 = iconst.i64 8
-    v229 = iconst.i8 1
-    call fn10(v227, v228, v229, v219)  ; v228 = 8, v229 = 1
+    v229 = iconst.i8 2
+    call fn10(v227, v228, v229, v219)  ; v228 = 8, v229 = 2
     jump block58
 
 block60:

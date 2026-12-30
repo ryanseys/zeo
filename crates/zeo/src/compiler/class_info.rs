@@ -607,6 +607,8 @@ impl Compiler {
             && !self.is_date_subclass(cid)
             // A Proc subclass's instances are still `RubyValue::Proc`.
             && !self.is_proc_subclass(cid)
+            // And a Thread subclass's `RubyValue::Thread`.
+            && !self.is_thread_subclass(cid)
     }
 
     /// Walks the recorded `parent` (superclass) links from `cid` toward the
@@ -705,6 +707,19 @@ impl Compiler {
         self.superclass_chain(cid).any(|a| a == PROC_CLASS)
     }
 
+    /// Whether `cid` is a user `class T < Thread`. Its class rides in the
+    /// `ThreadData`, for the same reason a Proc subclass's does: what
+    /// `Thread.current` answers inside one has to BE the object `T.new`
+    /// answered, and a wrapper around the thread would be another.
+    pub fn is_thread_subclass(&self, cid: ClassId) -> bool {
+        let ci = self.class(cid);
+        if ci.is_module || ci.is_builtin || ci.is_bootstrap {
+            return false;
+        }
+        self.superclass_chain(cid)
+            .any(|a| a == zeo_abi::THREAD_CLASS)
+    }
+
     /// Whether the program defines ANY `class P < Proc`. A `RubyValue::Proc`
     /// then does not imply the class `Proc`, so `.class` cannot be folded
     /// for a Proc-typed receiver.
@@ -797,6 +812,7 @@ impl Compiler {
             || self.is_weakmap_subclass(cid)
             || self.is_date_subclass(cid)
             || self.is_proc_subclass(cid)
+            || self.is_thread_subclass(cid)
     }
 
     /// Whether `cid` is a user subclass of an INSTANCE-LESS builtin -- an

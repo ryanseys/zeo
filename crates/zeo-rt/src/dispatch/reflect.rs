@@ -60,7 +60,7 @@ pub fn responds_to_value(recv: &RubyValue, name: Symbol, include_all: bool) -> b
     if crate::runtime_meta::is_live() && crate::runtime_meta::object_method_undefined(recv, name) {
         return false;
     }
-    if crate::runtime_meta::is_live()
+    if crate::runtime_meta::singletons_may_answer(crate::runtime_meta::is_live(), recv)
         && crate::runtime_meta::object_has_singleton_method(recv, name)
     {
         // The default `respond_to?` reports the PUBLIC surface, on a
@@ -585,7 +585,7 @@ pub(crate) fn value_singleton_visibility(sclass: ClassId, name: Symbol) -> Metho
 /// barrier asks, since `recv.class_id()` names the object's ordinary class and
 /// says nothing about its own rows.
 pub fn object_singleton_visibility(recv: &RubyValue, name: Symbol) -> Option<MethodVisibility> {
-    if !crate::runtime_meta::is_live()
+    if !crate::runtime_meta::singletons_may_answer(crate::runtime_meta::is_live(), recv)
         || !crate::runtime_meta::object_has_singleton_method(recv, name)
     {
         return None;
