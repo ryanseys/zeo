@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::builtins::{inherited_row, name_error, type_error};
+use crate::builtins::{inherited_row, name_error};
 use crate::dispatch::{RObj, RubyObject};
 use crate::method_meta::MethodKind;
 use crate::signal::Signal;
@@ -302,14 +302,7 @@ impl RubyObject for RMethod {
 /// `TypeError` CRuby raises for anything else. Shared by
 /// `method`/`public_method`/`instance_method`.
 pub(crate) fn resolve_method_name(name_arg: &RubyValue) -> Result<Symbol, Signal> {
-    match name_arg {
-        RubyValue::Symbol(s) => Ok(*s),
-        RubyValue::Str(s) => Ok(Symbol::intern(&s.lock().to_utf8_lossy())),
-        other => Err(type_error!(
-            "{} is not a symbol nor a string",
-            other.inspect_string()
-        )),
-    }
+    crate::builtins::convert::to_id(name_arg)
 }
 
 /// The class a reflection `NameError` names: CRuby's `CLASS_OF(recv)`, which
