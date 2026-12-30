@@ -95,13 +95,36 @@ unsafe fn bind(
         .collect();
     let has_kwrest = desc.kwrest != PARAM_STAR_NONE;
 
-    // Keyword split first (`**nil` refuses BEFORE the arity check; a
-    // keyword-declaring callee peels the marked trailing Hash; a
-    // keywordless one keeps it positional -- the options-hash idiom).
-    let (positional, kw_req_vals, kw_opt_vals, kw_rest_pairs) = if desc.no_keywords != 0 {
+    // `**nil` refuses keywords BEFORE the arity check.
+    if desc.no_keywords != 0 {
         crate::dispatch::reject_marked_kwargs(args)?;
-        (args, Vec::new(), Vec::new(), Vec::new())
-    } else if !kws.is_empty() || has_kwrest {
+    }
+
+    // Arity next, on the positionals: a keyword-declaring callee does not
+    // count the marked trailing Hash. A wrong count wins over a missing or
+    // an unknown keyword.
+    let takes_keywords = !kws.is_empty() || has_kwrest;
+    let (nreq, nopt, npost) = (desc.nreq as usize, desc.nopt as usize, desc.npost as usize);
+    let marked_tail = takes_keywords
+        && matches!(args.last(), Some(RubyValue::Hash(h)) if crate::collections::hash_is_kwargs(h));
+    let n_pos = args.len() - usize::from(marked_tail);
+    let min = nreq + npost;
+    let has_rest = desc.rest != PARAM_STAR_NONE;
+    if n_pos < min || (!has_rest && n_pos > nreq + nopt + npost) {
+        let expected = if has_rest {
+            format!("{min}+")
+        } else if nopt == 0 {
+            format!("{min}")
+        } else {
+            format!("{min}..{}", nreq + nopt + npost)
+        };
+        return Err(wrong_arity_naming(n_pos, &expected, kws));
+    }
+
+    // The keyword split: a keyword-declaring callee peels the marked
+    // trailing Hash; a keywordless one keeps it positional -- the
+    // options-hash idiom.
+    let (positional, kw_req_vals, kw_opt_vals, kw_rest_pairs) = if takes_keywords {
         let req: Vec<&str> = kws
             .iter()
             .zip(&kw_names)
@@ -118,22 +141,6 @@ unsafe fn bind(
     } else {
         (args, Vec::new(), Vec::new(), Vec::new())
     };
-
-    // Arity, on the positionals that remain after the peel.
-    let (nreq, nopt, npost) = (desc.nreq as usize, desc.nopt as usize, desc.npost as usize);
-    let n_pos = positional.len();
-    let min = nreq + npost;
-    let has_rest = desc.rest != PARAM_STAR_NONE;
-    if n_pos < min || (!has_rest && n_pos > nreq + nopt + npost) {
-        let expected = if has_rest {
-            format!("{min}+")
-        } else if nopt == 0 {
-            format!("{min}")
-        } else {
-            format!("{min}..{}", nreq + nopt + npost)
-        };
-        return Err(crate::dispatch::wrong_arity(n_pos, &expected));
-    }
 
     // Route. Every bound slot gets an OWNED value + its presence bit; the
     // written values are boundary crossings into compiled-code storage
@@ -266,6 +273,30 @@ pub unsafe extern "C" fn zeo_rt_bind_block_params(
     }
 }
 
+/// The arity error of a callee with REQUIRED keywords, which names them: a
+/// Hash handed over as a positional says what it was meant to be.
+#[cold]
+fn wrong_arity_naming(given: usize, expected: &str, kws: &[KwParamC]) -> Signal {
+    let required: Vec<&str> = kws
+        .iter()
+        .filter(|k| k.required != 0)
+        // SAFETY: a descriptor's names are the compiled program's rodata.
+        .map(|k| unsafe { super::str_slice(k.name.ptr, k.name.len) })
+        .collect();
+    let plural = match required.len() {
+        0 => return crate::dispatch::wrong_arity(given, expected),
+        1 => "",
+        _ => "s",
+    };
+    crate::dispatch::wrong_arity(
+        given,
+        &format!(
+            "{expected}; required keyword{plural}: {}",
+            required.join(", ")
+        ),
+    )
+}
+
 unsafe fn bind_block(
     desc: &ParamDescC,
     flags: u8,
@@ -290,6 +321,9 @@ unsafe fn bind_block(
     // rustc emission: a trailing Hash is discounted only when keywords are
     // declared, a trailing comma's rest does not relax the count, and the
     // message reports the minimum.
+    if desc.no_keywords != 0 {
+        crate::dispatch::reject_marked_kwargs(args)?;
+    }
     if flags & BLOCK_BIND_LAMBDA != 0 {
         let (nreq, nopt, npost) = (desc.nreq as usize, desc.nopt as usize, desc.npost as usize);
         let has_rest = desc.rest != PARAM_STAR_NONE && desc.implicit_rest == 0;
@@ -310,7 +344,7 @@ unsafe fn bind_block(
             } else {
                 format!("{min}..{}", nreq + nopt + npost)
             };
-            return Err(crate::dispatch::wrong_arity(argc, &expected));
+            return Err(wrong_arity_naming(argc, &expected, kws));
         }
     }
 

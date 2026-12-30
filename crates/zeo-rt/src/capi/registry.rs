@@ -61,6 +61,7 @@ fn param_kind(kind: u8) -> ParamKind {
         abi::PARAM_KEY => ParamKind::Key,
         abi::PARAM_KEYREST => ParamKind::KeyRest,
         abi::PARAM_BLOCK => ParamKind::Block,
+        abi::PARAM_NOKEY => ParamKind::NoKey,
         k => panic!("register_program: unknown ParamC kind {k}"),
     }
 }

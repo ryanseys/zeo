@@ -1289,6 +1289,9 @@ pub(crate) fn param_entries(params: &crate::hir::Params, block: bool) -> Vec<(u8
     if let Some(kwrest) = &params.keyword_rest {
         out.push(sigil(abi::PARAM_KEYREST, kwrest, "**"));
     }
+    if params.no_keywords {
+        out.push((abi::PARAM_NOKEY, String::new()));
+    }
     if let Some(block) = &params.block {
         out.push(sigil(abi::PARAM_BLOCK, block, "&"));
     }

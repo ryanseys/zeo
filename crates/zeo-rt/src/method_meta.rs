@@ -27,6 +27,8 @@ pub enum ParamKind {
     KeyReq,
     Key,
     KeyRest,
+    /// `**nil`.
+    NoKey,
     Block,
 }
 
@@ -42,6 +44,7 @@ impl ParamKind {
             "keyreq" => ParamKind::KeyReq,
             "key" => ParamKind::Key,
             "keyrest" => ParamKind::KeyRest,
+            "nokey" => ParamKind::NoKey,
             "block" => ParamKind::Block,
             _ => return None,
         })
@@ -55,6 +58,7 @@ impl ParamKind {
             ParamKind::KeyReq => "keyreq",
             ParamKind::Key => "key",
             ParamKind::KeyRest => "keyrest",
+            ParamKind::NoKey => "nokey",
             ParamKind::Block => "block",
         }
     }
@@ -707,6 +711,7 @@ fn render_params(params: &Descriptor) -> String {
         (ParamKind::Key, n) => format!("{}: ...", n.unwrap_or("_")),
         (ParamKind::KeyRest, Some("**")) => "**".to_string(),
         (ParamKind::KeyRest, n) => format!("**{}", n.unwrap_or("")),
+        (ParamKind::NoKey, _) => "**nil".to_string(),
         (ParamKind::Block, n) => format!("&{}", n.unwrap_or("")),
     };
     let mut out: Vec<String> = Vec::new();

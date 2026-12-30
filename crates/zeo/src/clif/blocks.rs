@@ -810,6 +810,7 @@ fn define_block_fn(
         && params.post.is_empty()
         && params.keywords.is_empty()
         && params.keyword_rest.is_none()
+        && !params.no_keywords
         && params.block.is_none()
         && params.destructures.is_empty();
     if simple_bind {

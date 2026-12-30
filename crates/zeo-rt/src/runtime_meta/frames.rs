@@ -70,6 +70,7 @@ fn check_method_call_shape(body: &RProc, name: Symbol, args: &[RubyValue]) -> Re
             "rest" => rest = true,
             "keyreq" | "key" => keys.push(pm.name.unwrap_or_default()),
             "keyrest" => keyrest = true,
+            "nokey" => crate::dispatch::reject_marked_kwargs(args)?,
             _ => {}
         }
     }

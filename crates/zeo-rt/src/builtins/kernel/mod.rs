@@ -1405,6 +1405,7 @@ mod tests {
                         ParamKind::KeyReq => "keyreq",
                         ParamKind::Key => "key",
                         ParamKind::KeyRest => "keyrest",
+                        ParamKind::NoKey => "nokey",
                         ParamKind::Block => "block",
                     };
                     match n {

@@ -517,6 +517,7 @@ fn proc_param_kind(kind: u8) -> &'static str {
         abi::PARAM_KEY => "key",
         abi::PARAM_KEYREST => "keyrest",
         abi::PARAM_BLOCK => "block",
+        abi::PARAM_NOKEY => "nokey",
         _ => "req",
     }
 }

@@ -334,6 +334,8 @@ pub const PARAM_KEYREQ: u8 = 3;
 pub const PARAM_KEY: u8 = 4;
 pub const PARAM_KEYREST: u8 = 5;
 pub const PARAM_BLOCK: u8 = 6;
+/// `**nil`: the callee takes no keywords.
+pub const PARAM_NOKEY: u8 = 7;
 
 /// One parameter of a [`MetaRowC`]. `name.len == 0` = unnamed (a bare `*`).
 #[repr(C)]

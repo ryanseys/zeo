@@ -227,7 +227,7 @@ pub struct RegRow {
 }
 
 /// The parameter kinds by name, indexed by `zeo_abi::abi::PARAM_*`.
-pub const PARAM_KINDS: &[&str] = &["req", "opt", "rest", "keyreq", "key", "keyrest", "block"];
+pub const PARAM_KINDS: &[&str] = &["req", "opt", "rest", "keyreq", "key", "keyrest", "block", "nokey"];
 
 /// The `@seed` spelling for [`Sidecar::class_tables`].
 pub const SEED_TABLES: &str = "@seed";
