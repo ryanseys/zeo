@@ -253,7 +253,10 @@ fn verify_sha256(tarball: &Path, want: &str) -> Result<(), String> {
     use sha2::Digest;
     let bytes =
         std::fs::read(tarball).map_err(|e| format!("reading {}: {e}", tarball.display()))?;
-    let have = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let have: String = sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     if have != want {
         return Err(format!(
             "{} is not the pinned archive: sha256 {have}, expected {want}",

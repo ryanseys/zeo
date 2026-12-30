@@ -319,7 +319,11 @@ fn digest(parts: &[&[u8]]) -> String {
         h.update((p.len() as u64).to_le_bytes());
         h.update(p);
     }
-    format!("{:x}", h.finalize())[..16].to_string()
+    // The first 8 bytes are 16 hex chars.
+    h.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The append-as-you-go record, one row per finished benchmark.
