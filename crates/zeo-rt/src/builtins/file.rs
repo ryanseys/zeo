@@ -102,7 +102,7 @@ pub fn path_arg(v: &RubyValue, _method: &str) -> Result<String, Signal> {
         RubyValue::Str(s) => Ok(s.lock().to_utf8_lossy().into_owned()),
         other => {
             let to_path = crate::Symbol::intern("to_path");
-            let candidate = if crate::dispatch::responds_to(other.class_id(), to_path, false) {
+            let candidate = if crate::dispatch::responds_to_or_missing(other, to_path, true)? {
                 crate::dispatch::send_value(other, to_path, &[], None)?
             } else {
                 other.clone()
