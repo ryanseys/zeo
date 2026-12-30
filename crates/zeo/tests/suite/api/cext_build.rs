@@ -703,7 +703,7 @@ static VALUE enc_facts(VALUE self, VALUE s)
     return rb_ary_new_from_args(3,
         INT2NUM(ENCODING_GET(s) == rb_utf8_encindex() ? 8 : ENCODING_GET(s) == rb_ascii8bit_encindex() ? 0 : -1),
         INT2NUM(cr == RUBY_ENC_CODERANGE_7BIT ? 7 : cr == RUBY_ENC_CODERANGE_VALID ? 1 : 0),
-        INT2NUM(RB_ENC_CODERANGE(s) == cr));
+        INT2NUM(RB_ENC_CODERANGE(s) == cr && rb_enc_str_coderange(s) == cr));
 }
 
 void Init_view_probe(void)

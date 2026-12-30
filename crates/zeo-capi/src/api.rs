@@ -3517,6 +3517,7 @@ pub(crate) const API: &[(&str, &str, &str, &str)] = &[
         "zeo",
         "struct RTypedData *(VALUE)",
     ),
+    ("rbimpl_enc_str_coderange_scan", "fn", "zeo", "int (VALUE)"),
     ("ruby_api_version", "var", "global", "const int[3]"),
     (
         "ruby_brace_glob",

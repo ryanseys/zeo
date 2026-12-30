@@ -99,6 +99,21 @@ unsafe fn enc_of_value(v: Value) -> EncodingId {
     }
 }
 
+fn coderange(v: Value) -> Result<c_int, Signal> {
+    let s = unsafe { value_of(v) };
+    let RubyValue::Str(s) = &s else {
+        return Err(wrong_arg_type(&s, "String"));
+    };
+    let g = s.lock();
+    Ok(if g.ascii_only() {
+        ENC_CODERANGE_7BIT
+    } else if g.valid_encoding() {
+        ENC_CODERANGE_VALID
+    } else {
+        ENC_CODERANGE_BROKEN
+    })
+}
+
 crate::cext_fn! {
     // ---- naming ----------------------------------------------------------
 
@@ -244,18 +259,13 @@ crate::cext_fn! {
     /// patched `RB_ENC_CODERANGE` forwards here, so the values must be
     /// `coderange.h`'s own flag masks.
     fn rb_enc_str_coderange(v: Value) -> c_int {
-        let s = unsafe { value_of(v) };
-        let RubyValue::Str(s) = &s else {
-            return Err(wrong_arg_type(&s, "String"));
-        };
-        let g = s.lock();
-        Ok(if g.ascii_only() {
-            ENC_CODERANGE_7BIT
-        } else if g.valid_encoding() {
-            ENC_CODERANGE_VALID
-        } else {
-            ENC_CODERANGE_BROKEN
-        })
+        coderange(v)
+    }
+
+    /// What the headers' inline `rb_enc_str_coderange` calls when the String
+    /// has no answer remembered. zeo always derives it.
+    fn rbimpl_enc_str_coderange_scan(v: Value) -> c_int {
+        coderange(v)
     }
 
     // ---- walking bytes ---------------------------------------------------
