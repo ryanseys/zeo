@@ -111,6 +111,16 @@ pub fn resolve_dynamic(recv: &RObj, id: ClassId, name: Symbol) -> Option<MethodI
 /// The instance-method resolution for a RUNTIME class id: overlay-defined
 /// methods per ancestor, then that ancestor's frozen materialized method.
 pub(super) fn walk_runtime_class(id: ClassId, name: Symbol) -> Option<MethodImpl> {
+    walk_runtime_class_until(id, name, |_| false)
+}
+
+/// The same walk, which passes over the native rows of an ancestor that
+/// `conceals` them.
+fn walk_runtime_class_until(
+    id: ClassId,
+    name: Symbol,
+    conceals: impl Fn(ClassId) -> bool,
+) -> Option<MethodImpl> {
     let chain: &'static [ClassId] = {
         let (mine, shared) = box_first(id.0);
         let c = maps().classes.read().unwrap();
@@ -153,6 +163,9 @@ pub(super) fn walk_runtime_class(id: ClassId, name: Symbol) -> Option<MethodImpl
         }
         if let Some(m) = registry_lookup_cloned(anc, name) {
             return Some(m);
+        }
+        if conceals(anc) {
+            continue;
         }
         // ...then what this ancestor DEFINES, which is a different question for
         // a module. A module's bodies are never in the flat table above:
@@ -323,12 +336,24 @@ pub fn has_singleton_prepend(id: ClassId, mid: ClassId) -> bool {
         .is_some_and(|e| e.singleton_prepends.contains(&mid))
 }
 
+/// [`resolve_dynamic`] for `dispatch::call_user_method`, which renders and
+/// compares deep inside the native bodies: a row of `Object`, `Kernel` or
+/// `BasicObject` that is not the program's own calls back into the asker, and
+/// so does one that a value subclass's payload runs.
+pub fn resolve_user_method(recv: &RObj, id: ClassId, name: Symbol) -> Option<MethodImpl> {
+    if id.0 < RUNTIME_CLASS_ID_BASE {
+        return resolve_dynamic(recv, id, name);
+    }
+    walk_runtime_class_until(id, name, |anc| {
+        matches!(
+            anc,
+            zeo_abi::OBJECT_CLASS | zeo_abi::KERNEL_CLASS | zeo_abi::BASIC_OBJECT_CLASS
+        ) || (zeo_abi::is_core_class(anc) && recv.builtin_payload().is_some())
+    })
+}
+
 /// The instance method THIS class's OWN overlay delta defines -- no ancestor
-/// walk (unlike `resolve_dynamic`), so it is safe to call from the
-/// reentrancy-sensitive `call_user_method` (which needs only "does THIS class
-/// define the method itself"). Lets a runtime-defined `inspect`/`to_s`/`hash`
-/// -- e.g. a native `Struct`/`Data` class's -- be honoured by `p`/string
-/// interpolation, not just by `send`.
+/// walk (unlike [`resolve_dynamic`]).
 pub fn overlay_own_method(id: ClassId, name: Symbol) -> Option<MethodImpl> {
     let c = maps().classes.read().unwrap();
     c.get(&id.0)?.methods.get(&name).cloned()

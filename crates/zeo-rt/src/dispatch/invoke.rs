@@ -17,17 +17,16 @@ pub(crate) fn call_user_method(
     args: &[RubyValue],
 ) -> Option<Result<RubyValue, Signal>> {
     let id = recv.class_id();
-    if let Some(f) = REGISTRY.get().and_then(|r| r.lookup_mro(id, name)) {
-        return Some(f.call(recv, args, None));
-    }
-    // A RUNTIME-defined method on the receiver's OWN class (a `define_method`
-    // delta, or a native `Struct`/`Data` class's `inspect`/`to_s`/`hash`
-    // forwarder) -- so `p`/interpolation honour it, not just `send`. THIS
-    // class only, no ancestor walk (see the reentrancy note below).
-    if crate::runtime_meta::is_live()
-        && let Some(m) = crate::runtime_meta::overlay_own_method(id, name)
+    // Ruby code the run time brought -- a singleton, a reopened class or one of
+    // its ancestors, a class of a file loaded late -- answers first, exactly as
+    // it does for a send. Asked only where some definition touched the class.
+    if crate::runtime_meta::gates_cache_off(crate::runtime_meta::gates(), id)
+        && let Some(m) = crate::runtime_meta::resolve_user_method(recv, id, name)
     {
         return Some(m.call(recv, args, None));
+    }
+    if let Some(f) = REGISTRY.get().and_then(|r| r.lookup_mro(id, name)) {
+        return Some(f.call(recv, args, None));
     }
     // A RUNTIME-RESIDENT class (`Time`, `File`, ...) is an
     // `Object(RObj)` with no registry entry, but it does have a builtin
