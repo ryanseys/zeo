@@ -23,8 +23,11 @@ use std::sync::LazyLock;
 
 /// Two-level (owner -> name -> value), so reads probe with their borrowed
 /// `&str` instead of allocating a `(u32, String)` key per access.
-static CVARS: LazyLock<Mutex<crate::ClassScopedMap<RubyValue>>> =
-    LazyLock::new(|| Mutex::new(FMap::default()));
+/// The inner map keeps the order of the first assignments, which is the order
+/// `Module#class_variables` lists.
+static CVARS: LazyLock<Mutex<FMap<u32, OwnCvars>>> = LazyLock::new(|| Mutex::new(FMap::default()));
+
+type OwnCvars = indexmap::IndexMap<Box<str>, RubyValue, foldhash::fast::RandomState>;
 
 /// `nil` for a `@@x` never yet written -- matches real Ruby's own behavior
 /// for reading a class variable before any assignment ever ran (a
@@ -86,8 +89,8 @@ pub fn cvar_set(owner_class_id: u32, name: &str, value: RubyValue) -> Result<(),
 }
 
 /// The class-variable names (`@@x`) owned DIRECTLY by `owner_class_id` -- the
-/// per-class half of `Module#class_variables`. Order is unspecified (a HashMap
-/// iteration); callers asserting a stable result sort it.
+/// per-class half of `Module#class_variables`, in the order they were first
+/// assigned.
 pub fn cvar_names_of(owner_class_id: u32) -> Vec<String> {
     CVARS
         .lock()
@@ -109,7 +112,7 @@ pub fn cvar_remove(owner_class_id: u32, name: &str) -> Result<Option<RubyValue>,
     Ok(CVARS
         .lock()
         .get_mut(&owner_class_id)
-        .and_then(|m| m.remove(name)))
+        .and_then(|m| m.shift_remove(name)))
 }
 
 /// Whether `@@name` has EVER been assigned on `owner_class_id` -- the
