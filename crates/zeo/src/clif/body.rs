@@ -432,7 +432,13 @@ fn define_method_body_as(
         super::frames::emit_stack_check(&mut fx);
     }
     if needs_return_catch {
-        fx.call("zeo_rt_home_push", &[]);
+        if def.label_override.is_some() {
+            // A `return` in a block cannot leave a class body.
+            let no_env = fx.b.ins().iconst(fx.em.ptr, 0);
+            fx.call("zeo_rt_home_enter", &[no_env]);
+        } else {
+            fx.call("zeo_rt_home_push", &[]);
+        }
     }
 
     // What escaping blocks capture becomes a cell instead of a slot -- and
@@ -652,22 +658,8 @@ fn define_method_body_as(
     if needs_return_catch {
         // A `Signal::Return` aimed at THIS activation (asked before the
         // home pops) folds into the method's own value.
-        let kind = fx.call_status("zeo_rt_signal_kind", &[]);
-        let is_ret = fx.b.ins().icmp_imm_u(
-            cranelift_codegen::ir::condcodes::IntCC::Equal,
-            kind,
-            i64::from(zeo_abi::abi::SignalKind::Return as u8),
-        );
-        let ask = fx.b.create_block();
         let normal = fx.b.create_block();
-        fx.b.ins().brif(is_ret, ask, &[], normal, &[]);
-        fx.b.switch_to_block(ask);
-        let mine = fx.call_status("zeo_rt_return_targets_here", &[]);
-        let fold = fx.b.create_block();
-        fx.b.ins().brif(mine, fold, &[], normal, &[]);
-        fx.b.switch_to_block(fold);
-        fx.call("zeo_rt_signal_take", &[out_ptr]);
-        fx.b.ins().jump(ret_ok, &[]);
+        super::blocks::fold_return(&mut fx, out_ptr, ret_ok, normal);
         fx.b.switch_to_block(normal);
         goto_epi(&mut fx, 1);
     } else {

@@ -344,7 +344,7 @@ pub(super) fn ractor_new(fx: &mut Fx, id: NodeId) -> CResult<Option<Operand>> {
         "zeo_rt_ractor_new",
         &[blk, argv, argc, name_ptr, loc_ptr, loc_len, out],
     );
-    fx.fallible(status);
+    crate::clif::blocks::catch_break(fx, status, out);
     fx.owned_created += 1;
     Ok(Some(Operand::Slot {
         ss,

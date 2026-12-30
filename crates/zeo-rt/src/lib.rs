@@ -221,7 +221,7 @@ pub use runtime_meta::{
     runtime_define_method, runtime_define_singleton_method, runtime_replace_method,
     runtime_set_visibility, send_super_dynamic, value_extends, with_pending_defs,
 };
-pub use signal::{Signal, catch_break, home_pop, home_push, return_targets_here};
+pub use signal::{Signal, home_pop, home_push, return_targets_here};
 pub use stack_guard::stack_check;
 pub use symbol::Symbol;
 pub use thread::{

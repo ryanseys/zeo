@@ -66,25 +66,7 @@ ruby_class! {
         // Forward the call-site block to the proc's own `&block` param
         // (`->(&b) { b.call }.call { ... }`); `None` when no block, exactly
         // like a plain `#call`.
-        match p.call_with_block(args, block) {
-            // A `break` inside a non-lambda proc invoked via `#call` has no
-            // iterator to unwind to, so CRuby raises LocalJumpError (`#reason`
-            // `:break`). An iterator yielding to a block reaches `RProc::call`
-            // directly, NOT this dispatch row, so a legitimate iterator break
-            // still propagates as `Signal::Break`. (A lambda folds its own
-            // `break` into a normal return and never surfaces one here.)
-            Err(crate::Signal::Break(v)) if !p.is_lambda() => {
-                Err(crate::dispatch::raise_error_details(
-                    "LocalJumpError",
-                    "break from proc-closure".to_string(),
-                    &[
-                        ("reason", RubyValue::Symbol(crate::Symbol::intern("break"))),
-                        ("exit_value", v),
-                    ],
-                ))
-            }
-            other => other,
-        }
+        p.call_with_block(args, block)
     }
     def "to_proc"(recv) {
         Ok(recv.clone())

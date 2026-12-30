@@ -2072,6 +2072,7 @@ fn take_items_via_each(src: &RubyValue, n: usize) -> Result<Vec<RubyValue>, crat
     }
     let out = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
     let sink = out.clone();
+    let stop = crate::signal::Stop::new();
     let collector = crate::RProc::new(move |a: &[RubyValue]| {
         let mut g = sink.lock();
         // A multi-value yield arrives as one row, like a block's array param.
@@ -2080,14 +2081,13 @@ fn take_items_via_each(src: &RubyValue, n: usize) -> Result<Vec<RubyValue>, crat
             many => RubyValue::Array(crate::array_new(many.to_vec())),
         });
         if g.len() >= n {
-            return Err(crate::Signal::Break(RubyValue::Nil));
+            return Err(stop.claim(crate::signal::stop()));
         }
         Ok(RubyValue::Nil)
     });
     match crate::dispatch::send_value(src, each, &[], Some(RubyValue::Proc(collector))) {
-        // The break either surfaces here or was absorbed by the iterator's
-        // own block-attach site -- both mean "stopped at n", not an error.
-        Ok(_) | Err(crate::Signal::Break(_)) => {}
+        Ok(_) => {}
+        Err(e) if stop.took(&e) => {}
         Err(e) => return Err(e),
     }
     let items = out.lock().clone();

@@ -37,6 +37,30 @@ fn body_contains_return(hir: &crate::hir::Hir, body: &[NodeId]) -> bool {
     body.iter().any(|&n| scan(hir, n))
 }
 
+/// Whether `body` has a `break` of its own, which ends the call the block is
+/// given to. A loop inside it may be what the `break` ends instead; entering
+/// the call for nothing costs little.
+fn body_contains_break(hir: &crate::hir::Hir, body: &[NodeId]) -> bool {
+    fn scan(hir: &crate::hir::Hir, id: NodeId) -> bool {
+        let block = match &hir[id] {
+            HirNode::Break(_) => return true,
+            HirNode::DefMethod { .. } | HirNode::ClassDef { .. } | HirNode::Lambda { .. } => {
+                return false;
+            }
+            HirNode::Call { block, .. }
+            | HirNode::New { block, .. }
+            | HirNode::SuperCall { block, .. } => *block,
+            _ => None,
+        };
+        let mut found = false;
+        hir[id].for_each_child(&mut |n| {
+            found = found || (Some(n) != block && scan(hir, n));
+        });
+        found
+    }
+    body.iter().any(|&n| scan(hir, n))
+}
+
 /// Whether `body` takes a `binding` of its own -- the question
 /// `captures::binding_scope_names` answers, asked here without keeping its
 /// result (the block's own context recomputes it).
@@ -372,10 +396,17 @@ fn build_closure_with(
         }
         (true, None, None) => None,
     };
-    // A body that can raise `Signal::Return` at its own level captures its
-    // home (dead home -> LocalJumpError, the runtime's resolution). A
-    // lambda folds its own returns and needs none.
-    let wants_home = !is_lambda && body_contains_return(&fx.an.compiler.hir, body);
+    // A body with a `return` in it, or in a block inside it, captures the
+    // method that ends. A lambda's end the lambda.
+    let wants_home =
+        !is_lambda && (publishes_eval_home || body_contains_return(&fx.an.compiler.hir, body));
+    // The call this block is written at, entered here because nothing between
+    // the proc and the call can raise; [`catch_break`] leaves it.
+    let breaks = !is_lambda && body_contains_break(&fx.an.compiler.hir, body);
+    if breaks {
+        fx.call("zeo_rt_call_push", &[]);
+        fx.entered_call = true;
+    }
     // The frame label ruby gives this block. It is the SAME string
     // `define_block_fn` puts on the closure's backtrace frame, taken here as
     // well because `RubyVM::InstructionSequence#label` asks the Proc VALUE,
@@ -427,8 +458,8 @@ fn build_closure_with(
     let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
     let null = fx.b.ins().iconst(ptr_ty, 0);
     let lex_blk = lexical_blk.unwrap_or(null);
-    // PROC_LAMBDA = 1, PROC_HOME = 2 (the runtime's bits).
-    let flag_bits = u32::from(is_lambda) | (u32::from(wants_home) << 1);
+    // PROC_LAMBDA = 1, PROC_HOME = 2, PROC_CALL = 4 (the runtime's bits).
+    let flag_bits = u32::from(is_lambda) | (u32::from(wants_home) << 1) | (u32::from(breaks) << 2);
     // `Proc#parameters`, `#arity`, `#source_location`, the Ractor
     // outer-capture verdict: all compile-time constants, baked into ONE
     // `ProcShapeC` row in `zeo_proc_shapes` instead of being rebuilt and
@@ -778,6 +809,18 @@ fn define_block_fn(
             &[home_blk, null, zero8, null, zero32, zero32],
         );
     }
+    // Where a `return` in the blocks inside this body lands: a lambda is an
+    // activation of its own, as a method is; a block's are its own home's.
+    let nested_return =
+        publishes_eval_home || captures::body_contains_escaping_return(&an.compiler, &body);
+    let catches_return =
+        is_lambda && (nested_return || captures::body_contains_begin(&an.compiler, &body));
+    let enters_home = catches_return || nested_return;
+    if catches_return {
+        bfx.call("zeo_rt_home_push", &[]);
+    } else if enters_home {
+        bfx.call("zeo_rt_home_enter", &[env]);
+    }
     // The caller-cref half of the same publication: a string `*_eval`
     // written in this block resolves constants against the block's OWN
     // lexical chain, wherever the proc is eventually called from.
@@ -1045,6 +1088,9 @@ fn define_block_fn(
         if has_frame {
             super::frames::emit_frame_pop(bfx);
         }
+        if enters_home {
+            bfx.call("zeo_rt_home_pop", &[]);
+        }
         if publishes_eval_home {
             bfx.call("zeo_rt_eval_home_pop", &[]);
         }
@@ -1058,26 +1104,11 @@ fn define_block_fn(
     epilogue(&mut bfx, 0);
     let land = bfx.land;
     bfx.b.switch_to_block(land);
-    if is_lambda {
-        // A lambda folds a propagating `Return`/`Break` (a nested block's)
-        // into its own normal return -- the value lands in `out` and the
-        // ok-epilogue runs.
-        let kind = bfx.call_status("zeo_rt_signal_kind", &[]);
-        let is_ret =
-            bfx.b
-                .ins()
-                .icmp_imm_u(IntCC::Equal, kind, i64::from(SignalKind::Return as u8));
-        let is_brk = bfx
-            .b
-            .ins()
-            .icmp_imm_u(IntCC::Equal, kind, i64::from(SignalKind::Break as u8));
-        let folds = bfx.b.ins().bor(is_ret, is_brk);
-        let fold = bfx.b.create_block();
+    if catches_return {
+        // A `return` that a block inside the lambda, or an `ensure`, carried
+        // here ends the lambda with its value.
         let normal = bfx.b.create_block();
-        bfx.b.ins().brif(folds, fold, &[], normal, &[]);
-        bfx.b.switch_to_block(fold);
-        bfx.call("zeo_rt_signal_take", &[out]);
-        bfx.b.ins().jump(ret_ok, &[]);
+        fold_return(&mut bfx, out, ret_ok, normal);
         bfx.b.switch_to_block(normal);
         epilogue(&mut bfx, 1);
     } else {
@@ -1353,25 +1384,44 @@ pub(crate) fn send_with_block_ptr_ops(
     })
 }
 
-/// The block-passing send's landing: a `Break` signal's value IS the
-/// send's value (ruby's `break` out of a block), everything else
-/// propagates. Every send that opened a block channel needs it -- the
-/// plain shape, and the keyword and splat entries alike.
+/// The landing of a send that was given a block: a `break` in the block ends
+/// the send with its value, and everything else propagates. Only a literal
+/// block with a `break` in it entered the call.
 pub(crate) fn catch_break(fx: &mut Fx, status: ir::Value, out: ir::Value) {
-    let ok = fx.b.create_block();
+    if !std::mem::take(&mut fx.entered_call) {
+        fx.fallible(status);
+        return;
+    }
+    let done = fx.b.create_block();
+    let returned = fx.b.create_block();
     let signalled = fx.b.create_block();
-    fx.b.ins().brif(status, signalled, &[], ok, &[]);
+    fx.b.ins().brif(status, signalled, &[], returned, &[]);
     fx.b.switch_to_block(signalled);
+    let broke = fx.call_status("zeo_rt_call_land", &[out]);
+    fx.b.ins().brif(broke, done, &[], fx.land, &[]);
+    fx.b.switch_to_block(returned);
+    fx.call("zeo_rt_home_pop", &[]);
+    fx.b.ins().jump(done, &[]);
+    fx.b.switch_to_block(done);
+}
+
+/// The catch of an activation that entered a home of its own: a
+/// `Signal::Return` aimed at it -- asked before the home pops -- becomes its
+/// value and goes to `ret_ok`; anything else goes to `normal`.
+pub(super) fn fold_return(fx: &mut Fx, out: ir::Value, ret_ok: ir::Block, normal: ir::Block) {
     let kind = fx.call_status("zeo_rt_signal_kind", &[]);
-    let is_break =
+    let is_ret =
         fx.b.ins()
-            .icmp_imm_u(IntCC::Equal, kind, i64::from(SignalKind::Break as u8));
-    let take = fx.b.create_block();
-    fx.b.ins().brif(is_break, take, &[], fx.land, &[]);
-    fx.b.switch_to_block(take);
+            .icmp_imm_u(IntCC::Equal, kind, i64::from(SignalKind::Return as u8));
+    let ask = fx.b.create_block();
+    fx.b.ins().brif(is_ret, ask, &[], normal, &[]);
+    fx.b.switch_to_block(ask);
+    let mine = fx.call_status("zeo_rt_return_targets_here", &[]);
+    let fold = fx.b.create_block();
+    fx.b.ins().brif(mine, fold, &[], normal, &[]);
+    fx.b.switch_to_block(fold);
     fx.call("zeo_rt_signal_take", &[out]);
-    fx.b.ins().jump(ok, &[]);
-    fx.b.switch_to_block(ok);
+    fx.b.ins().jump(ret_ok, &[]);
 }
 
 /// The name a `Ractor.new` isolation check reports for this block, or the

@@ -180,6 +180,9 @@ pub(crate) struct Fx<'e, 'f> {
     /// a BARE `super` at dispatch: a block-shaped body has no parameter
     /// list to forward from, so ruby raises rather than guessing.
     pub define_method_body: bool,
+    /// A block with a `break` was just built for the call being emitted, which
+    /// is entered; its landing leaves it (`blocks::catch_break`).
+    pub entered_call: bool,
     /// This scope's `self` is only known at run time -- a runtime-installed
     /// method body, or a block `instance_eval`/`instance_exec` re-homes. The
     /// class a `protected` check compares against is then whatever `self`
@@ -324,6 +327,7 @@ impl<'e, 'f> Fx<'e, 'f> {
             method_params: None,
             runtime_method_body: false,
             define_method_body: false,
+            entered_call: false,
             self_is_dynamic: false,
             eval_cref: None,
             flip_flop_base: 0,

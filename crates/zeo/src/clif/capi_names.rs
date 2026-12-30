@@ -138,6 +138,16 @@ pub const CAPI: &[CapiSig] = &[
         ret: Some(I32),
     },
     CapiSig {
+        name: "zeo_rt_call_land",
+        params: &[Ptr],
+        ret: Some(U8),
+    },
+    CapiSig {
+        name: "zeo_rt_call_push",
+        params: &[],
+        ret: None,
+    },
+    CapiSig {
         name: "zeo_rt_call_singleton_super_target_args",
         params: &[U32, U8, U32, U32, Ptr, U8, Ptr, Ptr, Ptr],
         ret: Some(I32),
@@ -641,6 +651,11 @@ pub const CAPI: &[CapiSig] = &[
         name: "zeo_rt_hash_set",
         params: &[Ptr, Ptr, Ptr],
         ret: Some(I32),
+    },
+    CapiSig {
+        name: "zeo_rt_home_enter",
+        params: &[Ptr],
+        ret: None,
     },
     CapiSig {
         name: "zeo_rt_home_pop",

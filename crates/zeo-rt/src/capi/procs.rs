@@ -33,6 +33,9 @@ pub struct ProcEnv {
     pub n_cells: usize,
     pub lexical_blk: *const RubyValue,
     pub binding: *const RubyValue,
+    /// Where a `return` written in this body lands, if it has one -- what the
+    /// blocks inside it capture (`zeo_rt_home_enter`).
+    pub(crate) home: Option<crate::signal::JumpHome>,
 }
 
 /// The raw cell-pointer array [`ProcEnv`] exposes, built once at proc
@@ -54,6 +57,13 @@ pub struct ProcEnvOwned {
     ptrs: CellPtrs,
     lexical_blk: Option<RubyValue>,
     binding: Option<RubyValue>,
+    /// Where a `return` in the body lands, for a body that has one.
+    pub(crate) home: Option<crate::signal::JumpHome>,
+    /// The call this block was written at, for a body that can `break`.
+    pub(crate) call: Option<crate::signal::JumpHome>,
+    /// The body was compiled as a block and runs as a lambda, so each call is
+    /// an activation that a `return` in it, or in a block inside it, ends.
+    pub(crate) activates: bool,
 }
 
 impl ProcEnvOwned {
@@ -80,11 +90,16 @@ impl ProcEnvOwned {
     /// that shares the one closure allocation. The raw view is rebuilt
     /// rather than copied, so it points at the cells this struct holds.
     pub(crate) fn share(&self) -> ProcEnvOwned {
-        ProcEnvOwned::new(
-            self.cells.clone(),
-            self.lexical_blk.clone(),
-            self.binding.clone(),
-        )
+        ProcEnvOwned {
+            home: self.home,
+            call: self.call,
+            activates: self.activates,
+            ..ProcEnvOwned::new(
+                self.cells.clone(),
+                self.lexical_blk.clone(),
+                self.binding.clone(),
+            )
+        }
     }
 
     fn new(
@@ -98,6 +113,9 @@ impl ProcEnvOwned {
             ptrs,
             lexical_blk,
             binding,
+            home: None,
+            call: None,
+            activates: false,
         }
     }
 }
@@ -112,6 +130,9 @@ pub(crate) fn call_block_fn(
     args: &[RubyValue],
     block: Option<RubyValue>,
 ) -> Result<RubyValue, Signal> {
+    if env.activates {
+        crate::signal::home_push();
+    }
     let view = ProcEnv {
         cells: env.ptrs.0.as_ptr(),
         n_cells: env.cells.len(),
@@ -123,6 +144,10 @@ pub(crate) fn call_block_fn(
             .binding
             .as_ref()
             .map_or(std::ptr::null(), |v| v as *const RubyValue),
+        home: match env.activates {
+            true => Some(crate::signal::home_current()),
+            false => env.home,
+        },
     };
     let mut out = std::mem::MaybeUninit::<RubyValue>::uninit();
     let mut blk = std::mem::ManuallyDrop::new(block);
@@ -143,20 +168,31 @@ pub(crate) fn call_block_fn(
             out.as_mut_ptr(),
         )
     };
-    if status == zeo_abi::abi::STATUS_OK {
+    let result = if status == zeo_abi::abi::STATUS_OK {
         let v = unsafe { out.assume_init() };
         super::leakcheck::consumed(&v);
         Ok(v)
     } else {
         Err(crate::signal::take_pending()
             .expect("a compiled block answered STATUS_SIGNAL with an empty pending slot"))
+    };
+    if !env.activates {
+        return result;
     }
+    let result = match result {
+        Err(Signal::Return(v)) if crate::signal::return_targets_here() => Ok(v),
+        other => other,
+    };
+    crate::signal::home_pop();
+    result
 }
 
 /// `zeo_rt_proc_new`'s flag bits.
 pub const PROC_LAMBDA: u32 = 1;
 /// Capture the current method activation as the proc's return home.
 pub const PROC_HOME: u32 = 2;
+/// Capture the call being entered, which a `break` in the body ends.
+pub const PROC_CALL: u32 = 4;
 
 /// A fresh cell holding the value moved from `init` -- the storage a
 /// captured local escapes into.
@@ -210,7 +246,7 @@ pub unsafe extern "C" fn zeo_rt_cell_store(cell: *mut Cell, v: *mut RubyValue) {
 }
 
 /// The shared head of the two construction entries: the retained cells,
-/// the borrowed views, the env, the `#binding` capture and the home.
+/// the borrowed views, the env, the `#binding` capture and where its jumps land.
 /// Params/location/outer differ per entry and are added by the caller.
 #[expect(clippy::too_many_arguments, reason = "one C argument per parameter")]
 unsafe fn proc_builder_of(
@@ -238,7 +274,9 @@ unsafe fn proc_builder_of(
         }
     };
     let defining_scope = opt(binding);
-    let env = ProcEnvOwned::new(owned, opt(lexical_blk), defining_scope.clone());
+    let mut env = ProcEnvOwned::new(owned, opt(lexical_blk), defining_scope.clone());
+    env.home = (flags & PROC_HOME != 0).then(crate::signal::home_current);
+    env.call = (flags & PROC_CALL != 0).then(crate::signal::call_current);
     let mut b = crate::rproc::ProcBuilder::from_c(
         f,
         env,
@@ -251,9 +289,6 @@ unsafe fn proc_builder_of(
     // `Proc#binding` asked from outside.
     if let Some(scope) = defining_scope {
         b = b.binding(scope);
-    }
-    if flags & PROC_HOME != 0 {
-        b = b.home();
     }
     b
 }

@@ -205,7 +205,10 @@ where
         crate::thread::claim_main_os_thread();
         crate::builtins::signal::install();
         let _held = crate::gvl::process_gvl().hold();
+        // Where a `return` in a block at the top level lands.
+        crate::signal::home_push();
         let result = body();
+        crate::signal::home_pop();
         // Tear down this thread's suspended fibers HERE, while every
         // thread-local is alive -- the Terminate protocol, not a stack
         // unwind (see `fiber::terminate_thread_fibers`). `at_exit` runs

@@ -29,19 +29,21 @@ use super::symbol::{Id, symbol_of};
 use super::value::{self, Value};
 use std::ffi::{c_char, c_int, c_void};
 use zeo_rt::builtins::wrong_arg_type;
+use zeo_rt::signal::Stop;
 use zeo_rt::{RubyValue, Signal, Symbol};
 
 /// `rb_block_call_func_t`.
 pub type BlockFunc = unsafe extern "C-unwind" fn(Value, Value, c_int, *const Value, Value) -> Value;
 
-/// A C block as the `Option<RubyValue>` `send_value` takes.
+/// A C block as the `Option<RubyValue>` `send_value` takes. `rb_iter_break` in
+/// it ends the call that `stop` answers for.
 ///
 /// # Safety
 ///
 /// `f` must have `rb_block_call_func_t`'s shape.
-unsafe fn as_block(f: Option<BlockFunc>, arg: Value) -> Option<RubyValue> {
+unsafe fn as_block(f: Option<BlockFunc>, arg: Value, stop: Stop) -> Option<RubyValue> {
     // SAFETY: the caller's contract.
-    f.map(|f| RubyValue::Proc(unsafe { super::thread::block_proc(f, arg) }))
+    f.map(|f| RubyValue::Proc(unsafe { super::thread::block_proc(f, arg, Some(stop)) }))
 }
 
 /// The `main` object a top-level call has as its receiver.
@@ -64,8 +66,10 @@ crate::cext_fn! {
     ) -> Value {
         let r = unsafe { value_of(recv) };
         let args = unsafe { args_of(argc, argv) };
-        let block = unsafe { as_block(f, arg) };
-        to_value(&zeo_rt::dispatch::send_value(&r, symbol_of(mid), &args, block)?)
+        let stop = Stop::new();
+        let block = unsafe { as_block(f, arg, stop) };
+        let sent = zeo_rt::dispatch::send_value(&r, symbol_of(mid), &args, block);
+        to_value(&stop.catch(sent)?)
     }
 
     fn rb_block_call_kw(
@@ -90,9 +94,13 @@ crate::cext_fn! {
         block: Option<BlockFunc>,
         arg: Value,
     ) -> Value {
-        let installed = unsafe { as_block(block, arg) };
+        let stop = Stop::new();
+        let installed = unsafe { as_block(block, arg, stop) };
         let _frame = super::call::BlockFrame::enter(installed);
-        super::unwind::protect(|| unsafe { body(barg) })
+        match super::unwind::protect(|| unsafe { body(barg) }) {
+            Err(sig) => to_value(&stop.catch(Err(sig))?),
+            answered => answered,
+        }
     }
 
     /// `rb_each(obj)`: `obj.each` with the current block, which is what
@@ -275,7 +283,7 @@ crate::cext_fn! {
     /// `rb_proc_new(f, arg)`: a `Proc` over a C function.
     fn rb_proc_new(f: BlockFunc, arg: Value) -> Value {
         // SAFETY: the caller's own function, in the loaded image.
-        to_value(&RubyValue::Proc(unsafe { super::thread::block_proc(f, arg) }))
+        to_value(&RubyValue::Proc(unsafe { super::thread::block_proc(f, arg, None) }))
     }
 
     fn rb_proc_arity(p: Value) -> c_int {
@@ -401,11 +409,11 @@ crate::cext_fn! {
 
     /// `rb_iter_break()`: leave the enclosing block, as Ruby's `break` does.
     fn rb_iter_break() -> () {
-        Err(Signal::Break(RubyValue::Nil))
+        Err(zeo_rt::signal::stop())
     }
 
     fn rb_iter_break_value(v: Value) -> () {
-        Err(Signal::Break(unsafe { value_of(v) }))
+        Err(zeo_rt::signal::stop_with(unsafe { value_of(v) }))
     }
 
     // ---- eval, require, load ---------------------------------------------
@@ -780,7 +788,7 @@ fn catch_with(tag: RubyValue, f: Option<BlockFunc>, arg: Value) -> Result<Value,
         return Ok(value::Q_NIL);
     };
     // SAFETY: the caller's own function, in the loaded image.
-    let block = RubyValue::Proc(unsafe { super::thread::block_proc(f, arg) });
+    let block = RubyValue::Proc(unsafe { super::thread::block_proc(f, arg, None) });
     let args = if matches!(tag, RubyValue::Nil) {
         Vec::new()
     } else {

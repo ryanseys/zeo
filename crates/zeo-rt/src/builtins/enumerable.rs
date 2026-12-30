@@ -243,7 +243,7 @@ fn for_each_own(
         };
         match f(std::slice::from_ref(&e)) {
             Ok(()) => {}
-            Err(Signal::Break(_)) => return Ok(()),
+            Err(sig) if crate::signal::stopped(&sig) => return Ok(()),
             Err(other) => return Err(other),
         }
         i += 1;
@@ -272,7 +272,7 @@ fn for_each(
             };
             match f(std::slice::from_ref(&e)) {
                 Ok(_) => {}
-                Err(Signal::Break(_)) => return Ok(()),
+                Err(sig) if crate::signal::stopped(&sig) => return Ok(()),
                 Err(other) => return Err(other),
             }
             i += 1;
@@ -281,9 +281,10 @@ fn for_each(
     }
     // A row's own block declares no keywords, so what `each` yields as some is
     // an ordinary Hash to it.
+    let stop = crate::signal::Stop::new();
     let proc_: RProc = RProc::new(move |yielded: &[RubyValue]| {
         crate::collections::settle_kwargs_tail(yielded, false);
-        f(yielded)
+        f(yielded).map_err(|sig| stop.claim(sig))
     });
     match send_value(
         src.recv,
@@ -292,7 +293,7 @@ fn for_each(
         Some(RubyValue::Proc(proc_)),
     ) {
         Ok(_) => Ok(()),
-        Err(Signal::Break(_)) => Ok(()),
+        Err(sig) if stop.took(&sig) => Ok(()),
         Err(other) => Err(other),
     }
 }
@@ -330,29 +331,6 @@ pub fn each_values(recv: &RubyValue, bind: ForBind) -> Result<Vec<RubyValue>, Si
     Ok(items)
 }
 
-/// Invokes a user block from inside a `for_each` driver, routing a user
-/// `break <v>` into `stash` and converting it to the internal early-stop
-/// signal so `for_each` ends the iteration. The Enumerable method then
-/// returns the stashed value (`user_break`) -- CRuby's TAG_BREAK: a `break`
-/// in the block makes the whole iterator call evaluate to that value, rather
-/// than the partial accumulator. Ordinary results and other signals (a raise,
-/// a `Signal::Return`) pass through untouched. Without this, `for_each`'s
-/// blanket `Break` swallow (which exists for internal early-stop like `find`)
-/// would discard the user's break value.
-fn yield_block(
-    blk: &RProc,
-    args: &[RubyValue],
-    stash: &Mutex<Option<RubyValue>>,
-) -> Result<RubyValue, Signal> {
-    match blk.call(args) {
-        Err(Signal::Break(v)) => {
-            *stash.lock() = Some(v);
-            Err(Signal::Break(RubyValue::Nil))
-        }
-        other => other,
-    }
-}
-
 /// An operator NAME for `reduce`/`inject`: a Symbol or a String, exactly
 /// the two CRuby accepts (`inject("+")` works). Anything else is CRuby's
 /// own TypeError, which names both spellings.
@@ -365,12 +343,6 @@ fn operator_name(v: &RubyValue) -> Result<Symbol, Signal> {
             other.inspect_string()
         )),
     }
-}
-
-/// The value a user `break` stashed (see [`yield_block`]), if any -- the
-/// early-return an Enumerable method makes before yielding its normal result.
-fn user_break(stash: &Mutex<Option<RubyValue>>) -> Option<RubyValue> {
-    stash.lock().take()
 }
 
 /// The zero-argument rule these methods share. CRuby's own answer for an
@@ -399,13 +371,11 @@ pub(crate) fn select(
 ) -> Result<RubyValue, Signal> {
     reject_args(args)?;
     let blk = block_or_enum!(src.recv, method, args, block);
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-    let brk2 = brk.clone();
     let items = fold_each(
         src,
         Vec::new(),
         move |yielded| {
-            let hit = yield_block(&blk, yielded, &brk2)?.truthy() == keep;
+            let hit = blk.call(yielded)?.truthy() == keep;
             Ok(hit.then(|| pack(yielded)))
         },
         |out: &mut Vec<RubyValue>, kept| {
@@ -415,9 +385,6 @@ pub(crate) fn select(
             Ok(())
         },
     )?;
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
-    }
     Ok(RubyValue::Array(array_new(items)))
 }
 
@@ -470,7 +437,7 @@ pub(crate) fn any_all(
             for_each(src, move |yielded| {
                 if test(yielded)? {
                     *hit2.lock() = true;
-                    return Err(Signal::Break(RubyValue::Nil));
+                    return Err(crate::signal::stop());
                 }
                 Ok(RubyValue::Nil)
             })?;
@@ -483,7 +450,7 @@ pub(crate) fn any_all(
             for_each(src, move |yielded| {
                 if !test(yielded)? {
                     *ok2.lock() = false;
-                    return Err(Signal::Break(RubyValue::Nil));
+                    return Err(crate::signal::stop());
                 }
                 Ok(RubyValue::Nil)
             })?;
@@ -496,7 +463,7 @@ pub(crate) fn any_all(
             for_each(src, move |yielded| {
                 if test(yielded)? {
                     *ok2.lock() = false;
-                    return Err(Signal::Break(RubyValue::Nil));
+                    return Err(crate::signal::stop());
                 }
                 Ok(RubyValue::Nil)
             })?;
@@ -513,7 +480,7 @@ pub(crate) fn any_all(
                     let mut s = state2.lock();
                     *s += 1;
                     if *s >= 2 {
-                        return Err(Signal::Break(RubyValue::Nil));
+                        return Err(crate::signal::stop());
                     }
                 }
                 Ok(RubyValue::Nil)
@@ -772,7 +739,7 @@ pub(crate) fn take_drop(src: Src<'_>, args: &[RubyValue], take: bool) -> Result<
             let mut o = out2.lock();
             o.push(pack(yielded));
             if o.len() >= cap {
-                return Err(Signal::Break(RubyValue::Nil));
+                return Err(crate::signal::stop());
             }
             Ok(RubyValue::Nil)
         })?;
@@ -790,10 +757,6 @@ pub(crate) fn take_drop(src: Src<'_>, args: &[RubyValue], take: bool) -> Result<
 /// the same shape as [`find_own`]) -- which is what lets it answer over an
 /// ENDLESS source. Collecting first and scanning afterwards, as this used to,
 /// cannot: `(1..).take_while { |x| x < 4 }` never reaches the scan.
-///
-/// The predicate runs through [`yield_block`], not `blk.call`, so a `break`
-/// inside the USER's block is stashed and returned as the whole call's value
-/// instead of being mistaken for the internal stop.
 pub(crate) fn take_while_own(
     src: Src<'_>,
     args: &[RubyValue],
@@ -803,18 +766,13 @@ pub(crate) fn take_while_own(
     let blk = block_or_enum!(src.recv, "take_while", args, block);
     let out: Arc<Mutex<Vec<RubyValue>>> = Arc::new(Mutex::new(Vec::new()));
     let out2 = out.clone();
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-    let brk2 = brk.clone();
     for_each(src, move |yielded| {
-        if !yield_block(&blk, yielded, &brk2)?.truthy() {
-            return Err(Signal::Break(RubyValue::Nil));
+        if !blk.call(yielded)?.truthy() {
+            return Err(crate::signal::stop());
         }
         out2.lock().push(pack(yielded));
         Ok(RubyValue::Nil)
     })?;
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
-    }
     let items = std::mem::take(&mut *out.lock());
     Ok(RubyValue::Array(array_new(items)))
 }
@@ -835,21 +793,16 @@ pub(crate) fn drop_while_own(
     let blk = block_or_enum!(src.recv, "drop_while", args, block);
     let out: Arc<Mutex<Vec<RubyValue>>> = Arc::new(Mutex::new(Vec::new()));
     let out2 = out.clone();
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-    let brk2 = brk.clone();
     let dropping = Arc::new(Mutex::new(true));
     let dropping2 = dropping.clone();
     for_each(src, move |yielded| {
-        if *dropping2.lock() && yield_block(&blk, yielded, &brk2)?.truthy() {
+        if *dropping2.lock() && blk.call(yielded)?.truthy() {
             return Ok(RubyValue::Nil);
         }
         *dropping2.lock() = false;
         out2.lock().push(pack(yielded));
         Ok(RubyValue::Nil)
     })?;
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
-    }
     let items = std::mem::take(&mut *out.lock());
     Ok(RubyValue::Array(array_new(items)))
 }
@@ -1153,20 +1106,15 @@ pub(crate) fn map_own(
 ) -> Result<RubyValue, Signal> {
     reject_args(args)?;
     let blk = block_or_enum!(src.recv, method, args, block);
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-    let brk2 = brk.clone();
     let items = fold_each(
         src,
         Vec::new(),
-        move |yielded| yield_block(&blk, yielded, &brk2),
+        move |yielded| blk.call(yielded),
         |out: &mut Vec<RubyValue>, v| {
             out.push(v);
             Ok(())
         },
     )?;
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
-    }
     Ok(RubyValue::Array(array_new(items)))
 }
 
@@ -1175,7 +1123,6 @@ pub(crate) fn count_own(
     args: &[RubyValue],
     block: Option<RubyValue>,
 ) -> Result<RubyValue, Signal> {
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
     // One `absorb` for all three arms: they differ only in what DECIDES that
     // an element counts, which is `compute`'s job.
     let bump = |n: &mut i64, hit: bool| {
@@ -1189,15 +1136,12 @@ pub(crate) fn count_own(
     check_arity(args.len(), 0, Some(1))?;
     let n = match (args.len(), block) {
         (0, None) => fold_each(src, 0i64, |_| Ok(true), bump)?,
-        (0, Some(RubyValue::Proc(blk))) => {
-            let brk2 = brk.clone();
-            fold_each(
-                src,
-                0i64,
-                move |yielded| Ok(yield_block(&blk, yielded, &brk2)?.truthy()),
-                bump,
-            )?
-        }
+        (0, Some(RubyValue::Proc(blk))) => fold_each(
+            src,
+            0i64,
+            move |yielded| Ok(blk.call(yielded)?.truthy()),
+            bump,
+        )?,
         (1, _) => {
             let item = args[0].clone();
             fold_each(
@@ -1211,9 +1155,6 @@ pub(crate) fn count_own(
         // oracle-verified -- so the bound is spelled the way it prints.
         (n, _) => return Err(arity_err(n, 1, Some(1))),
     };
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
-    }
     Ok(RubyValue::Int(n))
 }
 
@@ -1227,18 +1168,13 @@ pub(crate) fn find_own(
     let blk = block_or_enum!(src.recv, method, &[], block);
     let hit: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
     let hit2 = hit.clone();
-    let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-    let brk2 = brk.clone();
     for_each(src, move |yielded| {
-        if yield_block(&blk, yielded, &brk2)?.truthy() {
+        if blk.call(yielded)?.truthy() {
             *hit2.lock() = Some(pack(yielded));
-            return Err(Signal::Break(RubyValue::Nil));
+            return Err(crate::signal::stop());
         }
         Ok(RubyValue::Nil)
     })?;
-    if let Some(v) = user_break(&brk) {
-        return Ok(v);
-    }
     let found = hit.lock().take();
     match found {
         Some(v) => Ok(v),
@@ -1449,7 +1385,7 @@ ruby_module! {
         for_each(Src::sending(recv), move |yielded| {
             if crate::builtins::basic_object::rb_equal(&pack(yielded), &needle)? {
                 *found2.lock() = true;
-                return Err(Signal::Break(RubyValue::Nil));
+                return Err(crate::signal::stop());
             }
             Ok(RubyValue::Nil)
         })?;
@@ -1491,7 +1427,7 @@ ruby_module! {
                 let hit2 = hit.clone();
                 for_each(Src::sending(recv), move |yielded| {
                     *hit2.lock() = Some(pack(yielded));
-                    Err(Signal::Break(RubyValue::Nil))
+                    Err(crate::signal::stop())
                 })?;
                 let result = hit.lock().take().unwrap_or(RubyValue::Nil);
                 Ok(result)
@@ -1513,7 +1449,7 @@ ruby_module! {
                     let mut o = out2.lock();
                     o.push(pack(yielded));
                     if o.len() as i64 >= n {
-                        return Err(Signal::Break(RubyValue::Nil));
+                        return Err(crate::signal::stop());
                     }
                     Ok(RubyValue::Nil)
                 })?;
@@ -1546,8 +1482,6 @@ ruby_module! {
         };
         let acc: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(init));
         let acc2 = acc.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
         for_each(Src::sending(recv), move |yielded| {
             let elem = pack(yielded);
             let mut a = acc2.lock();
@@ -1559,9 +1493,7 @@ ruby_module! {
                     // Enumerable machinery.
                     drop(a);
                     let next = match &step {
-                        // A user `break` in the block propagates as the reduce
-                        // value (`yield_block`); an operator Symbol step can't break.
-                        Step::Block(b) => yield_block(b, &[current, elem], &brk2)?,
+                        Step::Block(b) => b.call(&[current, elem])?,
                         Step::Op(op) => send_value(&current, *op, &[elem], None)?,
                     };
                     *acc2.lock() = Some(next);
@@ -1571,9 +1503,6 @@ ruby_module! {
             *a = Some(next);
             Ok(RubyValue::Nil)
         })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
-        }
         let result = acc.lock().take().unwrap_or(RubyValue::Nil);
         Ok(result)
     }
@@ -1584,8 +1513,6 @@ ruby_module! {
         let blk = block_or_enum!(recv, args, block);
         let idx = Arc::new(Mutex::new(0i64));
         let idx2 = idx.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
         for_each(Src::sending(recv), move |yielded| {
             let i = {
                 let mut n = idx2.lock();
@@ -1593,12 +1520,9 @@ ruby_module! {
                 *n += 1;
                 i
             };
-            yield_block(&blk, &[pack(yielded), RubyValue::Int(i)], &brk2)?;
+            blk.call(&[pack(yielded), RubyValue::Int(i)])?;
             Ok(RubyValue::Nil)
         })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
-        }
         Ok(recv.clone())
     }
     // sum(init = 0) { |elem| ... } -- CRuby's numeric ladder minus the
@@ -1744,8 +1668,6 @@ ruby_module! {
         let tail_blk = blk.clone();
         let buf: Arc<Mutex<Vec<RubyValue>>> = Arc::new(Mutex::new(Vec::with_capacity(n)));
         let buf2 = buf.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
         for_each(Src::sending(recv), move |yielded| {
             // Never hold the buffer across the block call: the block may
             // re-enter this receiver.
@@ -1755,20 +1677,14 @@ ruby_module! {
                 (b.len() >= n).then(|| std::mem::take(&mut *b))
             };
             match full {
-                Some(chunk) => yield_block(&blk, &[RubyValue::Array(array_new(chunk))], &brk2),
+                Some(chunk) => blk.call(&[RubyValue::Array(array_new(chunk))]),
                 None => Ok(RubyValue::Nil),
             }
         })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
-        }
         // A short final slice still yields (CRuby pads nothing and drops nothing).
         let tail = std::mem::take(&mut *buf.lock());
         if !tail.is_empty() {
-            match tail_blk.call(&[RubyValue::Array(array_new(tail))]) {
-                Err(Signal::Break(v)) => return Ok(v),
-                other => other?,
-            };
+            tail_blk.call(&[RubyValue::Array(array_new(tail))])?;
         }
         // The block form answers the receiver (Ruby 3.1+), not nil.
         Ok(recv.clone())
@@ -1778,8 +1694,6 @@ ruby_module! {
         let blk = block_or_enum!(recv, args, block);
         let win: Arc<Mutex<Vec<RubyValue>>> = Arc::new(Mutex::new(Vec::with_capacity(n)));
         let win2 = win.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
         for_each(Src::sending(recv), move |yielded| {
             // A sliding window: keep the last n, emit once it is full. Cloned
             // out under the lock so the block never sees the live buffer.
@@ -1792,13 +1706,10 @@ ruby_module! {
                 (w.len() == n).then(|| w.clone())
             };
             match full {
-                Some(window) => yield_block(&blk, &[RubyValue::Array(array_new(window))], &brk2),
+                Some(window) => blk.call(&[RubyValue::Array(array_new(window))]),
                 None => Ok(RubyValue::Nil),
             }
         })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
-        }
         // Fewer than n elements in total: nothing is ever yielded.
         // The block form answers the receiver (Ruby 3.1+), not nil.
         Ok(recv.clone())
@@ -1812,15 +1723,10 @@ ruby_module! {
         // 'Enumerable#each_with_object' one, exactly as CRuby's backtrace does.
         let _frame = crate::frames::synthetic_c_frame("Enumerable#each_with_object");
         let memo2 = memo.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
         for_each(Src::sending(recv), move |yielded| {
-            yield_block(&blk, &[pack(yielded), memo2.clone()], &brk2)?;
+            blk.call(&[pack(yielded), memo2.clone()])?;
             Ok(RubyValue::Nil)
         })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
-        }
         Ok(memo)
     }
     def "take" arity 1 (recv, *args, &_block) {
@@ -1840,8 +1746,7 @@ ruby_module! {
     // Streams and stops at the hit, like `find` -- these two answer the same
     // question and only differ in what they report, so `find` terminating on
     // an endless source while `find_index` collected it first was a bug, not
-    // a design. The block form routes through `yield_block` so a `break` in
-    // the user's predicate is not read as the internal stop.
+    // a design.
     def "find_index"(recv, *args, &block) {
         if args.len() > 1 {
             return Err(arity_err(args.len(), 1, Some(1)));
@@ -1858,13 +1763,11 @@ ruby_module! {
         };
         let hit: Arc<Mutex<Option<i64>>> = Arc::new(Mutex::new(None));
         let hit2 = hit.clone();
-        let brk: Arc<Mutex<Option<RubyValue>>> = Arc::new(Mutex::new(None));
-        let brk2 = brk.clone();
         let idx = Arc::new(Mutex::new(0i64));
         let idx2 = idx.clone();
         for_each(Src::sending(recv), move |yielded| {
             let found = match &blk {
-                Some(p) => yield_block(p, yielded, &brk2)?.truthy(),
+                Some(p) => p.call(yielded)?.truthy(),
                 // The valueless form is rejected above, so `needle` is Some here.
                 None => crate::builtins::basic_object::rb_equal(
                     &pack(yielded),
@@ -1874,14 +1777,11 @@ ruby_module! {
             let mut i = idx2.lock();
             if found {
                 *hit2.lock() = Some(*i);
-                return Err(Signal::Break(RubyValue::Nil));
+                return Err(crate::signal::stop());
             }
             *i += 1;
             Ok(RubyValue::Nil)
         })?;
-        if let Some(v) = user_break(&brk) {
-            return Ok(v);
-        }
         let found = *hit.lock();
         Ok(match found {
             Some(i) => RubyValue::Int(i),

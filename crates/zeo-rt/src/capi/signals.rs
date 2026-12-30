@@ -44,6 +44,7 @@ pub unsafe extern "C" fn zeo_rt_signal_take(out: *mut RubyValue) -> u8 {
                 | None => unreachable!("pending slot changed between peek and take"),
             };
             super::leakcheck::created(&v);
+            // SAFETY: the caller's contract -- `out` is a slot it owns.
             unsafe { out.write(v) };
         }
         SignalKind::None
@@ -61,8 +62,11 @@ pub unsafe extern "C" fn zeo_rt_signal_take(out: *mut RubyValue) -> u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_signal_set(kind: u8, v: *mut RubyValue) {
     let payload = || {
-        super::leakcheck::consumed(unsafe { &*v });
-        unsafe { std::ptr::read(v) }
+        // SAFETY: the kinds that carry a value come with one, which the caller
+        // gives up.
+        let value = unsafe { std::ptr::read(v) };
+        super::leakcheck::consumed(&value);
+        value
     };
     let sig = match kind {
         k if k == SignalKind::Break as u8 => Signal::Break(payload()),
@@ -74,6 +78,7 @@ pub unsafe extern "C" fn zeo_rt_signal_set(kind: u8, v: *mut RubyValue) {
         k if k == SignalKind::Terminate as u8 => Signal::Terminate,
         other => unreachable!("zeo_rt_signal_set: kind {other} is not re-armable"),
     };
+    crate::signal::arm(matches!(sig, Signal::Break(_) | Signal::Return(_)));
     set_pending(sig);
 }
 
@@ -81,13 +86,16 @@ pub unsafe extern "C" fn zeo_rt_signal_set(kind: u8, v: *mut RubyValue) {
 /// to compiled code, which only shuttles the pointer between
 /// [`zeo_rt_signal_save`] and [`zeo_rt_signal_restore`]/
 /// [`zeo_rt_signal_drop`].
-pub struct SavedSignal(Option<Signal>);
+pub struct SavedSignal(Option<Signal>, crate::signal::JumpHome);
 
 /// Move the pending signal (whole -- `Throw` and all) into a saved box for
 /// the `ensure` bracket.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_signal_save() -> *mut SavedSignal {
-    Box::into_raw(Box::new(SavedSignal(take_pending())))
+    Box::into_raw(Box::new(SavedSignal(
+        take_pending(),
+        crate::signal::take_target(),
+    )))
 }
 
 /// Re-arm the saved signal after a normally-finishing `ensure` body. The
@@ -96,8 +104,10 @@ pub unsafe extern "C" fn zeo_rt_signal_save() -> *mut SavedSignal {
 /// wins").
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_signal_restore(saved: *mut SavedSignal) {
+    // SAFETY: the box `zeo_rt_signal_save` made, given back once.
     let saved = unsafe { Box::from_raw(saved) };
     if let Some(sig) = saved.0 {
+        crate::signal::set_target(saved.1);
         set_pending(sig);
     }
 }
@@ -105,6 +115,7 @@ pub unsafe extern "C" fn zeo_rt_signal_restore(saved: *mut SavedSignal) {
 /// Discard a saved signal (the `ensure` body signaled on its own).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_signal_drop(saved: *mut SavedSignal) {
+    // SAFETY: the box `zeo_rt_signal_save` made, given back once.
     drop(unsafe { Box::from_raw(saved) });
 }
 
@@ -113,6 +124,7 @@ pub unsafe extern "C" fn zeo_rt_signal_drop(saved: *mut SavedSignal) {
 /// [`zeo_rt_propagating_leave`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_propagating_enter(saved: *const SavedSignal) -> i8 {
+    // SAFETY: the box `zeo_rt_signal_save` made, not yet given back.
     match unsafe { &(*saved).0 } {
         Some(sig) => crate::handling::propagating_enter_raw(sig) as i8,
         None => 0,
@@ -166,7 +178,36 @@ pub unsafe extern "C" fn zeo_rt_home_push() {
     crate::signal::home_push();
 }
 
-/// Leave it (marks the home dead for any captured `Proc`).
+/// Enter a call whose literal block has a `break` in it.
+#[unsafe(no_mangle)]
+pub extern "C" fn zeo_rt_call_push() {
+    crate::signal::call_push();
+}
+
+/// Enter a block's body under the home its `Proc` captured, for the blocks
+/// written inside it; a null `env` is a body no `return` can leave.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_home_enter(env: *const super::procs::ProcEnv) {
+    // SAFETY: a compiled body hands over the environment it was called with.
+    crate::signal::home_enter(unsafe { env.as_ref() }.and_then(|e| e.home));
+}
+
+/// Leave the call [`zeo_rt_call_push`] entered, on its signalled path: a
+/// `break` aimed at it is taken, and its value moves to `out`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zeo_rt_call_land(out: *mut RubyValue) -> i8 {
+    let broke = with_pending(|p| matches!(p, Some(Signal::Break(_))))
+        && crate::signal::break_targets_here();
+    crate::signal::home_pop();
+    if broke {
+        // SAFETY: the caller's `out` is the call's own result slot, unwritten
+        // on the signalled path.
+        unsafe { zeo_rt_signal_take(out) };
+    }
+    broke as i8
+}
+
+/// Leave whatever was entered last.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zeo_rt_home_pop() {
     crate::signal::home_pop();

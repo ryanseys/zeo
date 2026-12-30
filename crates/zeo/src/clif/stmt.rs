@@ -554,8 +554,10 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
                 // from the method: the block became the method, so there is
                 // no yielding call left to break out of, and CRuby's rule
                 // for a block-turned-method is the lambda one.
-                if fx.define_method_body
-                    && let Some((out, ret_ok)) = fx.ret.or(fx.block_next.map(|(out, b)| (Dest::Mem(out), b)))
+                // A lambda's own body follows it too.
+                if (fx.define_method_body || fx.ret.is_some())
+                    && let Some((out, ret_ok)) =
+                        fx.ret.or(fx.block_next.map(|(out, b)| (Dest::Mem(out), b)))
                 {
                     if fx.ensure_depth != 0 {
                         return signal_jump(fx, value, zeo_abi::abi::SignalKind::Next);
@@ -570,8 +572,8 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
                     fx.continue_unreachable();
                     return Ok(());
                 }
-                // In an escaping block, `break` arms the Break signal the
-                // send-site's catch_break receives.
+                // In a block, `break` arms the Break signal that ends the
+                // call the block was written at (`blocks::catch_break`).
                 if fx.block_next.is_some() {
                     let op = match value {
                         Some(v) => lower_expr(fx, v)?,

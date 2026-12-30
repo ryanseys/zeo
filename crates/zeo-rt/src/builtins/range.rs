@@ -247,11 +247,12 @@ fn range_step(
 fn take_reverse(recv: &RubyValue, n: usize) -> Result<RubyValue, Signal> {
     let out: Arc<Mutex<Vec<RubyValue>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = out.clone();
+    let stop = crate::signal::Stop::new();
     let take = RProc::new(move |args: &[RubyValue]| {
         let mut v = sink.lock();
         v.push(crate::builtins::enumerable::pack(args));
         match v.len() >= n {
-            true => Err(Signal::Break(RubyValue::Nil)),
+            true => Err(stop.claim(crate::signal::stop())),
             false => Ok(RubyValue::Nil),
         }
     });
@@ -262,7 +263,8 @@ fn take_reverse(recv: &RubyValue, n: usize) -> Result<RubyValue, Signal> {
             &[],
             Some(RubyValue::Proc(take)),
         ) {
-            Ok(_) | Err(Signal::Break(_)) => {}
+            Ok(_) => {}
+            Err(sig) if stop.took(&sig) => {}
             Err(other) => return Err(other),
         }
     }
@@ -285,18 +287,13 @@ fn succ_step_walk(recv: &RubyValue, stride: i64, p: crate::RProc) -> Result<Ruby
             _ => Ok(RubyValue::Nil),
         }
     });
-    // A user `break` evaluates the whole `step` call, so its value replaces
-    // the receiver rather than being swallowed by the inner `each`.
-    match crate::dispatch::send_value(
+    crate::dispatch::send_value(
         recv,
         crate::symbol::wk::each(),
         &[],
         Some(RubyValue::Proc(inner)),
-    ) {
-        Err(Signal::Break(v)) => Ok(v),
-        Err(other) => Err(other),
-        Ok(_) => Ok(recv.clone()),
-    }
+    )?;
+    Ok(recv.clone())
 }
 
 /// `range.c`'s generic `range_step` tail: `v + step` and `<=>`, for every

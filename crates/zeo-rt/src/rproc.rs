@@ -83,12 +83,6 @@ pub struct ProcData {
     /// construction of that signature (`params_static`), so building a proc
     /// allocates nothing here.
     params: std::borrow::Cow<'static, [ProcParamMeta]>,
-    /// The method activation this block/lambda was constructed inside (see
-    /// `crate::signal::home_current`). A non-lambda Proc's `return` unwinds to
-    /// this home if it is still on the stack, else raises `LocalJumpError`.
-    /// `None` for a runtime-internal proc or one built at the top level (a
-    /// `return` from the latter is an unconditional `LocalJumpError`).
-    home: Option<crate::signal::ProcHome>,
     /// `Proc#binding` -- the DEFINING scope, captured at construction: the
     /// `self` the block was written under and that scope's own local cells
     /// (never the block's own locals, which do not exist until it runs --
@@ -180,7 +174,6 @@ impl ProcData {
             arity: self.arity,
             is_lambda: self.is_lambda,
             params: self.params.clone(),
-            home: self.home.clone(),
             binding: self.binding.clone(),
             location: self.location,
             origin: self.origin,
@@ -258,7 +251,6 @@ impl ProcBuilder {
             arity,
             is_lambda,
             params: std::borrow::Cow::Borrowed(&[]),
-            home: None,
             binding: None,
             location: None,
             origin: None,
@@ -315,13 +307,6 @@ impl ProcBuilder {
     /// shaped entry's allocation-free path.
     pub fn params_static(mut self, params: &'static [ProcParamMeta]) -> ProcBuilder {
         self.0.params = std::borrow::Cow::Borrowed(params);
-        self
-    }
-
-    /// Capture the current method activation as this proc's home (see
-    /// [`ProcData::home`]). A runtime-internal proc skips it.
-    pub fn home(mut self) -> ProcBuilder {
-        self.0.home = crate::signal::home_current();
         self
     }
 
@@ -543,44 +528,61 @@ impl RProc {
         self.0.location
     }
 
-    /// Resolve a non-lambda Proc's `Signal::Return` against its captured home:
-    /// a live home means a genuine CRuby non-local return (propagate it to
-    /// unwind the method); a dead home (or none) means the `return` has no
-    /// method to jump to -- `LocalJumpError`, as in CRuby. (A lambda folds its
-    /// own `return` internally and never reaches here with one.)
-    fn resolve_home_return(&self, result: Result<RubyValue, Signal>) -> Result<RubyValue, Signal> {
+    /// Aim a `return` or a `break` that this proc's own body just made. In a
+    /// lambda it ends the call. In a block it unwinds to the method, or the
+    /// call, the block was written in, and is a `LocalJumpError` when that is
+    /// no longer running here. A jump the body only relays is somebody else's,
+    /// and already aimed.
+    fn aim_jump(&self, result: Result<RubyValue, Signal>) -> Result<RubyValue, Signal> {
         match result {
-            // Convert ONLY when THIS proc captured a home that has since died.
-            // A `None` home is either a runtime-internal proc merely RELAYING a
-            // `Signal::Return` from a user block it invoked (must propagate,
-            // not swallow), or a top-level proc (current leak behavior kept);
-            // a live home is a genuine non-local return in flight.
-            Err(Signal::Return(v)) if !self.0.is_lambda => match &self.0.home {
-                Some(home) if !crate::signal::proc_home_alive(home) => {
-                    Err(crate::dispatch::raise_error_details(
-                        "LocalJumpError",
-                        "unexpected return".to_string(),
-                        &[
-                            ("reason", RubyValue::Symbol(crate::Symbol::intern("return"))),
-                            ("exit_value", v),
-                        ],
-                    ))
-                }
-                // A live home: a genuine non-local return, marked so the
-                // activation it is aimed at takes it and any method it unwinds
-                // through leaves it alone. A `None` home means this proc is
-                // only relaying somebody else's, whose mark must stand.
-                Some(home) => Err(crate::signal::signal_return_to(home, v)),
-                None => Err(Signal::Return(v)),
-            },
+            Err(sig @ (Signal::Return(_) | Signal::Break(_))) if crate::signal::is_armed() => {
+                self.aim_armed(sig)
+            }
             other => other,
+        }
+    }
+
+    #[cold]
+    fn aim_armed(&self, sig: Signal) -> Result<RubyValue, Signal> {
+        let env = self.0.env.as_ref();
+        let (value, home, reason, message) = match &sig {
+            Signal::Return(v) => (v, env.and_then(|e| e.home), "return", "unexpected return"),
+            Signal::Break(v) => (
+                v,
+                env.and_then(|e| e.call),
+                "break",
+                "break from proc-closure",
+            ),
+            _ => return Err(sig),
+        };
+        if self.0.is_lambda {
+            crate::signal::take_target();
+            return Ok(value.clone());
+        }
+        match home {
+            Some(home) if crate::signal::home_reachable(home) => {
+                crate::signal::set_target(home);
+                Err(sig)
+            }
+            Some(_) => {
+                crate::signal::take_target();
+                Err(crate::dispatch::raise_error_details(
+                    "LocalJumpError",
+                    message.to_string(),
+                    &[
+                        ("reason", RubyValue::Symbol(crate::Symbol::intern(reason))),
+                        ("exit_value", value.clone()),
+                    ],
+                ))
+            }
+            None => Err(sig),
         }
     }
 
     /// Invoke under the block's own lexical self -- ordinary `#call`/`yield`.
     pub fn call(&self, args: &[RubyValue]) -> Result<RubyValue, Signal> {
         let result = (self.0.f)(self.0.env.as_ref(), &self.0.self_val, args, None);
-        self.resolve_home_return(result)
+        self.aim_jump(result)
     }
 
     /// Invoke with `self` REBOUND to `recv` -- `instance_exec`/`instance_eval`.
@@ -602,7 +604,7 @@ impl RProc {
         block: Option<RubyValue>,
     ) -> Result<RubyValue, Signal> {
         let result = (self.0.f)(self.0.env.as_ref(), recv, args, block);
-        self.resolve_home_return(result)
+        self.aim_jump(result)
     }
 
     /// Ordinary `#call` that ALSO forwards a call-site block to the proc's own
@@ -616,7 +618,7 @@ impl RProc {
         block: Option<RubyValue>,
     ) -> Result<RubyValue, Signal> {
         let result = (self.0.f)(self.0.env.as_ref(), &self.0.self_val, args, block);
-        self.resolve_home_return(result)
+        self.aim_jump(result)
     }
 
     /// The block's lexical self -- `Proc#binding`-adjacent reflection, and
@@ -695,10 +697,12 @@ impl RProc {
         if self.0.is_lambda {
             return self.clone();
         }
-        RProc::of(ProcData {
-            is_lambda: true,
-            ..self.0.copy()
-        })
+        let mut data = self.0.copy();
+        data.is_lambda = true;
+        if let Some(env) = &mut data.env {
+            env.activates = env.home.is_some();
+        }
+        RProc::of(data)
     }
 
     /// The class this proc is an instance of -- `Proc` unless a
@@ -871,12 +875,10 @@ mod tests {
         assert!(p.is_lambda());
     }
 
-    /// A Proc with no captured home (`RProc::new`, or `with_meta` without
-    /// `with_home`) PROPAGATES a `Signal::Return` -- it is either internal
-    /// machinery relaying a user block's non-local return, or a top-level
-    /// proc; either way it must not swallow the return.
+    /// Internal machinery relays a user block's non-local return, and must not
+    /// swallow it.
     #[test]
-    fn a_homeless_proc_propagates_a_return_signal() {
+    fn a_runtime_proc_propagates_a_return_signal() {
         let p = RProc::new(|_| Err(Signal::Return(RubyValue::Int(7))));
         assert!(matches!(
             p.call(&[]),
@@ -884,49 +886,22 @@ mod tests {
         ));
     }
 
-    /// A Proc whose captured home is still alive propagates its `Signal::Return`
-    /// (a genuine non-local return in flight); once the home dies the same
-    /// return becomes a `LocalJumpError` -- here surfacing as a panic only
-    /// because the unit test runs without a `ClassRegistry` to build the
-    /// exception.
+    /// A home is reachable while its activation runs, also from a block that
+    /// runs under it, and never again after.
     #[test]
-    fn a_captured_home_gates_return_between_propagate_and_localjump() {
+    fn a_home_is_reachable_only_while_its_activation_runs() {
         crate::signal::home_push();
-        let live = ProcBuilder::from_rust(
-            |_, _, _| Err(Signal::Return(RubyValue::Int(1))),
-            RubyValue::Nil,
-            0,
-            false,
-        )
-        .home()
-        .build();
-        // Home is on the stack: the return propagates.
-        assert!(matches!(
-            live.call(&[]),
-            Err(Signal::Return(RubyValue::Int(1)))
-        ));
-        // Kill the home; the SAME proc now finds no live home.
+        let home = crate::signal::home_current();
+        crate::signal::home_push();
+        crate::signal::home_enter(Some(home));
+        assert_eq!(crate::signal::home_current(), home);
         crate::signal::home_pop();
-        let dead = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| live.call(&[])));
-        assert!(dead.is_err() || dead.unwrap().is_err());
-    }
-
-    /// A lambda folds its own return internally, so it never reaches the
-    /// home-return resolution even if its body yields a `Signal::Return`.
-    #[test]
-    fn a_lambda_never_converts_a_return() {
-        let lam = ProcBuilder::from_rust(
-            |_, _, _| Err(Signal::Return(RubyValue::Int(9))),
-            RubyValue::Nil,
-            0,
-            true,
-        )
-        .home()
-        .build();
-        assert!(matches!(
-            lam.call(&[]),
-            Err(Signal::Return(RubyValue::Int(9)))
-        ));
+        crate::signal::home_pop();
+        assert!(crate::signal::home_reachable(home));
+        crate::signal::home_pop();
+        crate::signal::home_enter(Some(home));
+        assert!(!crate::signal::home_reachable(home));
+        crate::signal::home_pop();
     }
 
     /// The newtype still CALLS like the bare `Arc<dyn Fn>` it replaced --

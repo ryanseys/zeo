@@ -627,16 +627,18 @@ pub(crate) fn coerce_method_name(arg: Option<&RubyValue>) -> Result<Symbol, Sign
 
 /// The block that becomes the method body: the passed block, or a `Proc` given
 /// as the second positional argument (`define_method(:x, some_proc)`). A
-/// `Method`/`UnboundMethod` second argument is a documented fast-follow.
+/// `Method`/`UnboundMethod` second argument is a documented fast-follow. It comes
+/// back as the lambda ruby makes of it: a `return` or a `break` in it ends the
+/// method.
 pub(crate) fn coerce_method_body(
     body: Option<&RubyValue>,
     block: &Option<RubyValue>,
 ) -> Result<RProc, Signal> {
     if let Some(RubyValue::Proc(p)) = block {
-        return Ok(p.clone());
+        return Ok(p.as_lambda());
     }
     if let Some(RubyValue::Proc(p)) = body {
-        return Ok(p.clone());
+        return Ok(p.as_lambda());
     }
     // A body that is present but WRONG is a TypeError naming what the row
     // takes; only an absent one is the "without a block" ArgumentError.

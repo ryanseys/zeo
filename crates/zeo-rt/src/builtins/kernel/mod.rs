@@ -930,7 +930,6 @@ ruby_module! {
         loop {
             match p.call(&[]) {
                 Ok(_) => {}
-                Err(Signal::Break(v)) => return Ok(v),
                 Err(Signal::Raise(exc))
                     if crate::dispatch::is_a(exc.class_id(), zeo_abi::STOP_ITERATION_CLASS) =>
                 {

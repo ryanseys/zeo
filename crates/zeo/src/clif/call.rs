@@ -1465,7 +1465,7 @@ pub(crate) fn lower_super(
             "zeo_rt_send_super_dynamic_args",
             &[self_ptr, args_ptr, spread_v, kw_ptr, blk_ptr, out],
         );
-        fx.fallible(status);
+        super::blocks::catch_break(fx, status, out);
         fx.owned_created += 1;
         return Ok(Operand::Slot {
             ss,
@@ -1528,7 +1528,7 @@ pub(crate) fn lower_super(
                 )
             }
         };
-        fx.fallible(status);
+        super::blocks::catch_break(fx, status, out);
         fx.owned_created += 1;
         return Ok(Operand::Slot {
             ss,
@@ -1578,7 +1578,7 @@ pub(crate) fn lower_super(
             ],
         )
     };
-    fx.fallible(status);
+    super::blocks::catch_break(fx, status, out);
     fx.owned_created += 1;
     Ok(Operand::Slot {
         ss,

@@ -22,6 +22,8 @@ zeo_rt_binding_new ([Ptr, Ptr, Ptr, Usize, Ptr, Usize, U32, U32, U32, Ptr]) -> N
 zeo_rt_block_arg_to_proc ([Ptr, Ptr]) -> Some(I32)
 zeo_rt_box_current ([U32, Ptr]) -> Some(I32)
 zeo_rt_box_handle ([U32, Ptr]) -> Some(I32)
+zeo_rt_call_land ([Ptr]) -> Some(U8)
+zeo_rt_call_push ([]) -> None
 zeo_rt_call_singleton_super_target_args ([U32, U8, U32, U32, Ptr, U8, Ptr, Ptr, Ptr]) -> Some(I32)
 zeo_rt_callsites_init ([Ptr, Ptr, Usize]) -> None
 zeo_rt_case_eq ([Ptr, Ptr, Ptr]) -> Some(I32)
@@ -123,6 +125,7 @@ zeo_rt_handling_pop ([]) -> None
 zeo_rt_handling_push ([Ptr]) -> None
 zeo_rt_hash_new ([Ptr]) -> None
 zeo_rt_hash_set ([Ptr, Ptr, Ptr]) -> Some(I32)
+zeo_rt_home_enter ([Ptr]) -> None
 zeo_rt_home_pop ([]) -> None
 zeo_rt_home_push ([]) -> None
 zeo_rt_install_meta_row ([U32]) -> None

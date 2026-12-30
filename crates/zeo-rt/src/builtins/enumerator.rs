@@ -1627,12 +1627,13 @@ ruby_class! {
                 let taken = arith_walk(&recv_enum(recv).seed.source, |v| {
                     out.push(v.clone());
                     if out.len() as i64 >= want {
-                        return Err(Signal::Break(RubyValue::Nil));
+                        return Err(crate::signal::stop());
                     }
                     Ok(())
                 });
                 match taken {
-                    Ok(()) | Err(Signal::Break(_)) => {}
+                    Ok(()) => {}
+                    Err(sig) if crate::signal::stopped(&sig) => {}
                     Err(e) => return Err(e),
                 }
             }
