@@ -310,7 +310,7 @@ fn required_param_slot(
     let Some(mt) = node.as_multi_target_node() else {
         return required_param_name(node, where_);
     };
-    let group = lower_multi_target_group(result, hir, mt.lefts(), mt.rest(), mt.rights())?;
+    let group = lower_multi_target_group(result, hir, mt.lefts(), mt.rest(), mt.rights(), None)?;
     let slot = format!("__destr_{}", destructures.len());
     let read = hir.push(HirNode::LocalRead(slot.clone()));
     destructures.push((read, group));

@@ -609,6 +609,21 @@ pub(super) fn runtime_scope_const_write(
     name: &str,
     value: NodeId,
 ) -> CResult<Operand> {
+    let sptr = runtime_scope_ptr(fx, id, scope)?;
+    let op = super::expr::lower_expr(fx, value)?;
+    let vptr = ownership::borrow_ptr(fx, &op);
+    if op.owned() {
+        ownership::pool_owned(fx, vptr, op.tag());
+    }
+    Ok(scope_const_set(fx, sptr, name, vptr))
+}
+
+/// The scope half of a runtime-scope write: the namespace's value, borrowed.
+fn runtime_scope_ptr(
+    fx: &mut Fx,
+    id: NodeId,
+    scope: &str,
+) -> CResult<cranelift_codegen::ir::Value> {
     let (head, leaf) = crate::hir::split_const_path(scope);
     let leaf = leaf.to_string();
     let scope_op = match head.filter(|h| !h.is_empty()) {
@@ -622,20 +637,39 @@ pub(super) fn runtime_scope_const_write(
     if scope_op.owned() {
         ownership::pool_owned(fx, sptr, scope_op.tag());
     }
-    let op = super::expr::lower_expr(fx, value)?;
-    let vptr = ownership::borrow_ptr(fx, &op);
-    if op.owned() {
-        ownership::pool_owned(fx, vptr, op.tag());
-    }
+    Ok(sptr)
+}
+
+fn scope_const_set(
+    fx: &mut Fx,
+    sptr: cranelift_codegen::ir::Value,
+    name: &str,
+    vptr: cranelift_codegen::ir::Value,
+) -> Operand {
     let (nptr, nlen) = super::expr::rodata_name(fx, name);
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
     let status = fx.call_status("zeo_rt_scope_const_set", &[sptr, nptr, nlen, vptr, out]);
     fx.fallible(status);
     fx.owned_created += 1;
-    Ok(Operand::Slot {
+    Operand::Slot {
         ss,
         owned: true,
         tag: TagInfo::Unknown,
-    })
+    }
+}
+
+/// [`runtime_scope_const_write`] for a value already in hand -- one target of
+/// a multiple assignment. `vptr` stays the caller's.
+pub(super) fn runtime_scope_const_store(
+    fx: &mut Fx,
+    id: NodeId,
+    scope: &str,
+    name: &str,
+    vptr: cranelift_codegen::ir::Value,
+) -> CResult<()> {
+    let sptr = runtime_scope_ptr(fx, id, scope)?;
+    let stored = scope_const_set(fx, sptr, name, vptr);
+    ownership::discard(fx, stored);
+    Ok(())
 }

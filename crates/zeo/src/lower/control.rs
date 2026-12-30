@@ -266,6 +266,22 @@ fn rescue_binding_target(
             name: String::from_utf8_lossy(t.name().as_slice()).into_owned(),
             value,
         })
+    } else if let Some(t) = node.as_constant_path_target_node() {
+        // `rescue => Foo::ERR` / `expr::ERR` -- the scope is read when the
+        // clause fires.
+        let leaf = t.name().expect("a constant path target always has a name");
+        let name = String::from_utf8_lossy(leaf.as_slice()).into_owned();
+        let path = match t.parent() {
+            Some(p) => super::consts::constant_path_name(&p).ok(),
+            None => Some("Object".to_string()),
+        };
+        match (path, t.parent()) {
+            (None, Some(p)) => {
+                let scope = lower_node(result, hir, &p)?;
+                hir.push(HirNode::DynConstWrite { scope, name, value })
+            }
+            (scope, _) => hir.push(HirNode::ConstWrite { scope, name, value }),
+        }
     } else if let Some(t) = node.as_call_target_node() {
         // `rescue => obj.attr` -- an ordinary setter send, receiver evaluated
         // when the clause fires (CRuby's timing; the copy-out runs first in
@@ -280,7 +296,7 @@ fn rescue_binding_target(
             kwargs: Vec::new(),
             block: None,
             block_arg: None,
-            safe: false,
+            safe: t.is_safe_navigation(),
         })
     } else if let Some(t) = node.as_index_target_node() {
         // `rescue => h[k]` -- `[]=` with the exception as the trailing
@@ -520,7 +536,7 @@ pub(crate) fn try_lower(
     // `for var in iterable ... end` / `for a, b in pairs ... end` -- see
     // `lower_multi_target`'s docs for the full generalized target shape.
     if let Some(for_node) = node.as_for_node() {
-        let target = lower_multi_target(result, hir, &for_node.index())?;
+        let target = lower_multi_target(result, hir, &for_node.index(), None)?;
         let iterable = lower_node(result, hir, &for_node.collection())?;
         let body = lower_body(result, hir, for_node.statements().map(|s| s.as_node()))?;
         return Ok(Some(hir.push(HirNode::For {

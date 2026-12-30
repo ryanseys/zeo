@@ -149,7 +149,12 @@ pub(super) fn const_multi_write(
     let owner_class = match scope {
         Some(s) => match super::boxes::resolve_class_here(fx, s) {
             Some(cid) => cid,
-            None => return fx.unsupported(site, "a constant multi-assignment on a runtime scope"),
+            None => {
+                super::consts::runtime_scope_const_store(fx, site, s, name, addr)?;
+                fx.call("zeo_rt_release", &[addr]);
+                fx.owned_consumed += 1;
+                return Ok(());
+            }
         },
         None => fx.method_class.unwrap_or_else(|| super::boxes::box_top(fx)),
     };
