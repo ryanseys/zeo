@@ -867,11 +867,13 @@ ruby_class! {
         push_owner(cid, &mut out);
         if inherit_flag(inherit) {
             for anc in crate::dispatch::ancestors_of_value(cid) {
-                // `Object`'s constants (every top-level constant) are excluded
-                // from a non-Object module's `constants`, matching CRuby.
-                if *anc == cid || *anc == zeo_abi::OBJECT_CLASS
-                    || *anc == zeo_abi::BASIC_OBJECT_CLASS
-                {
+                // The walk stops AT `Object` (`rb_mod_const_of`), so a class
+                // lists neither the top-level constants nor those of a module
+                // the program includes at top level. `Object` itself lists both.
+                if *anc == zeo_abi::OBJECT_CLASS && cid != zeo_abi::OBJECT_CLASS {
+                    break;
+                }
+                if *anc == cid {
                     continue;
                 }
                 push_owner(*anc, &mut out);
