@@ -847,31 +847,26 @@ fn dynamic_send_argv(
     })
 }
 
-/// The receiver at `recv_ptr` is an instance of EXACTLY `cid`, whose methods
-/// are still the ones compiled: [`typed_direct_send`]'s four questions,
-/// continuing where the answer is yes and leaving for `slow` where it is not.
-/// The caller has checked that `cid` has a bit in the patched bitmap.
+/// The receiver at `recv_ptr` is an instance of EXACTLY `cid`, or of one of
+/// the classes in `also`, whose methods are still the ones compiled:
+/// [`typed_direct_send`]'s four questions, continuing where the answer is yes
+/// and leaving for `slow` where it is not. The caller has checked that every
+/// class named has a bit in the patched bitmap.
+///
+/// The class is asked before its patched bit, because the bit to read is the
+/// one of whichever class matched: a singleton method on one `Base` object
+/// marks `Base` alone, and says nothing about its subclasses.
 pub(crate) fn guard_exact_class(
     fx: &mut Fx,
     recv_ptr: cranelift_codegen::ir::Value,
     cid: crate::compiler::ClassId,
+    also: &[crate::compiler::ClassId],
     slow: cranelift_codegen::ir::Block,
 ) {
     use cranelift_codegen::ir::MemFlagsData;
     use cranelift_codegen::ir::condcodes::IntCC;
     use zeo_abi::abi::{TAG_OFFSET, ValueTag};
-    // Packaged id mode: an own-band id is a table LOAD (see
-    // `Fx::cid_value`), so the bitmap word offset, the bit mask, and the
-    // class comparison below all compute from the loaded value instead of
-    // being baked. Emitted here, in the entry flow, so the value dominates
-    // both guard blocks. `None` keeps today's immediates byte for byte.
-    let dyn_cid = match fx.em.id_mode {
-        super::module::IdMode::Packaged { first } if cid.0 >= first => Some(fx.cid_value(cid.0)),
-        _ => None,
-    };
-
     let gates_chk = fx.b.create_block();
-    let patch_chk = fx.b.create_block();
     let class_chk = fx.b.create_block();
     let fast = fx.b.create_block();
     let fl = MemFlagsData::trusted();
@@ -888,30 +883,7 @@ pub(crate) fn guard_exact_class(
     let wide =
         fx.b.ins()
             .band_imm_u(gates, i64::from(zeo_abi::abi::GATE_TYPED_DIRECT_SLOW));
-    fx.b.ins().brif(wide, slow, &[], patch_chk, &[]);
-
-    fx.b.switch_to_block(patch_chk);
-    let pbase = fx.patched_bits_base();
-    let bit = match dyn_cid {
-        None => {
-            let word =
-                fx.b.ins()
-                    .load(types::I64, fl, pbase, ((cid.0 / 64) * 8) as i32);
-            fx.b.ins().band_imm_u(word, (1u64 << (cid.0 % 64)) as i64)
-        }
-        Some(cv) => {
-            let widx = fx.b.ins().ushr_imm_u(cv, 6);
-            let widx64 = fx.b.ins().uextend(types::I64, widx);
-            let boff = fx.b.ins().ishl_imm_u(widx64, 3);
-            let addr = fx.b.ins().iadd(pbase, boff);
-            let word = fx.b.ins().load(types::I64, fl, addr, 0);
-            let sh = fx.b.ins().band_imm_u(cv, 63);
-            let sh64 = fx.b.ins().uextend(types::I64, sh);
-            let shifted = fx.b.ins().ushr(word, sh64);
-            fx.b.ins().band_imm_u(shifted, 1)
-        }
-    };
-    fx.b.ins().brif(bit, slow, &[], class_chk, &[]);
+    fx.b.ins().brif(wide, slow, &[], class_chk, &[]);
 
     fx.b.switch_to_block(class_chk);
     let live_cid = match super::ivars::inline_object(fx, recv_ptr, cid) {
@@ -931,14 +903,55 @@ pub(crate) fn guard_exact_class(
             live
         }
     };
-    let hit = match dyn_cid {
-        None => {
-            fx.b.ins()
-                .icmp_imm_u(IntCC::Equal, live_cid, i64::from(cid.0))
+    for (i, &c) in std::iter::once(&cid).chain(also).enumerate() {
+        let bit_chk = fx.b.create_block();
+        let next = match i == also.len() {
+            true => slow,
+            false => fx.b.create_block(),
+        };
+        // Packaged id mode: an own-band id is a table LOAD (see
+        // `Fx::cid_value`), so the comparison, the bitmap word and the mask
+        // all compute from the loaded value instead of being baked.
+        let dyn_cid = match fx.em.id_mode {
+            super::module::IdMode::Packaged { first } if c.0 >= first => Some(fx.cid_value(c.0)),
+            _ => None,
+        };
+        let hit = match dyn_cid {
+            None => {
+                fx.b.ins()
+                    .icmp_imm_u(IntCC::Equal, live_cid, i64::from(c.0))
+            }
+            Some(cv) => fx.b.ins().icmp(IntCC::Equal, live_cid, cv),
+        };
+        fx.b.ins().brif(hit, bit_chk, &[], next, &[]);
+
+        fx.b.switch_to_block(bit_chk);
+        let pbase = fx.patched_bits_base();
+        let bit = match dyn_cid {
+            None => {
+                let word = fx
+                    .b
+                    .ins()
+                    .load(types::I64, fl, pbase, ((c.0 / 64) * 8) as i32);
+                fx.b.ins().band_imm_u(word, (1u64 << (c.0 % 64)) as i64)
+            }
+            Some(cv) => {
+                let widx = fx.b.ins().ushr_imm_u(cv, 6);
+                let widx64 = fx.b.ins().uextend(types::I64, widx);
+                let boff = fx.b.ins().ishl_imm_u(widx64, 3);
+                let addr = fx.b.ins().iadd(pbase, boff);
+                let word = fx.b.ins().load(types::I64, fl, addr, 0);
+                let sh = fx.b.ins().band_imm_u(cv, 63);
+                let sh64 = fx.b.ins().uextend(types::I64, sh);
+                let shifted = fx.b.ins().ushr(word, sh64);
+                fx.b.ins().band_imm_u(shifted, 1)
+            }
+        };
+        fx.b.ins().brif(bit, slow, &[], fast, &[]);
+        if next != slow {
+            fx.b.switch_to_block(next);
         }
-        Some(cv) => fx.b.ins().icmp(IntCC::Equal, live_cid, cv),
-    };
-    fx.b.ins().brif(hit, fast, &[], slow, &[]);
+    }
     fx.b.switch_to_block(fast);
 }
 
@@ -1049,11 +1062,11 @@ pub(crate) fn typed_direct_send(
     let ops = arg_ops(fx, site, args, &[])?;
     super::stmt::stamp_call_line(fx, site);
 
-    let (n, name) = (args.len(), name.to_string());
-    guarded_body_call(fx, cid, recv_ptr, &ops, (body_id, has_blk), |fx, ops| {
+    let n = args.len();
+    guarded_body_call(fx, cid, name, recv_ptr, &ops, (body_id, has_blk), |fx, ops| {
         // Dispatch takes its arguments side by side.
         let argv_ptr = argv_of(fx, ops);
-        dynamic_send_argv(fx, recv_ptr, recv_class, &name, argv_ptr, n, bypass)
+        dynamic_send_argv(fx, recv_ptr, recv_class, name, argv_ptr, n, bypass)
     })
     .map(Some)
 }
@@ -1063,6 +1076,7 @@ pub(crate) fn typed_direct_send(
 fn guarded_body_call(
     fx: &mut Fx,
     cid: crate::compiler::ClassId,
+    name: &str,
     recv_ptr: cranelift_codegen::ir::Value,
     ops: &[Operand],
     (body_id, has_blk): (cranelift_module::FuncId, bool),
@@ -1072,7 +1086,17 @@ fn guarded_body_call(
     fx.b.set_cold_block(slow);
     let ss = fx.temp_slot();
     let out = fx.slot_addr(ss, 0);
-    guard_exact_class(fx, recv_ptr, cid, slow);
+    // Subclasses that inherited this very body: running it on one of their
+    // instances is what dispatch would do. Few of them, since each is a
+    // compare the last one waits for and code at every site.
+    const MOST_HEIRS: usize = 3;
+    let also: Vec<_> = (fx.em.typed_sharers.get(&body_id).into_iter().flatten())
+        .copied()
+        .filter(|&c| c != cid && c.0 < zeo_abi::abi::PATCHED_BITS_IDS)
+        .filter(|&c| !fx.an.compiler.may_be_undefined_at_runtime(c, name))
+        .take(MOST_HEIRS)
+        .collect();
+    guard_exact_class(fx, recv_ptr, cid, &also, slow);
 
     // With an int lane every arm meets on the answer's two words; without
     // one, on the slot.
@@ -1176,14 +1200,13 @@ pub(crate) fn self_direct_send(
     let self_ptr = fx.self_ptr.expect("self_ptr is set in the prologue");
     let ops = arg_ops(fx, site, args, &[])?;
     super::stmt::stamp_call_line(fx, site);
-    let name = name.to_string();
-    guarded_body_call(fx, cid, self_ptr, &ops, callee, |fx, ops| {
+    guarded_body_call(fx, cid, name, self_ptr, &ops, callee, |fx, ops| {
         // A bare name keeps the entry whose miss is a NameError.
         if ops.is_empty() {
-            return implicit_send(fx, site, &name, &[]);
+            return implicit_send(fx, site, name, &[]);
         }
         let argv_ptr = argv_of(fx, ops);
-        implicit_send_ptr(fx, &name, argv_ptr, ops.len())
+        implicit_send_ptr(fx, name, argv_ptr, ops.len())
     })
     .map(Some)
 }

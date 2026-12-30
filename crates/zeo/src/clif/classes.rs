@@ -1460,6 +1460,18 @@ pub(crate) fn collect_classes(em: &mut Emitter, analyzed: &Analyzed) -> CResult<
                 None
             };
             if shareable && let Some(shared) = shared_tramp {
+                // The inherited body is this class's direct target too. A
+                // package exports its table by class, so it keeps dispatch.
+                let owner = (scope.defining_class.0, mname.clone());
+                if !native_backed
+                    && em.pkg.is_none()
+                    && let Some(decl) = em.typed_methods.get(&owner).cloned()
+                    && decl.tramp == shared
+                {
+                    let sharers = em.typed_sharers.entry(decl.body).or_default();
+                    sharers.push(ClassId(idx as u32));
+                    em.typed_methods.insert((idx as u32, mname.clone()), decl);
+                }
                 // The visibility row is the class's, not the shared body's,
                 // and it is pushed further down the ordinary path -- so it
                 // has to be pushed here too. A top-level `def` is PRIVATE in
