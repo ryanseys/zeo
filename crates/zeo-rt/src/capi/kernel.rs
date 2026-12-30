@@ -95,7 +95,9 @@ pub unsafe extern "C" fn zeo_rt_eval_method_in_scope(
     caller: u32,
     out: *mut RubyValue,
 ) -> i32 {
+    // SAFETY: the caller passes `argc` initialized values at `argv`.
     let args = unsafe { std::slice::from_raw_parts(argv, argc) };
+    // SAFETY: both point at values the calling frame keeps alive.
     let (recv, scope) = unsafe { (&*recv, &*scope) };
     let name = crate::Symbol::from_u32(name);
     status_out(
@@ -302,6 +304,7 @@ pub unsafe extern "C" fn zeo_rt_using_value(
     slot: u32,
     out: *mut RubyValue,
 ) -> i32 {
+    // SAFETY: both point at values the calling frame keeps alive.
     let (recv, module) = unsafe { (&*recv, &*module) };
     status_out(
         || crate::eval::using_value(box_id, recv, module, slot),

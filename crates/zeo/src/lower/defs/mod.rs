@@ -1924,29 +1924,9 @@ pub(crate) fn try_lower_definition(
                 let recv = lower_node(result, hir, &r)?;
                 let params = lower_params(result, hir, def.parameters())?;
                 let body = hir.in_def_body(|hir| lower_body(result, hir, def.body()))?;
-                // A method-body lambda: its `yield`/`block_given?`/`&block`
-                // reach the block the METHOD is called with, threaded through
-                // `ProcData`'s call-site block slot (see `HirNode::Lambda`'s
-                // `method_body`).
-                let lambda = hir.push(HirNode::Lambda {
-                    params: Box::new(params),
-                    body,
-                    method_body: true,
-                });
-                // Ruby labels a real `def`'s frame after the method however it
-                // is installed, so this one is `name`, not a block. See
-                // `Hir::singleton_def_names`.
-                hir.singleton_def_names.insert(lambda, name.clone());
-                let sym = hir.push(HirNode::SymbolLit(name));
-                return Ok(Some(hir.push(HirNode::Call {
-                    receiver: Some(recv),
-                    name: "define_singleton_method".to_string(),
-                    args: vec![ArrayElem::Single(sym), ArrayElem::Single(lambda)],
-                    kwargs: vec![],
-                    block: None,
-                    block_arg: None,
-                    safe: false,
-                })));
+                return Ok(Some(singleton::define_singleton_method_call(
+                    hir, recv, name, params, body,
+                )));
             }
         };
         let params = lower_params(result, hir, def.parameters())?;

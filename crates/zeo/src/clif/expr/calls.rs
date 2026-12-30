@@ -323,6 +323,9 @@ pub(super) fn plain_call(
     if let Some(op) = runtime_eval(fx, id, receiver, &name, &args)? {
         return Ok(op);
     }
+    if let Some(op) = singleton_syntax(fx, id, receiver, &args)? {
+        return Ok(op);
+    }
     if let Some(op) = runtime_method_eval(fx, id, receiver, &name, &args)? {
         return Ok(op);
     }

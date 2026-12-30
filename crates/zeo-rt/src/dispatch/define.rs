@@ -31,6 +31,19 @@ pub fn define_in_default_definee(
     define_in_default_definee_vis(cref, slf, name, body, private, None)
 }
 
+fn install(
+    definee: &RubyValue,
+    singleton: bool,
+    name: Symbol,
+    body: RubyValue,
+) -> Result<RubyValue, Signal> {
+    if singleton {
+        return crate::runtime_meta::define_singleton(definee, name, Some(&body), &None);
+    }
+    let args = [RubyValue::Symbol(name), body];
+    send_value(definee, Symbol::intern("define_method"), &args, None)
+}
+
 /// Install an eval'd `def` -- see `capi::objects::zeo_rt_eval_define`.
 /// `mode` is `eval::EvalMode` as a byte (0 Caller, 1 ClassEval,
 /// 2 InstanceEval).
@@ -42,17 +55,7 @@ pub fn eval_define(
     vis: u8,
 ) -> Result<RubyValue, Signal> {
     let (definee, singleton) = eval_definee_parts(mode, slf);
-    let installer = if singleton {
-        "define_singleton_method"
-    } else {
-        "define_method"
-    };
-    let out = send_value(
-        &definee,
-        Symbol::intern(installer),
-        &[RubyValue::Symbol(name), body],
-        None,
-    )?;
+    let out = install(&definee, singleton, name, body)?;
     // The snippet's own running visibility default, applied to whatever
     // definee was resolved -- `class_eval("private; def x; end")` marks
     // `x` private exactly as the same two lines in a class body do.
@@ -109,7 +112,7 @@ fn eval_definee_parts(mode: u8, slf: &RubyValue) -> (RubyValue, bool) {
 pub fn eval_definee(mode: u8, slf: &RubyValue) -> Result<RubyValue, Signal> {
     match eval_definee_parts(mode, slf) {
         (v, false) => Ok(v),
-        (v, true) => send_value(&v, Symbol::intern("singleton_class"), &[], None),
+        (v, true) => crate::runtime_meta::runtime_singleton_class(&v),
     }
 }
 
@@ -125,21 +128,16 @@ pub fn define_in_default_definee_vis(
     private: bool,
     body_vis: Option<MethodVisibility>,
 ) -> Result<RubyValue, Signal> {
-    // `(definee, installer, the cref's own -- the only one the caller's
+    // `(definee, singleton, the cref's own -- the only one the caller's
     // top-level verdict is about)`.
-    let (definee, installer, from_cref) = if crate::runtime_meta::singleton_definee(slf) {
-        (slf.clone(), "define_singleton_method", false)
+    let (definee, singleton, from_cref) = if crate::runtime_meta::singleton_definee(slf) {
+        (slf.clone(), true, false)
     } else if let Some(cid) = crate::runtime_meta::module_definee(slf) {
-        (RubyValue::Class(cid), "define_method", false)
+        (RubyValue::Class(cid), false, false)
     } else {
-        (cref.clone(), "define_method", true)
+        (cref.clone(), false, true)
     };
-    let out = send_value(
-        &definee,
-        Symbol::intern(installer),
-        &[RubyValue::Symbol(name), body],
-        None,
-    )?;
+    let out = install(&definee, singleton, name, body)?;
     // A `def` written at the TOP LEVEL is a PRIVATE instance method of Object,
     // however it is spelled -- `p(def m; end)` is the same definition as a
     // bare one, and only the caller reads its `:m`. `define_method` installs
@@ -182,7 +180,7 @@ pub fn alias_in_default_definee(
     old: RubyValue,
 ) -> Result<RubyValue, Signal> {
     let definee = if crate::runtime_meta::singleton_definee(slf) {
-        send_value(slf, Symbol::intern("singleton_class"), &[], None)?
+        crate::runtime_meta::runtime_singleton_class(slf)?
     } else if let Some(cid) = crate::runtime_meta::module_definee(slf) {
         RubyValue::Class(cid)
     } else {

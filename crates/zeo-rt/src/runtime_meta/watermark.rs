@@ -732,6 +732,9 @@ pub fn runtime_singleton_class(recv: &RubyValue) -> Result<RubyValue, Signal> {
 /// documents as clone-only, is copied by both because a class's singleton
 /// methods ARE its class methods and `rb_mod_init_copy` moves those either way).
 pub fn runtime_class_dup(cid: ClassId, clone: bool) -> Result<RubyValue, Signal> {
+    if cid == zeo_abi::BASIC_OBJECT_CLASS {
+        return Err(type_error!("can't copy the root class"));
+    }
     let id_num = maps().next_id.fetch_add(1, Ordering::Relaxed);
     let new_id = ClassId(id_num);
     // The source's chain with the source's own head replaced: same superclass,

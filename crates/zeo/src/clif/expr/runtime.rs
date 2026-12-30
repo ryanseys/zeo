@@ -170,12 +170,7 @@ pub(super) fn runtime_def(
         });
     }
     if is_class_method || !is_def {
-        // Both are ordinary sends to `self`; the proc MOVES into the args.
-        let verb = if is_class_method {
-            "define_singleton_method"
-        } else {
-            "define_method"
-        };
+        // The proc MOVES into the args.
         let argv =
             fx.b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
                 cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
@@ -196,12 +191,15 @@ pub(super) fn runtime_def(
         ownership::write_move_into(fx, &moved, a1);
         fx.owned_created += 1;
         ownership::pool_owned(fx, a1, TagInfo::Known(ValueTag::Proc as u8));
+        if is_class_method {
+            return singleton_entry(fx, "zeo_rt_define_singleton", &[self_ptr, a0]);
+        }
         let recv = Operand::Ptr {
             addr: self_ptr,
             owned: false,
             tag: TagInfo::Unknown,
         };
-        return crate::clif::call::dynamic_send_ptr(fx, recv, verb, a0, 2);
+        return crate::clif::call::dynamic_send_ptr(fx, recv, "define_method", a0, 2);
     }
 
     // The cref's definee -- where the `def` was WRITTEN, a compile-time
@@ -502,4 +500,52 @@ pub(super) fn runtime_method_eval(
         owned: true,
         tag: TagInfo::Unknown,
     }))
+}
+
+/// `class << obj` and `def obj.x`, which read as calls and send nothing -- see
+/// `NodeFlag::SINGLETON_SYNTAX`.
+pub(super) fn singleton_syntax(
+    fx: &mut Fx,
+    id: NodeId,
+    receiver: Option<NodeId>,
+    args: &[crate::hir::ArrayElem],
+) -> CResult<Option<Operand>> {
+    let Some(r) = receiver.filter(|_| {
+        fx.an
+            .compiler
+            .hir
+            .has_flag(id, crate::hir::NodeFlag::SINGLETON_SYNTAX)
+    }) else {
+        return Ok(None);
+    };
+    let op = lower_expr(fx, r)?;
+    let recv = ownership::borrow_ptr(fx, &op);
+    if op.owned() {
+        ownership::pool_owned(fx, recv, op.tag());
+    }
+    if args.is_empty() {
+        return singleton_entry(fx, "zeo_rt_singleton_class_of", &[recv]).map(Some);
+    }
+    let argv = crate::clif::call::build_argv(fx, id, args)?;
+    singleton_entry(fx, "zeo_rt_define_singleton", &[recv, argv]).map(Some)
+}
+
+/// One of the two entries behind [`singleton_syntax`], over `args` and the
+/// result slot.
+pub(crate) fn singleton_entry(
+    fx: &mut Fx,
+    entry: &'static str,
+    args: &[cranelift_codegen::ir::Value],
+) -> CResult<Operand> {
+    let ss = fx.temp_slot();
+    let out = fx.slot_addr(ss, 0);
+    let args: Vec<_> = args.iter().copied().chain([out]).collect();
+    let status = fx.call_status(entry, &args);
+    fx.fallible(status);
+    fx.owned_created += 1;
+    Ok(Operand::Slot {
+        ss,
+        owned: true,
+        tag: TagInfo::Unknown,
+    })
 }

@@ -2079,6 +2079,21 @@ pub fn runtime_define_singleton_method(
     }
 }
 
+/// `def recv.name`, with the body the compiler or `define_singleton_method`
+/// hands over: a Proc or a Method. Ruby sends no message for the `def`, so it
+/// works on a `BasicObject` too.
+pub fn define_singleton(
+    recv: &RubyValue,
+    name: Symbol,
+    body: Option<&RubyValue>,
+    block: &Option<RubyValue>,
+) -> Result<RubyValue, Signal> {
+    if let Some((owner, from)) = body.and_then(crate::builtins::method::method_source) {
+        return runtime_define_singleton_from_method(recv, name, owner, from);
+    }
+    runtime_define_singleton_method(recv, name, coerce_method_body(body, block)?)
+}
+
 /// Installs a singleton method on a heap VALUE at boot, firing no hook.
 ///
 /// CRuby defines its own such rows -- `$LOAD_PATH.resolve_feature_path` is
@@ -2821,7 +2836,8 @@ pub(super) fn global_def_hook(hook: Symbol) -> bool {
 }
 
 /// Whether a body the USER wrote will answer `hook`, as opposed to the no-op
-/// default. Every caller reaches this from a runtime definition, which already
+/// default. An undefined hook counts: ruby sends it all the same, and the
+/// definition ends in `method_missing`. Every caller reaches this from a runtime definition, which already
 /// pays a write lock and an O(#classes) `patch_class`, so an MRO scan here
 /// costs nothing worth latching around.
 fn def_hook_runs(target: &DefTarget<'_>, hook: Symbol) -> bool {
@@ -2835,6 +2851,7 @@ fn def_hook_runs(target: &DefTarget<'_>, hook: Symbol) -> bool {
         // this scan walks class-method tables. So the default costs nothing.
         DefTarget::Class(cid) | DefTarget::Singleton(RubyValue::Class(cid)) => {
             crate::dispatch::class_method_owner(*cid, hook).is_some()
+                || class_method_undefined(*cid, hook)
         }
         // `singleton_method_added` IS an instance method of `BasicObject`, so
         // here the scan does reach the default and it has to be ruled out by
@@ -2842,6 +2859,7 @@ fn def_hook_runs(target: &DefTarget<'_>, hook: Symbol) -> bool {
         // at all -- resolves to `Numeric` and passes.
         DefTarget::Singleton(v) => {
             singleton_method_names(v).contains(&hook)
+                || object_method_undefined(v, hook)
                 || crate::dispatch::method_owner(v.class_id(), hook)
                     .is_some_and(|owner| owner != zeo_abi::BASIC_OBJECT_CLASS)
         }

@@ -98,6 +98,10 @@ impl NodeFlag {
     /// A `BoxScope` spliced from a LITERAL `box.eval("...")`: it runs inside
     /// ruby's two frames, `Ruby::Box#eval` and the snippet's `<compiled>`.
     pub const LITERAL_BOX_EVAL: NodeFlag = NodeFlag(1 << 12);
+    /// A `singleton_class` or `define_singleton_method` call that stands for
+    /// `class << obj` or `def obj.x`. Ruby sends no message for either, so an
+    /// object without the method, or with one of its own, does not matter.
+    pub const SINGLETON_SYNTAX: NodeFlag = NodeFlag(1 << 14);
 }
 
 /// A local the COMPILER introduced -- an evaluate-once receiver/index

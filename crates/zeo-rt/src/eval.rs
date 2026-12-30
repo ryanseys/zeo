@@ -361,7 +361,7 @@ pub(crate) fn using_value(
         None | Some(zeo_abi::KERNEL_CLASS | zeo_abi::MODULE_CLASS)
     );
     if own || !builtin {
-        return crate::dispatch::send_value_in(box_id, recv, name, &[module.clone()], None);
+        return crate::dispatch::send_value_in(box_id, recv, name, std::slice::from_ref(module), None);
     }
     using_activate(slot, module)?;
     Ok(recv.clone())

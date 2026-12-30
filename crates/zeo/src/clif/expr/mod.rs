@@ -24,7 +24,7 @@ pub(crate) use calls::{
 pub(crate) use literals::rodata_name;
 use literals::*;
 use runtime::*;
-pub(crate) use runtime::{binding_value, binding_value_at};
+pub(crate) use runtime::{binding_value, binding_value_at, singleton_entry};
 
 /// `EncodingId(1)` = UTF-8, every plain source literal's encoding.
 pub(super) const ENC_UTF8: i64 = 1;

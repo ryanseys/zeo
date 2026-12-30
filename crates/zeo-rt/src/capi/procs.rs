@@ -561,6 +561,7 @@ pub unsafe extern "C" fn zeo_rt_binding_new(
         unsafe { super::static_str(file, file_len) },
         line,
         box_id,
+        // SAFETY: `cref` is a static table of `cref_len` ids.
         unsafe { std::slice::from_raw_parts(cref, cref_len) }
             .iter()
             .map(|&id| zeo_abi::ClassId(id))
