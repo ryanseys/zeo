@@ -28,7 +28,8 @@
 //! wrong): globals/cvars stay process-shared (CRuby raises IsolationError
 //! on non-main-Ractor access; here they genuinely share -- flagged for the
 //! `Ruby::Box` work, which owns namespace isolation); a receive that can
-//! never be fed blocks forever instead of CRuby's deadlock detection; a
+//! never be fed blocks forever, because deadlock detection counts the threads
+//! of one process and not of one ractor; a
 //! ractor that aborts does not print CRuby's `#<Thread:0x...> terminated with
 //! exception` report on stderr. Block isolation is CRuby's own: an outer-local
 //! capture is [`ractor_new`]'s `ArgumentError`, and an ivar access raises
@@ -413,7 +414,6 @@ pub(crate) fn port_send_in(port: &RPort, value: &RubyValue, move_it: bool) -> Re
     match t.ports.get_mut(&tgt.port_id) {
         Some(q) if !q.closed => {
             q.items.push_back(crossed);
-            crate::gvl::deadlock::note_progress();
             r.recv_cv.notify_all();
             Ok(())
         }
@@ -452,20 +452,9 @@ fn port_receive_locked(port: &RPort) -> Result<RubyValue, Signal> {
         r.status.store(STATUS_BLOCKING, Ordering::SeqCst);
         let _ = r.recv_cv.wait_for(&mut table, Duration::from_millis(2));
         r.status.store(STATUS_RUNNING, Ordering::SeqCst);
-        // POLLED but never REGISTERED, on purpose. The verdict needs
-        // `BLOCKED >= live_thread_count`, so a pure-ractor deadlock can
-        // never reach it -- and it should not: ruby 4.0.6 hangs on exactly
-        // this program (two ractors each waiting on the other) rather than
-        // raising, so registering here would raise where ruby does not.
-        // The poll stays because a ractor waiting while every THREAD is
-        // blocked is a verdict ruby does reach.
-        if crate::gvl::deadlock::no_progress_possible() {
-            drop(table);
-            return Err(crate::gvl::deadlock::signal());
-        }
         // Deliver a pending kill/raise now that we're awake, dropping the
         // lock first so the unwinding thread isn't holding the table mutex.
-        if crate::thread::interrupt_pending() {
+        if crate::thread::interrupt_deliverable() {
             drop(table);
             crate::thread::check_interrupt()?;
             table = r.ports.lock();
@@ -488,7 +477,6 @@ pub(crate) fn port_close(port: &RPort) -> Result<(), Signal> {
     if let Some(q) = t.ports.get_mut(&tgt.port_id) {
         q.closed = true;
     }
-    crate::gvl::deadlock::note_progress();
     r.recv_cv.notify_all();
     Ok(())
 }
@@ -549,7 +537,6 @@ fn finish(r: &RRactor, result: Result<RubyValue, Signal>, aborted: bool) {
     {
         let mut t = r.ports.lock();
         t.ports.clear();
-        crate::gvl::deadlock::note_progress();
         r.recv_cv.notify_all();
     }
     let token = Symbol::intern(if aborted { "aborted" } else { "exited" });
@@ -888,11 +875,7 @@ fn select_wait_locked(me: &RRactor, entries: &[SelectEntry]) -> Result<(usize, R
         me.status.store(STATUS_BLOCKING, Ordering::SeqCst);
         let _ = me.recv_cv.wait_for(&mut table, Duration::from_millis(2));
         me.status.store(STATUS_RUNNING, Ordering::SeqCst);
-        if crate::gvl::deadlock::no_progress_possible() {
-            drop(table);
-            return Err(crate::gvl::deadlock::signal());
-        }
-        if crate::thread::interrupt_pending() {
+        if crate::thread::interrupt_deliverable() {
             drop(table);
             crate::thread::check_interrupt()?;
             table = me.ports.lock();

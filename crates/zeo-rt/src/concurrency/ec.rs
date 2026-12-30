@@ -89,6 +89,9 @@ pub struct Ec {
     /// against a singleton walk -- so a module used both ways would have them
     /// collide on `defining_class`.
     class_mro_resume: Option<crate::dispatch::ClassResume>,
+    /// This fiber's half of the execution id a `Mutex` calls its owner
+    /// (`thread::execution_id`); zero until it needs one.
+    execution: u32,
 }
 
 impl Default for Ec {
@@ -109,6 +112,7 @@ impl Default for Ec {
             cref_stack: Vec::new(),
             mro_resume: None,
             class_mro_resume: None,
+            execution: 0,
         }
     }
 }
@@ -134,5 +138,6 @@ pub fn swap(ec: Ec) -> Ec {
         cref_stack: crate::eval::swap_cref_stack(ec.cref_stack),
         mro_resume: crate::dispatch::swap_mro_resume(ec.mro_resume),
         class_mro_resume: crate::dispatch::swap_class_mro_resume(ec.class_mro_resume),
+        execution: crate::thread::swap_execution_fiber(ec.execution),
     }
 }

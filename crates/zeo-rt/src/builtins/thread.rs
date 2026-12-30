@@ -5,12 +5,8 @@
 //! so both paths agree on join/value semantics. The reflection/state rows
 //! (name/status/`[]`/thread-variables) live only here.
 //!
-//! Three rows report less than CRuby's, all for the same reason -- one OS
-//! thread cannot read another's execution state:
+//! Two rows report less than CRuby's:
 //!
-//! - `#backtrace`/`#backtrace_locations` answer real frames for the CURRENT
-//!   thread and `nil` for a dead one (both as CRuby does), but `[]` for
-//!   another live thread.
 //! - `#priority=` records the number and nothing acts on it. CRuby's is
 //!   advisory on the same platforms.
 //! - `#set_trace_func`/`#add_trace_func` accept `nil` (there is no hook to
@@ -21,11 +17,12 @@
 use crate::builtins::type_error;
 use crate::dispatch::raise_error;
 use crate::thread::{
-    self, RThread, thread_alive, thread_kill, thread_list, thread_outcome, thread_raise,
+    self, RThread, Timing, thread_alive, thread_kill, thread_list, thread_outcome, thread_raise,
     thread_status,
 };
 use crate::value::RubyValue;
 use crate::{Signal, Symbol};
+use std::time::{Duration, Instant};
 use zeo_macros::ruby_class;
 
 /// A Symbol/String storage-key argument as a `Symbol`.
@@ -33,10 +30,159 @@ fn key_sym(v: &RubyValue) -> Result<Symbol, Signal> {
     match v {
         RubyValue::Symbol(s) => Ok(*s),
         RubyValue::Str(s) => Ok(Symbol::intern(&s.lock().to_utf8_lossy())),
+        other => match crate::builtins::convert::check_to_str(other)? {
+            Some(RubyValue::Str(s)) => Ok(Symbol::intern(&s.lock().to_utf8_lossy())),
+            _ => Err(type_error!(
+                "{} is not a symbol nor a string",
+                other.try_inspect_string()?
+            )),
+        },
+    }
+}
+
+/// `#backtrace`'s `(level = 0, length = nil)` or `(range)` over `total`
+/// frames. `None` is ruby's nil for a start past the end.
+fn trace_window(args: &[RubyValue], total: usize) -> Result<Option<(usize, usize)>, Signal> {
+    let args = match args {
+        [level, RubyValue::Nil] => std::slice::from_ref(level),
+        args => args,
+    };
+    let natural = |v: &RubyValue, what: &str| {
+        let n = crate::builtins::convert::to_index(v)?;
+        usize::try_from(n).map_err(|_| crate::builtins::arg_error!("negative {what} ({n})"))
+    };
+    let (start, length) = match args {
+        [] => (0, total),
+        [RubyValue::Range(range)] => {
+            let (first, last, exclusive) = range.parts();
+            let end = |v: &RubyValue| -> Result<i64, Signal> {
+                let n = crate::builtins::convert::to_index(v)?;
+                Ok(if n < 0 { n + total as i64 } else { n })
+            };
+            let start = match first {
+                Some(v) if !v.is_nil() => end(v)?,
+                _ => 0,
+            };
+            let stop = match last {
+                Some(v) if !v.is_nil() => end(v)? + i64::from(!exclusive),
+                _ => total as i64,
+            };
+            let Ok(start) = usize::try_from(start) else {
+                return Ok(None);
+            };
+            (
+                start,
+                usize::try_from(stop).unwrap_or(0).saturating_sub(start),
+            )
+        }
+        [level] => (natural(level, "level")?, total),
+        [level, length, ..] => (natural(level, "level")?, natural(length, "size")?),
+    };
+    Ok((start <= total).then(|| (start, length.min(total - start))))
+}
+
+/// `seconds` from now. `None` is a point too far off to name, which a wait
+/// treats as never.
+fn deadline_in(seconds: f64) -> Option<Instant> {
+    let left = Duration::try_from_secs_f64(seconds.max(0.0)).ok()?;
+    Instant::now().checked_add(left)
+}
+
+/// A duration as `Kernel#sleep`, `Mutex#sleep` and `ConditionVariable#wait`
+/// take it (CRuby's `rb_time_interval`): a number, or anything `divmod` can
+/// split into whole seconds and a fraction.
+pub(crate) fn time_interval(v: &RubyValue) -> Result<Option<Instant>, Signal> {
+    let refused = || {
+        type_error!(
+            "can't convert {} into time interval",
+            crate::builtins::class_name_of(v)
+        )
+    };
+    let seconds = match v {
+        RubyValue::Int(_) | RubyValue::BigInt(_) | RubyValue::Float(_) | RubyValue::Rational(_) => {
+            crate::builtins::numeric::num_to_f64_unchecked(v)
+        }
+        _ => {
+            let divmod = Symbol::intern("divmod");
+            if !crate::dispatch::responds_to_value(v, divmod, true) {
+                return Err(refused());
+            }
+            let parts = crate::dispatch::send_value(v, divmod, &[RubyValue::Int(1)], None)?;
+            let RubyValue::Array(parts) = parts else {
+                return Err(refused());
+            };
+            let parts = parts.lock().to_vec();
+            let [whole, fraction] = parts.as_slice() else {
+                return Err(refused());
+            };
+            let number = |v: &RubyValue| match v {
+                RubyValue::Int(_)
+                | RubyValue::BigInt(_)
+                | RubyValue::Float(_)
+                | RubyValue::Rational(_) => Ok(crate::builtins::numeric::num_to_f64_unchecked(v)),
+                _ => Err(refused()),
+            };
+            number(whole)? + number(fraction)?
+        }
+    };
+    // A NEGATIVE number is an ArgumentError about the interval, not a
+    // TypeError about the type: the value converted fine, it is just out of
+    // range.
+    if seconds < 0.0 {
+        return Err(crate::builtins::arg_error!(
+            "time interval must not be negative"
+        ));
+    }
+    Ok(deadline_in(seconds))
+}
+
+/// A timeout as `Thread#join` and `Queue#pop` take it, which is plain
+/// `rb_num2dbl`: a value already past polls once.
+pub(crate) fn float_seconds(v: &RubyValue) -> Result<Option<Instant>, Signal> {
+    match v {
+        RubyValue::Int(_) | RubyValue::BigInt(_) | RubyValue::Float(_) | RubyValue::Rational(_) => {
+            Ok(deadline_in(crate::builtins::numeric::num_to_f64_unchecked(
+                v,
+            )))
+        }
+        RubyValue::Str(_) | RubyValue::Symbol(_) | RubyValue::Nil | RubyValue::Bool(_) => {
+            Err(crate::builtins::no_implicit(v, "Float"))
+        }
         other => Err(type_error!(
-            "{} is not a symbol nor a string",
-            other.inspect_string()
+            "can't convert {} into Float",
+            crate::builtins::class_name_of(other)
         )),
+    }
+}
+
+/// `Thread.handle_interrupt`'s mask: exception classes to timings.
+fn interrupt_mask(mask: &RubyValue) -> Result<Vec<(RubyValue, Timing)>, Signal> {
+    let pairs = crate::collections::hash_pairs(&crate::builtins::convert::to_rhash(mask)?);
+    pairs
+        .into_iter()
+        .map(|(class, timing)| {
+            let named = match &timing {
+                RubyValue::Symbol(s) => match s.name().as_ref() {
+                    "immediate" => Some(Timing::Immediate),
+                    "on_blocking" => Some(Timing::OnBlocking),
+                    "never" => Some(Timing::Never),
+                    _ => None,
+                },
+                _ => None,
+            };
+            named
+                .map(|timing| (class, timing))
+                .ok_or_else(|| crate::builtins::arg_error!("unknown mask signature"))
+        })
+        .collect()
+}
+
+/// `pending_interrupt?`'s optional class argument.
+fn interrupt_class(error: Option<&RubyValue>) -> Result<Option<zeo_abi::ClassId>, Signal> {
+    match error {
+        None => Ok(None),
+        Some(RubyValue::Class(c)) => Ok(Some(*c)),
+        Some(_) => Err(type_error!("class or module required for rescue clause")),
     }
 }
 
@@ -44,12 +190,6 @@ fn key_sym(v: &RubyValue) -> Result<Symbol, Signal> {
 /// `.pending_interrupt?` class rows operate on.
 fn current() -> RThread {
     thread::thread_current().as_thread_unchecked()
-}
-
-/// Whether `t` is the thread asking, which is the only one whose frames this
-/// process can walk.
-fn is_current(t: &RThread) -> bool {
-    std::sync::Arc::ptr_eq(t, &current())
 }
 
 /// `#set_trace_func`/`#add_trace_func`: `nil` clears a hook that was never
@@ -69,15 +209,42 @@ ruby_class! {
 
     receiver t = crate::RubyValue::Thread;
 
-    // `Thread.new`/`.start`/`.fork(*args) { |*params| }` -- CRuby's three
-    // spellings of one constructor. Codegen intercepts the literal
-    // `Thread.new` form; this row serves the rest and is what makes all
-    // three appear in `Thread.singleton_methods`.
-    def self."new" | "start" | "fork" allocs (_recv, *args, &block) {
-        let Some(block) = block else {
-            return Err(crate::builtins::thread_error!("must be called with a block"));
+    // `Thread.new(*args) { |*params| }`. Codegen intercepts the literal
+    // `Thread.new` form; this row serves the rest. A subclass's `initialize`
+    // runs, and is what starts the thread by reaching `super`.
+    def self."new"(recv, *args, &block) {
+        let class = match recv {
+            RubyValue::Class(c) => *c,
+            _ => zeo_abi::THREAD_CLASS,
         };
-        Ok(thread::thread_new(block, args.to_vec()))
+        let made = thread::thread_allocate(class);
+        let value = RubyValue::Thread(made.clone());
+        crate::dispatch::send_value(
+            &value,
+            crate::symbol::wk::initialize(),
+            args,
+            block,
+        )?;
+        if !thread::thread_started(&made) {
+            return Err(crate::builtins::thread_error!(
+                "uninitialized thread - check '{}#initialize'",
+                crate::dispatch::class_name(class).unwrap_or_default()
+            ));
+        }
+        Ok(value)
+    }
+    // The two that start the block without asking `initialize`.
+    def self."start" | "fork"(recv, *args, &block) {
+        let Some(block) = block else {
+            return Err(crate::builtins::arg_error!("tried to create Proc object without a block"));
+        };
+        let class = match recv {
+            RubyValue::Class(c) => *c,
+            _ => zeo_abi::THREAD_CLASS,
+        };
+        let made = thread::thread_allocate(class);
+        thread::thread_start(&made, block.clone(), args.to_vec());
+        Ok(RubyValue::Thread(made))
     }
 
     def self."current"(_recv) {
@@ -103,12 +270,12 @@ ruby_class! {
                 crate::builtins::check_type_name(target)
             ));
         };
-        thread_kill(target);
+        thread_kill(target)?;
         Ok(RubyValue::Thread(target.clone()))
     }
     def self."exit"(_recv) {
         let me = current();
-        thread_kill(&me);
+        thread_kill(&me)?;
         Ok(RubyValue::Thread(me))
     }
     // `Thread.stop` -- park the caller until another thread wakes it. The park
@@ -136,9 +303,6 @@ ruby_class! {
         thread::set_abort_on_exception_default(on.truthy());
         Ok(on.clone())
     }
-    // `Thread.ignore_deadlock` -- stored and read back. There is no deadlock
-    // detector here to switch off: threads are real OS threads, so a program
-    // that sets this gets exactly the behavior it asked for.
     def self."ignore_deadlock"(_recv) {
         Ok(RubyValue::Bool(thread::ignore_deadlock()))
     }
@@ -146,14 +310,15 @@ ruby_class! {
         thread::set_ignore_deadlock(on.truthy());
         Ok(on.clone())
     }
-    def self."pending_interrupt?" cfunc (_recv, _error?) {
-        Ok(RubyValue::Bool(thread::current_pending_interrupt()))
+    def self."pending_interrupt?" cfunc (_recv, error?) {
+        let class = interrupt_class(error)?;
+        Ok(RubyValue::Bool(thread::thread_pending_interrupt(&current(), class)))
     }
     // `Thread.each_caller_location { |loc| }` -- the caller's frames as
     // `Thread::Backtrace::Location` objects, yielded rather than collected.
-    def self."each_caller_location" cfunc (_recv, *_args, &block) {
+    def self."each_caller_location" cfunc (_recv, _level?, _length?, &block) {
         let Some(block) = block else {
-            return Err(crate::builtins::arg_error!("no block given (yield)"));
+            return Err(crate::builtins::local_jump_error!("no block given"));
         };
         let block = block.as_proc_unchecked();
         for (f, l, m) in crate::frames::caller_frames(1) {
@@ -162,44 +327,26 @@ ruby_class! {
         Ok(RubyValue::Nil)
     }
 
-    // `Thread.handle_interrupt(hash) { ... }` -- CRuby defers/unmasks async
-    // interrupt (`Thread#raise`/`#kill`) delivery inside the block per the
-    // `ExceptionClass => :immediate/:on_blocking/:never` mask. Async interrupts
-    // here only ever deliver at an interruption checkpoint the target itself
-    // reaches, which is `:on_blocking` behavior already -- so the mask is a
-    // no-op and the block just runs. Argument shapes are validated like CRuby
-    // (a Hash, and the block is mandatory).
+    // `Thread.handle_interrupt(ExceptionClass => :immediate/:on_blocking/
+    // :never) { ... }` -- when a `Thread#raise`/`#kill` aimed at this thread
+    // may land while the block runs.
     def self."handle_interrupt"(_recv, mask, &block) {
-        if !matches!(mask, RubyValue::Hash(_)) {
-            return Err(crate::builtins::arg_error!("unknown mask signature"));
-        }
         let Some(b) = block else {
-            return Err(crate::builtins::arg_error!("block is needed"));
+            return Err(crate::builtins::arg_error!("block is needed."));
         };
-        b.as_proc_unchecked().call(&[])
+        let mask = interrupt_mask(mask)?;
+        thread::with_interrupt_mask(mask, || b.as_proc_unchecked().call(&[]))
     }
 
     // `Thread#join(limit = nil)` -- block until the thread finishes,
     // re-raising a stored exception in the caller, then answer the thread
     // itself. With a limit, answer nil if it expires first.
     def "join" cfunc (recv, limit?) {
+        // A non-positive limit polls once and answers, ruby's own reading of
+        // a timeout already past.
         let limit = match limit {
             None | Some(RubyValue::Nil) => None,
-            // A non-positive limit polls once and answers, ruby's own
-            // reading of a timeout already past.
-            Some(RubyValue::Int(n)) => {
-                Some(std::time::Duration::from_secs_f64((*n as f64).max(0.0)))
-            }
-            Some(RubyValue::Float(f)) => Some(std::time::Duration::from_secs_f64(f.max(0.0))),
-            // `Float`, not "time interval": `thread_join_m` runs the
-            // argument through `rb_num2dbl`, where `Kernel#sleep`'s own
-            // converter names the interval instead. Probe-verified.
-            Some(other) => {
-                return Err(type_error!(
-                    "can't convert {} into Float",
-                    crate::builtins::class_name_of(other)
-                ));
-            }
+            Some(v) => float_seconds(v)?,
         };
         match crate::thread::thread_join(t, limit)? {
             true => Ok(recv.clone()),
@@ -211,10 +358,14 @@ ruby_class! {
         thread_outcome(t)
     }
     // `Thread#alive?` -- true until the thread has finished (a non-joining peek).
-    // Every reachable Thread is running or ran -- CRuby's ThreadError,
-    // with the ORIGINAL spawn site appended when one is recorded.
-    private def "initialize" cfunc (recv, *_args, &_block) {
-        let _ = recv;
+    private def "initialize" cfunc (_recv, *args, &block) {
+        let Some(block) = block else {
+            return Err(crate::builtins::thread_error!("must be called with a block"));
+        };
+        if thread::thread_start(t, block.clone(), args.to_vec()) {
+            return Ok(RubyValue::Nil);
+        }
+        // With the ORIGINAL spawn site appended when one is recorded.
         let msg = match crate::thread::thread_origin(t) {
             Some(loc) => format!("already initialized thread - {loc}"),
             None => "already initialized thread".to_string(),
@@ -227,11 +378,9 @@ ruby_class! {
     def "status"(_recv) {
         Ok(thread_status(t))
     }
-    // `Thread#inspect`/`#to_s` -- `#<Thread:0xADDR STATUS>`, where a finished
-    // thread reports `dead` (not the `false`/`nil` that `#status` answers).
     def "inspect" | "to_s"(_recv) {
-        let status = if thread_alive(t) { "run" } else { "dead" };
-        Ok(RubyValue::Str(crate::string_new(thread::thread_inspect(t, status))))
+        let text = thread::thread_inspect(t).into_bytes();
+        Ok(RubyValue::Str(crate::string_from_bytes(text, crate::encoding::ASCII_8BIT)))
     }
     def "name"(_recv) {
         Ok(thread::thread_name(t))
@@ -246,13 +395,14 @@ ruby_class! {
                     .into_owned(),
             ),
         };
+        if text.as_ref().is_some_and(|name| name.contains('\0')) {
+            return Err(crate::builtins::arg_error!("string contains null byte"));
+        }
         thread::thread_set_name(t, text);
         Ok(name.clone())
     }
-    // `Thread#group` -- always `ThreadGroup::Default` (the only group this
-    // runtime models; see `builtins::thread_group`).
     def "group"(_recv) {
-        Ok(crate::builtins::thread_group::default_group())
+        Ok(thread::thread_group(t).unwrap_or(RubyValue::Nil))
     }
     def "report_on_exception"(_recv) {
         Ok(RubyValue::Bool(thread::thread_report_on_exception(t)))
@@ -273,6 +423,9 @@ ruby_class! {
         Ok(thread::thread_local_get(t, key_sym(key)?))
     }
     def "[]="(_recv, key, value) {
+        if t.is_frozen() {
+            return Err(crate::builtins::frozen_error!("can't modify frozen thread locals"));
+        }
         thread::thread_local_set(t, key_sym(key)?, value.clone());
         Ok(value.clone())
     }
@@ -307,6 +460,9 @@ ruby_class! {
         Ok(thread::thread_variable_get(t, key_sym(key)?))
     }
     def "thread_variable_set"(_recv, key, value) {
+        if t.is_frozen() {
+            return Err(crate::builtins::frozen_error!("can't modify frozen thread locals"));
+        }
         thread::thread_variable_set(t, key_sym(key)?, value.clone());
         Ok(value.clone())
     }
@@ -320,40 +476,18 @@ ruby_class! {
     // `Thread#kill`/`#exit`/`#terminate` -- request termination, running the
     // thread's `ensure` blocks; answers the thread itself.
     def "kill" | "exit" | "terminate" (recv) {
-        thread_kill(t);
+        thread_kill(t)?;
         Ok(recv.clone())
     }
-    // `Thread#raise(exc = RuntimeError)` -- inject an exception into the thread,
-    // caught by its next `rescue`. A String becomes a RuntimeError; an exception
-    // class/instance raises as itself (the shared `raise` coercion). A two-argument
-    // `raise(Class, message)` builds `Class` with that message.
+    // `Thread#raise(exc = RuntimeError, message, backtrace, cause:)` -- raise
+    // in the thread, where its next `rescue` can catch it.
     def "raise"(_recv, *args) {
-        let exc = match args {
-            [] => crate::dispatch::coerce_raise_arg(RubyValue::Str(crate::string_new(String::new())))?,
-            [one] => crate::dispatch::coerce_raise_arg(one.clone())?,
-            [class, msg, ..] => {
-                // `Class.exception(message)` -- the CRuby two-arg form.
-                crate::dispatch::send_value(
-                    class,
-                    crate::Symbol::intern("exception"),
-                    std::slice::from_ref(msg),
-                    None,
-                )?
-            }
-        };
-        thread_raise(t, exc);
-        // Raising at YOURSELF is delivered now, not at some later
-        // checkpoint. CRuby's `thread_raise_m` posts and then immediately
-        // runs `RUBY_VM_CHECK_INTS` when the target is self -- without that
-        // line a single-threaded program emits few or no checkpoints, the
-        // first delivery per thread is deliberately swallowed, and the
-        // exception simply never happened.
-        if crate::thread::is_current_thread_pub(t) {
-            crate::thread::check_interrupt()?;
+        if thread_alive(t) {
+            thread_raise(t, crate::builtins::exception::exception_setup(args)?)?;
         }
         Ok(RubyValue::Nil)
     }
-    // `Thread#wakeup` -- clear the stop flag and wake the target; `#run` also
+    // `Thread#wakeup` -- end the target's `sleep` or `Thread.stop`; `#run` also
     // gives up the caller's quantum so the woken thread can make progress.
     def "wakeup"(recv) {
         match thread::thread_wakeup(t) {
@@ -377,7 +511,7 @@ ruby_class! {
         Ok(RubyValue::Int(thread::thread_priority(t)))
     }
     def "priority="(_recv, level) {
-        thread::thread_set_priority(t, level.as_int_unchecked());
+        thread::thread_set_priority(t, crate::builtins::convert::to_index(level)?);
         Ok(level.clone())
     }
     def "native_thread_id"(_recv) {
@@ -386,38 +520,46 @@ ruby_class! {
             None => RubyValue::Nil,
         })
     }
-    def "pending_interrupt?" cfunc (_recv, _error?) {
-        Ok(RubyValue::Bool(thread::thread_pending_interrupt(t)))
+    def "pending_interrupt?" cfunc (_recv, error?) {
+        let class = interrupt_class(error)?;
+        Ok(RubyValue::Bool(thread::thread_pending_interrupt(t, class)))
     }
     def "set_trace_func" | "add_trace_func" (_recv, func) {
         no_trace_func(func)
     }
-    // A dead thread has no stack left to read, which is CRuby's nil; a live
-    // one that is not the caller has a stack no other OS thread can walk.
-    def "backtrace" cfunc (_recv, *_args) {
-        if !thread_alive(t) {
+    // Nil for a thread that has ended or is being killed.
+    def "backtrace" cfunc (_recv, _level?, _length?) {
+        let Some(trace) = thread::trace_of(t) else {
             return Ok(RubyValue::Nil);
-        }
-        let lines = if is_current(t) { crate::frames::caller_lines(0) } else { Vec::new() };
-        let lines = lines
-            .into_iter()
-            .map(|l| RubyValue::Str(crate::string_new(l)))
+        };
+        let Some((start, length)) = trace_window(__args, trace.len())? else {
+            return Ok(RubyValue::Nil);
+        };
+        let lines = trace[start..start + length]
+            .iter()
+            .map(|(f, l, m)| RubyValue::Str(crate::string_new(format!("{f}:{l}:in '{m}'"))))
             .collect();
         Ok(RubyValue::Array(crate::array_new(lines)))
     }
-    def "backtrace_locations" cfunc (_recv, *_args) {
-        if !thread_alive(t) {
+    def "backtrace_locations" cfunc (_recv, _level?, _length?) {
+        let Some(trace) = thread::trace_of(t) else {
             return Ok(RubyValue::Nil);
-        }
-        let frames = if is_current(t) { crate::frames::caller_frames(0) } else { Vec::new() };
-        let rows: Vec<(String, u32, String)> = frames
+        };
+        let Some((start, length)) = trace_window(__args, trace.len())? else {
+            return Ok(RubyValue::Nil);
+        };
+        let rows: Vec<(String, u32, String)> = trace
             .iter()
             .map(|(f, l, m)| ((*f).to_string(), *l, (*m).to_string()))
             .collect();
-        let locations = crate::builtins::backtrace_location::thread_callees(
+        // Callees come off the whole trace, before the window is cut: the
+        // first location kept still calls into the one ahead of it.
+        let mut locations = crate::builtins::backtrace_location::thread_callees(
             &rows,
             Some("backtrace_locations".to_string()),
         );
+        locations.drain(..start);
+        locations.truncate(length);
         Ok(RubyValue::Array(crate::array_new(locations)))
     }
 
