@@ -3,13 +3,11 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::ops::Range;
 
-use crate::enc::case::{
-    CaseMode, CaseOptions, ascii_case_byte, case_bytes, case_single_byte, case_unicode_opts,
-};
 use crate::enc::coderange::{CodeRange, compute_coderange};
 use crate::enc::table::{EncKind, EncodingId, UTF_8};
-use crate::enc::transcode::utf8_seq_len;
+use crate::enc::walk::{char_iter, utf8_len, utf8_offset};
 
 /// A Ruby string's contents: raw `bytes` interpreted through `enc`, with a
 /// lazily-computed `coderange` cache. The `Cell` is sound because every
@@ -284,49 +282,13 @@ impl StrBuf {
         self.to_utf8_lossy().chars().collect()
     }
 
-    /// The BYTE RANGE of each character, in order -- the encoding-correct
-    /// basis for char indexing/slicing/reversing. UTF-8 characters span 1..4
-    /// bytes (a malformed byte counts as a lone 1-byte character); every
-    /// single-byte encoding is exactly one byte per character. Unlike
-    /// `char_vec` (which loses a non-UTF-8 byte's identity by mapping it to a
-    /// Unicode scalar), a range preserves the raw bytes so a substring stays
-    /// in the SAME encoding.
-    pub fn char_ranges(&self) -> Vec<std::ops::Range<usize>> {
-        match self.enc.kind() {
-            EncKind::Utf8 => {
-                let mut ranges = Vec::new();
-                let mut i = 0;
-                while i < self.bytes.len() {
-                    let want = utf8_seq_len(self.bytes[i]);
-                    let end = (i + want).min(self.bytes.len());
-                    if want > 1 && std::str::from_utf8(&self.bytes[i..end]).is_ok() {
-                        ranges.push(i..end);
-                        i = end;
-                    } else {
-                        // ASCII byte or a malformed sequence: one byte.
-                        ranges.push(i..i + 1);
-                        i += 1;
-                    }
-                }
-                ranges
-            }
-            EncKind::Ascii
-            | EncKind::Latin1
-            | EncKind::Binary
-            | EncKind::Registered
-            | EncKind::SingleByte => (0..self.bytes.len()).map(|i| i..i + 1).collect(),
-            EncKind::MultiByte(family) => crate::enc::mb::mb_ranges(family, &self.bytes)
-                .into_iter()
-                .map(|(r, _)| r)
-                .collect(),
-            EncKind::Utf16 { .. } | EncKind::Utf32 { .. } => {
-                let w = crate::enc::wide::wide_of(self.enc.kind()).expect("wide kind");
-                crate::enc::wide::wide_ranges(w, &self.bytes)
-                    .into_iter()
-                    .map(|(r, _, _)| r)
-                    .collect()
-            }
-        }
+    /// The BYTE RANGE of each character, in order. A malformed byte counts as
+    /// a character of its own. For one position, ask [`StrBuf::char_offset`]
+    /// or [`StrBuf::char_span`], which build no list.
+    pub fn char_ranges(&self) -> Vec<Range<usize>> {
+        char_iter(&self.bytes, self.enc)
+            .map(|(at, c)| at..at + c.len)
+            .collect()
     }
 
     /// Whether a character index IS a byte index here, so indexing and slicing
@@ -336,7 +298,7 @@ impl StrBuf {
     /// `char_ranges` walks the WHOLE string, so a loop doing `s[i]` over
     /// `s.length` was quadratic -- `bm_template` spent a quarter of its time
     /// there. The coderange this consults is computed once and cached.
-    fn byte_per_char(&self) -> bool {
+    pub(crate) fn byte_per_char(&self) -> bool {
         match self.enc.kind() {
             EncKind::Ascii
             | EncKind::Latin1
@@ -348,182 +310,140 @@ impl StrBuf {
         }
     }
 
+    /// The byte offset `n` characters on from byte `from`, or how many
+    /// characters short of that the string ends.
+    fn advance(&self, from: usize, n: usize) -> Result<usize, usize> {
+        let rest = &self.bytes[from..];
+        if self.byte_per_char() {
+            return match n.checked_sub(rest.len()) {
+                None | Some(0) => Ok(from + n),
+                Some(short) => Err(short),
+            };
+        }
+        if self.enc.kind() == EncKind::Utf8 && self.valid_encoding() {
+            return utf8_offset(rest, n).map(|at| from + at);
+        }
+        let mut at = 0;
+        for left in (1..=n).rev() {
+            if at == rest.len() {
+                return Err(left);
+            }
+            at += self.enc.char_at(&rest[at..]).len;
+        }
+        Ok(from + at)
+    }
+
+    /// The byte offset character `n` starts at -- the length for the one just
+    /// past the last, `None` beyond that.
+    pub(crate) fn char_offset(&self, n: usize) -> Option<usize> {
+        self.advance(0, n).ok()
+    }
+
+    /// The bytes of the `len` characters from character `start`, which counts
+    /// from the end when negative. `len` is cut to what there is; `None` means
+    /// the start is outside the string.
+    pub(crate) fn char_span(&self, start: i64, len: i64) -> Option<Range<usize>> {
+        let len = usize::try_from(len).ok()?;
+        let from = match usize::try_from(start) {
+            Ok(n) => self.char_offset(n)?,
+            Err(_) => {
+                let back = usize::try_from(start.unsigned_abs()).ok()?;
+                // Near the end of a sound string it is quicker to walk back
+                // than to count all of it.
+                if !self.byte_per_char() && back < self.bytes.len() / 32 && self.valid_encoding() {
+                    let mut at = self.bytes.len();
+                    for _ in 0..back {
+                        at = self.enc.prev_char(&self.bytes, at)?;
+                    }
+                    at
+                } else {
+                    self.char_offset(self.char_len().checked_sub(back)?)?
+                }
+            }
+        };
+        let to = self.advance(from, len).unwrap_or(self.bytes.len());
+        Some(from..to)
+    }
+
+    /// The number of characters before byte `at`.
+    pub(crate) fn chars_before(&self, at: usize) -> usize {
+        let head = &self.bytes[..at];
+        if self.byte_per_char() {
+            return at;
+        }
+        if self.enc.kind() == EncKind::Utf8 && self.valid_encoding() {
+            return utf8_len(head);
+        }
+        char_iter(head, self.enc).count()
+    }
+
+    /// A stretch of the bytes as a string of its own, same encoding.
+    pub(crate) fn part(&self, range: Range<usize>) -> StrBuf {
+        let part = StrBuf::from_bytes(self.bytes[range].to_vec(), self.enc);
+        if self.coderange.get() == CodeRange::SevenBit {
+            part.coderange.set(CodeRange::SevenBit);
+        }
+        part
+    }
+
     /// The `i`-th character (negative counts from the end) as its OWN
     /// same-encoding string, or `None` when out of range.
     pub fn char_at(&self, i: i64) -> Option<StrBuf> {
-        if self.byte_per_char() {
-            let idx = if i < 0 {
-                i + self.bytes.len() as i64
-            } else {
-                i
-            };
-            let byte = *self.bytes.get(usize::try_from(idx).ok()?)?;
-            return Some(StrBuf::from_bytes(vec![byte], self.enc));
-        }
-        let ranges = self.char_ranges();
-        let idx = if i < 0 { i + ranges.len() as i64 } else { i };
-        let r = ranges.get(usize::try_from(idx).ok()?)?.clone();
-        Some(StrBuf::from_bytes(self.bytes[r].to_vec(), self.enc))
+        let span = self.char_span(i, 1)?;
+        (!span.is_empty()).then(|| self.part(span))
     }
 
     /// The substring of `len` characters starting at char `start` (negative
     /// counts from the end), same encoding -- `None` when `start` is out of
     /// range. Clamps `len` to the end.
     pub fn char_substr(&self, start: i64, len: i64) -> Option<StrBuf> {
-        if self.byte_per_char() {
-            let n = self.bytes.len() as i64;
-            let start = if start < 0 { start + n } else { start };
-            if start < 0 || start > n || len < 0 {
-                return None;
-            }
-            let end = start.saturating_add(len).min(n);
-            let bytes = self.bytes[start as usize..end as usize].to_vec();
-            return Some(StrBuf::from_bytes(bytes, self.enc));
-        }
-        let ranges = self.char_ranges();
-        let n = ranges.len() as i64;
-        let start = if start < 0 { start + n } else { start };
-        if start < 0 || start > n || len < 0 {
-            return None;
-        }
-        // Saturating -- see the note in `builtins/array.rs`: an unchecked
-        // `start + len` wraps negative for a user-supplied `len` near `i64::MAX`,
-        // which skips this clamp and indexes `ranges` out of bounds below.
-        let end = start.saturating_add(len).min(n);
-        let bytes = if start == end {
-            Vec::new()
-        } else {
-            self.bytes[ranges[start as usize].start..ranges[(end - 1) as usize].end].to_vec()
-        };
-        Some(StrBuf::from_bytes(bytes, self.enc))
+        self.char_span(start, len).map(|span| self.part(span))
     }
 
     /// The string reversed by CHARACTER (multibyte-safe), same encoding.
     pub fn reversed(&self) -> StrBuf {
         let mut bytes = Vec::with_capacity(self.bytes.len());
-        for r in self.char_ranges().into_iter().rev() {
-            bytes.extend_from_slice(&self.bytes[r]);
+        if self.byte_per_char() {
+            bytes.extend(self.bytes.iter().rev());
+        } else if let Some(text) = self.sound_utf8() {
+            let mut end = text.len();
+            for (at, _) in text.char_indices().rev() {
+                bytes.extend_from_slice(&self.bytes[at..end]);
+                end = at;
+            }
+        } else {
+            for r in self.char_ranges().into_iter().rev() {
+                bytes.extend_from_slice(&self.bytes[r]);
+            }
         }
         StrBuf::from_bytes(bytes, self.enc)
     }
 
+    /// The text of a UTF-8 string that is sound.
+    fn sound_utf8(&self) -> Option<&str> {
+        let utf8 = self.enc == UTF_8 && self.valid_encoding();
+        utf8.then(|| std::str::from_utf8(&self.bytes).ok()).flatten()
+    }
+
     pub fn char_len(&self) -> usize {
-        match self.enc.kind() {
-            // One character per byte for every single-byte encoding.
-            EncKind::Ascii
-            | EncKind::Latin1
-            | EncKind::Binary
-            | EncKind::Registered
-            | EncKind::SingleByte => self.bytes.len(),
-            EncKind::Utf8 | EncKind::MultiByte(_) if self.ascii_only() => self.bytes.len(),
-            EncKind::Utf8
-            | EncKind::MultiByte(_)
-            | EncKind::Utf16 { .. }
-            | EncKind::Utf32 { .. } => self.char_ranges().len(),
-        }
+        self.chars_before(self.bytes.len())
     }
 
-    /// Uppercase / lowercase / swapcase / capitalize, per this string's
-    /// encoding, returning a same-encoding string. UTF-8 gets full Unicode
-    /// case mapping (identical to the pre-encoding behavior); the single-byte
-    /// encodings fold ASCII always, plus Latin-1's own accented-letter range.
-    pub fn upcased(&self) -> StrBuf {
-        self.case_mapped(CaseMode::Up, CaseOptions::default())
-    }
-    pub fn downcased(&self) -> StrBuf {
-        self.case_mapped(CaseMode::Down, CaseOptions::default())
-    }
-    pub fn swapcased(&self) -> StrBuf {
-        self.case_mapped(CaseMode::Swap, CaseOptions::default())
-    }
-    pub fn capitalized(&self) -> StrBuf {
-        self.case_mapped(CaseMode::Cap, CaseOptions::default())
+    /// The string's whole content replaced by a splice: `with`'s bytes in
+    /// place of `range`, under the encoding the two agree on.
+    pub(crate) fn splice(&mut self, range: Range<usize>, with: &[u8], enc: EncodingId) {
+        self.bytes.owned().splice(range, with.iter().copied());
+        self.enc = enc;
+        self.coderange.set(CodeRange::Unknown);
     }
 
-    /// The four rows under ruby's `:ascii`/`:turkic`/`:lithuanian`/`:fold`
-    /// options.
-    pub(crate) fn cased_with(&self, mode: CaseMode, opts: CaseOptions) -> StrBuf {
-        self.case_mapped(mode, opts)
-    }
-
-    fn case_mapped(&self, mode: CaseMode, opts: CaseOptions) -> StrBuf {
-        match self.enc.kind() {
-            EncKind::Utf8 => {
-                StrBuf::from_utf8(case_unicode_opts(&self.to_utf8_lossy(), mode, opts))
-            }
-            EncKind::Ascii | EncKind::Binary | EncKind::Registered => {
-                StrBuf::from_bytes(case_bytes(&self.bytes, mode, ascii_case_byte), self.enc)
-            }
-            // Latin-1: full Unicode case through the identity byte<->scalar
-            // mapping (`ß` -> `"SS"`, unrepresentable results kept).
-            EncKind::Latin1 => StrBuf::from_bytes(
-                case_single_byte(&self.bytes, mode, &|b| Some(b as char), &|c| {
-                    u8::try_from(c as u32).ok()
-                }),
-                self.enc,
-            ),
-            EncKind::SingleByte => {
-                let table = self.enc.single_byte_table();
-                let bytes = if table.unicode_case {
-                    case_single_byte(&self.bytes, mode, &|b| table.decode(b), &|c| {
-                        table.encode(c)
-                    })
-                } else {
-                    // KOI8-R: CRuby folds ASCII letters only.
-                    case_bytes(&self.bytes, mode, ascii_case_byte)
-                };
-                StrBuf::from_bytes(bytes, self.enc)
-            }
-            // CRuby folds ASCII only in the CJK encodings (oracle-verified:
-            // Shift_JIS fullwidth `ａ` upcases UNCHANGED, kana untouched).
-            // Multibyte trail bytes can land in the ASCII letter range
-            // (Shift_JIS trail 0x61 is `a`), so the fold walks by CHARACTER
-            // and touches only 1-byte units.
-            EncKind::MultiByte(family) => {
-                let mut bytes = self.bytes.to_vec();
-                for (r, _) in crate::enc::mb::mb_ranges(family, &self.bytes) {
-                    if r.len() == 1 && bytes[r.start] < 0x80 {
-                        let up = match mode {
-                            CaseMode::Up => true,
-                            CaseMode::Down => false,
-                            CaseMode::Swap => bytes[r.start].is_ascii_lowercase(),
-                            CaseMode::Cap => r.start == 0,
-                        };
-                        bytes[r.start] = ascii_case_byte(bytes[r.start], up);
-                    }
-                }
-                StrBuf::from_bytes(bytes, self.enc)
-            }
-            // UTF-16/32: full Unicode case per character, re-encoded in
-            // place; a broken unit's bytes are copied through untouched.
-            EncKind::Utf16 { .. } | EncKind::Utf32 { .. } => {
-                let w = crate::enc::wide::wide_of(self.enc.kind()).expect("wide kind");
-                let mut out = Vec::with_capacity(self.bytes.len());
-                for (i, (r, scalar, _)) in crate::enc::wide::wide_ranges(w, &self.bytes)
-                    .into_iter()
-                    .enumerate()
-                {
-                    let Some(c) = scalar else {
-                        out.extend_from_slice(&self.bytes[r]);
-                        continue;
-                    };
-                    let up = match mode {
-                        CaseMode::Up => true,
-                        CaseMode::Down => false,
-                        CaseMode::Swap => !c.is_uppercase(),
-                        CaseMode::Cap => i == 0,
-                    };
-                    let cased: Vec<char> = if up {
-                        c.to_uppercase().collect()
-                    } else {
-                        c.to_lowercase().collect()
-                    };
-                    for cc in cased {
-                        out.extend(crate::enc::wide::wide_encode_char(w, cc));
-                    }
-                }
-                StrBuf::from_bytes(out, self.enc)
-            }
+    /// The string cut down to one stretch of itself.
+    pub(crate) fn keep(&mut self, range: Range<usize>) {
+        let bytes = self.bytes.owned();
+        bytes.truncate(range.end);
+        bytes.drain(..range.start);
+        if self.coderange.get() != CodeRange::SevenBit {
+            self.coderange.set(CodeRange::Unknown);
         }
     }
 
@@ -534,9 +454,17 @@ impl StrBuf {
     /// crate keeps `Signal` out of the encoding layer).
     pub fn push_buf(&mut self, other: &StrBuf) -> Result<(), IncompatibleEncodings> {
         let enc = compat_concat_enc(self, other).ok_or(IncompatibleEncodings)?;
+        // Joining strings that are sound in one encoding gives a sound string,
+        // so a coderange already known here stays known: a loop that appends
+        // and then indexes must not scan the whole string on every turn.
+        let coderange = match self.coderange.get() {
+            CodeRange::SevenBit => other.coderange(),
+            CodeRange::Valid if enc == self.enc && other.valid_encoding() => CodeRange::Valid,
+            _ => CodeRange::Unknown,
+        };
         self.bytes.owned().extend_from_slice(other.bytes());
         self.enc = enc;
-        self.coderange.set(CodeRange::Unknown);
+        self.coderange.set(coderange);
         Ok(())
     }
 
@@ -576,12 +504,12 @@ impl StrBuf {
     /// The `(bytes, encoding-tag)` a Hash key / `eql?` comparison uses.
     /// Ruby's rule: two strings are the same key iff their bytes match AND
     /// they're encoding-compatible -- and an ASCII-only string is compatible
-    /// with EVERY encoding. So an ascii-only string gets the shared tag `0`
+    /// with EVERY encoding, as an empty one does. So an ascii-only string gets the shared tag `0`
     /// (encoding-agnostic), and any other string gets `enc + 1`, making
     /// `"abc"` one key across encodings while `"caf\xe9"` in UTF-8 vs
     /// Latin-1 are distinct keys.
     pub fn hash_key_tag(&self) -> u8 {
-        if self.ascii_only() { 0 } else { self.enc.0 + 1 }
+        if self.is_empty() || self.ascii_only() { 0 } else { self.enc.0 + 1 }
     }
 
     /// One byte, or `None` past the end (`String#getbyte`).

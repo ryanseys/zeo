@@ -428,7 +428,8 @@ fn send_value_in_reason_inner(
     // it would never reach File's or Math's rows.
     if let RubyValue::Class(cid) = recv {
         // Already walked, and nothing below had the name.
-        if let Some(hit) = method_table::class_fallthrough(g, box_id, *cid, name) {
+        if let Some(row) = method_table::class_fallthrough(g, box_id, *cid, name) {
+            let hit = &row.hit;
             return with_c_frame(hit.frame_label, || hit.f.call(recv, args, block));
         }
         // Retired by an `undef` inside `class << self` -- checked before any
@@ -730,12 +731,17 @@ fn send_value_in_reason_inner(
     // program -- takes the flattened one-probe form of the same walk
     // (`flat_value_hit`); a per-box patch or live overlay keeps the full
     // walk, whose per-ancestor `(box, name)` probe it needs.
+    //
+    // A live overlay that has not touched this class, `Class` or `Module` has
+    // nothing to add for a CLASS receiver either.
+    let settled =
+        matches!(recv, RubyValue::Class(c) if method_table::class_side_settled(g, *c));
     let cid = recv.class_id();
-    if box_id == 0 && !crate::runtime_meta::gates_live(g) {
+    if box_id == 0 && (settled || !crate::runtime_meta::gates_live(g)) {
         if let Some(hit) = REGISTRY.get().and_then(|r| r.flat_value_hit(cid, name)) {
             if let Some(hit) = hit {
-                if let RubyValue::Class(cid) = recv {
-                    method_table::record_class_fallthrough(g, *cid, name, &hit);
+                if settled {
+                    method_table::record_class_fallthrough(recv, name, &hit);
                 }
                 return with_c_frame(hit.frame_label, || hit.f.call(recv, args, block));
             }

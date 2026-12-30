@@ -336,6 +336,7 @@ fn include_fold(
             ) =>
         {
             method_defined_fold(compiler, cref, box_id, Some(*cls), args)
+                .filter(|&has| has || !compiler.hir.mode.is_eval())
         }
         // A build-time STRING receiver: substring containment
         // (`RUBY_PLATFORM.include?('java')`, the JRuby gate spelled without
@@ -455,10 +456,14 @@ pub(super) fn call_fold(
             Some(s.contains(&part))
         }
         "include?" => include_fold(compiler, cref, box_id, receiver?, args, depth),
-        "respond_to?" => respond_to_fold(compiler, cref, box_id, receiver, args),
+        // A run-time snippet can say what a builtin class has, and never what
+        // it lacks: the program around it may have added the method.
+        "respond_to?" => respond_to_fold(compiler, cref, box_id, receiver, args)
+            .filter(|&has| has || !compiler.hir.mode.is_eval()),
         "const_defined?" => const_defined_fold(compiler, cref, box_id, receiver, args),
         "method_defined?" | "public_method_defined?" => {
             method_defined_fold(compiler, cref, box_id, receiver, args)
+                .filter(|&has| has || !compiler.hir.mode.is_eval())
         }
         _ => predicate_fold(compiler, cref, box_id, receiver, name, args, depth),
     }

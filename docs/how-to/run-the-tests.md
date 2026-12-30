@@ -64,6 +64,18 @@ $ cargo xtask test-gem rake rack thor
 $ cargo xtask test-gem nokogiri --aot --no-clean
 ```
 
+## The popular gems
+
+```console
+$ cargo xtask gems            # all 44, about ten minutes
+$ cargo xtask gems sinatra i18n
+```
+
+Each program under `test/gems/` requires one gem and prints one thing, and is
+held to what ruby printed. `test/gems/failing.txt` names the ones zeo gets
+wrong. A program it does not name must pass, and `--write` updates it. The gems
+come from `test/gems/Gemfile.lock`, which is not the lock zeo ships.
+
 ## What a run costs
 
 Nothing on disk. Every corpus child compiles in memory (`ZEO_CACHE=0`) and
@@ -72,6 +84,9 @@ programs that link a real binary do it under `target/`, and on Linux under
 `/dev/shm`.
 
 ## Everything else CI runs
+
+[ruby/spec](run-the-ruby-specs.md), the
+[instruction counts](measure-performance.md#the-gate), and:
 
 ```console
 $ cargo xtask check

@@ -84,13 +84,15 @@ pub unsafe extern "C" fn zeo_rt_validate_alias_source(
     name: *const u8,
     len: usize,
 ) -> i32 {
-    let bytes = unsafe { std::slice::from_raw_parts(name, len) };
-    let old = crate::Symbol::intern(std::str::from_utf8(bytes).expect("alias names are utf8"));
-    match crate::validate_alias_source(ClassId(cid), old) {
-        Ok(()) => STATUS_OK,
-        Err(sig) => {
-            crate::signal::set_pending(sig);
-            STATUS_SIGNAL
+    super::dispatch::caught(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(name, len) };
+        let old = crate::Symbol::intern(std::str::from_utf8(bytes).expect("alias names are utf8"));
+        match crate::validate_alias_source(ClassId(cid), old) {
+            Ok(()) => STATUS_OK,
+            Err(sig) => {
+                crate::signal::set_pending(sig);
+                STATUS_SIGNAL
+            }
         }
-    }
+    })
 }

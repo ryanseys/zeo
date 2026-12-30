@@ -81,6 +81,36 @@ pub(crate) fn emit_stack_check_or(fx: &mut Fx, raise: impl FnOnce(&mut Fx)) {
     fx.b.switch_to_block(cont);
 }
 
+/// Let the prologue about to push a frame keep its address, for a body whose
+/// landing block is reached only after that push. A frame pushed later inside
+/// the body needs [`with_inner_frame`].
+pub(crate) fn own_frame(fx: &mut Fx) {
+    if !outlined() {
+        fx.frame_top = Some(fx.b.declare_var(fx.em.ptr));
+    }
+}
+
+/// Lower `f`, whose statements run under a frame of their own.
+pub(crate) fn with_inner_frame<T>(fx: &mut Fx, f: impl FnOnce(&mut Fx) -> T) -> T {
+    let outer = fx.frame_top.take();
+    let r = f(fx);
+    fx.frame_top = outer;
+    r
+}
+
+/// Note the header's top as this body's own frame, right after a push.
+fn keep_top(fx: &mut Fx, hot: ir::Value) {
+    if let Some(var) = fx.frame_top {
+        let top = fx.b.ins().load(
+            fx.em.ptr,
+            MemFlagsData::trusted(),
+            hot,
+            a::FRAMEHOT_TOP as i32,
+        );
+        fx.b.def_var(var, top);
+    }
+}
+
 /// The already-fetched header, if the prologue fetched one.
 fn hot_of(fx: &Fx) -> Option<ir::Value> {
     fx.frame_hot
@@ -136,6 +166,7 @@ fn push_stores(fx: &mut Fx, hot: ir::Value, args: &[ir::Value; 6]) {
 
     fx.b.switch_to_block(grow);
     fx.call("zeo_rt_frame_push", args);
+    keep_top(fx, hot);
     fx.b.ins().jump(done, &[]);
 
     fx.b.switch_to_block(store);
@@ -159,6 +190,9 @@ fn push_stores(fx: &mut Fx, hot: ir::Value, args: &[ir::Value; 6]) {
     fx.b.ins().store(fl, no_callee, top, a::FRAME_CALLEE as i32);
     let bumped = fx.b.ins().iadd_imm_s(top, a::FRAME_SIZE as i64);
     fx.b.ins().store(fl, bumped, hot, a::FRAMEHOT_TOP as i32);
+    if let Some(var) = fx.frame_top {
+        fx.b.def_var(var, bumped);
+    }
     fx.b.ins().jump(done, &[]);
 
     fx.b.switch_to_block(done);
@@ -178,6 +212,10 @@ pub(crate) fn emit_frame_enter(fx: &mut Fx, args: &[ir::Value; 6], first_line: O
     let stamp = first_line.map(|l| fx.b.ins().iconst(types::I32, i64::from(l)));
     let gated = |fx: &mut Fx| {
         let status = fx.call_status("zeo_rt_frame_enter", args);
+        // Ahead of the checkpoint's own exit, which pops the frame too.
+        if let Some(hot) = fx.frame_hot {
+            keep_top(fx, hot);
+        }
         fx.fallible(status);
         if let Some(line) = stamp {
             fx.call("zeo_rt_set_line", &[line]);
@@ -227,6 +265,7 @@ pub(crate) fn emit_frame_push(fx: &mut Fx, args: &[ir::Value; 6]) {
 
     fx.b.switch_to_block(slow);
     fx.call("zeo_rt_frame_push", args);
+    keep_top(fx, hot);
     fx.b.ins().jump(done, &[]);
 
     fx.b.switch_to_block(fast);
@@ -260,13 +299,17 @@ pub(crate) fn emit_frame_pop(fx: &mut Fx) {
 
     fx.b.switch_to_block(fast);
     let fl = MemFlagsData::trusted();
-    let top = fx.b.ins().load(fx.em.ptr, fl, hot, a::FRAMEHOT_TOP as i32);
-    let base = fx.b.ins().load(fx.em.ptr, fl, hot, a::FRAMEHOT_BASE as i32);
-    let empty = fx.b.ins().icmp(IntCC::Equal, top, base);
-    let pop = fx.b.create_block();
-    fx.b.ins().brif(empty, done, &[], pop, &[]);
-
-    fx.b.switch_to_block(pop);
+    let top = if let Some(own) = fx.frame_top {
+        fx.b.use_var(own)
+    } else {
+        let top = fx.b.ins().load(fx.em.ptr, fl, hot, a::FRAMEHOT_TOP as i32);
+        let base = fx.b.ins().load(fx.em.ptr, fl, hot, a::FRAMEHOT_BASE as i32);
+        let empty = fx.b.ins().icmp(IntCC::Equal, top, base);
+        let pop = fx.b.create_block();
+        fx.b.ins().brif(empty, done, &[], pop, &[]);
+        fx.b.switch_to_block(pop);
+        top
+    };
     let lowered = fx.b.ins().iadd_imm_s(top, -(a::FRAME_SIZE as i64));
     fx.b.ins().store(fl, lowered, hot, a::FRAMEHOT_TOP as i32);
     let mark =
@@ -346,13 +389,18 @@ pub(crate) fn emit_set_line(fx: &mut Fx, line_v: ir::Value) {
 
     fx.b.switch_to_block(fast);
     let fl = MemFlagsData::trusted();
-    let top = fx.b.ins().load(fx.em.ptr, fl, hot, a::FRAMEHOT_TOP as i32);
-    // The body pushed the frame it stamps, so the stack is only empty when
-    // thread teardown detached it -- and a detached trio is all null.
-    let stamp = fx.b.create_block();
-    fx.b.ins().brif(top, stamp, &[], done, &[]);
-
-    fx.b.switch_to_block(stamp);
+    let top = if let Some(own) = fx.frame_top {
+        fx.b.use_var(own)
+    } else {
+        let top = fx.b.ins().load(fx.em.ptr, fl, hot, a::FRAMEHOT_TOP as i32);
+        // The body pushed the frame it stamps, so the stack is only empty
+        // when thread teardown detached it -- and a detached trio is all
+        // null.
+        let stamp = fx.b.create_block();
+        fx.b.ins().brif(top, stamp, &[], done, &[]);
+        fx.b.switch_to_block(stamp);
+        top
+    };
     fx.b.ins().store(
         fl,
         line_v,

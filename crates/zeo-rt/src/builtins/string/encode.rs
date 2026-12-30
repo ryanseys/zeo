@@ -33,28 +33,6 @@ pub(super) fn broken_encoding(recv: &RubyValue) -> Option<&'static str> {
     (!s.valid_encoding()).then(|| s.encoding().name())
 }
 
-/// [`guard_valid`] for the case-mapping family, which raises from Onigmo's
-/// case-fold pass and so words it differently.
-pub(super) fn guard_valid_case(recv: &RubyValue) -> Result<(), crate::Signal> {
-    match recv_str!(recv).lock().valid_encoding() {
-        true => Ok(()),
-        false => Err(arg_error!("input string invalid")),
-    }
-}
-
-/// [`guard_valid`] for `#strip`/`#rstrip`, which scan BACKWARD from the end
-/// and so reach the check through `rb_enc_check` -- a different class, same
-/// message. (`#lstrip` scans forward and does not raise at all.)
-pub(super) fn guard_valid_compat(recv: &RubyValue) -> Result<(), crate::Signal> {
-    match broken_encoding(recv) {
-        None => Ok(()),
-        Some(enc) => Err(crate::dispatch::raise_error(
-            "Encoding::CompatibilityError",
-            format!("invalid byte sequence in {enc}"),
-        )),
-    }
-}
-
 /// The `Encoding::CompatibilityError` a concatenation of two
 /// differently-encoded non-7-bit strings raises, message shaped exactly
 /// like CRuby's (receiver's encoding first, `inspect_name` forms --
@@ -69,57 +47,6 @@ pub(crate) fn concat_incompat(left: &StrBuf, right: &StrBuf) -> crate::Signal {
             right.encoding().inspect_name()
         ),
     )
-}
-
-/// The encoding two strings COMBINE into, CRuby's `rb_enc_check`.
-///
-/// An ASCII-only side never moves the answer -- every encoding zeo carries is
-/// ASCII-compatible -- so the other side's encoding wins. Two non-ASCII sides
-/// in different encodings do not combine at all, and that is a
-/// `CompatibilityError`, raised whether or not any byte of the second string
-/// is actually used: `"café".ljust(1, latin1)` raises in ruby even though it
-/// pads nothing.
-pub(crate) fn combined_encoding(
-    left: &StrBuf,
-    right: &StrBuf,
-) -> Result<crate::encoding::EncodingId, crate::Signal> {
-    if right.ascii_only() || left.encoding() == right.encoding() {
-        return Ok(left.encoding());
-    }
-    if left.ascii_only() {
-        return Ok(right.encoding());
-    }
-    Err(concat_incompat(left, right))
-}
-
-/// Rebuild a DERIVED string in the receiver's encoding.
-///
-/// The strip/pad/split/sub family computes over `to_utf8_lossy` text; handing
-/// that text to `str_value` tags the answer UTF-8 and re-encodes every
-/// non-ASCII character, so `"caf\xE9".force_encoding("ISO-8859-1").strip`
-/// answered UTF-8 with `é` as two bytes where CRuby keeps ISO-8859-1 and one.
-/// Mapping each character back through the receiver's own table restores both
-/// the tag and the bytes.
-///
-/// `Binary` inverts `to_utf8_lossy`'s `b as char` arm directly: `encode_scalar`
-/// refuses a non-ASCII scalar for a binary target, which is right for a
-/// TRANSCODE (there is no such byte to convert into) and wrong here, where the
-/// character came from this very buffer's own bytes.
-///
-/// A character the receiver's encoding cannot represent keeps today's UTF-8
-/// answer rather than inventing a byte -- that only happens when the text did
-/// not come from `src` to begin with.
-pub(super) fn str_value_like(src: &StrBuf, text: &str) -> RubyValue {
-    str_value_in(src.encoding(), text)
-}
-
-/// [`str_value_like`] for a row that answers a BYTE slice of its receiver --
-/// what a trim has to do, since decoding would rewrite an invalid byte.
-pub(super) fn bytes_value_like(src: &StrBuf, bytes: &[u8]) -> RubyValue {
-    RubyValue::Str(crate::string_wrap(StrBuf::from_bytes(
-        bytes.to_vec(),
-        src.encoding(),
-    )))
 }
 
 /// [`str_value_in`] for callers outside this module -- `regexp.rs` builds
@@ -183,22 +110,6 @@ pub(crate) fn reencode_strs(v: &RubyValue, enc: crate::encoding::EncodingId) -> 
     }
 }
 
-/// A character's code point AS THE RECEIVER'S ENCODING NUMBERS IT -- the raw
-/// encoded bytes read big-endian, which is what CRuby's `String#codepoints`
-/// and `#ord` answer for a non-Unicode encoding: KOI8-R `\xC1` is 193, not
-/// U+0430's 1072, and EUC-JP `\xA4\xA2` is 42146, not U+3042's 12354. For
-/// UTF-8 the two agree, so the Unicode scalar is used there.
-pub(crate) fn char_codepoint(buf: &StrBuf, r: std::ops::Range<usize>) -> i64 {
-    let seq = &buf.bytes()[r];
-    if buf.encoding() == crate::encoding::UTF_8
-        && let Ok(s) = std::str::from_utf8(seq)
-        && let Some(c) = s.chars().next()
-    {
-        return c as i64;
-    }
-    seq.iter().fold(0i64, |acc, b| (acc << 8) | *b as i64)
-}
-
 /// `<=>` over the RAW BYTES, which is what CRuby compares.
 ///
 /// Comparing `to_utf8_lossy` renderings collapsed every undecodable byte to
@@ -229,13 +140,12 @@ pub(crate) fn str_byte_cmp(a: &crate::collections::RStr, b: &crate::collections:
 }
 
 /// CRuby's `rb_str_comparable` tail. Two strings with the same bytes differ
-/// only when their encodings differ AND neither side is ASCII-only -- an
-/// ASCII-only string compares equal against any encoding, because every
-/// encoding zeo carries is ASCII-compatible. The order is the encoding's own
+/// only when their encodings differ AND they are not both ASCII-only: "a\0"
+/// in UTF-16LE is one character and no match for the two of UTF-8. The order is the encoding's own
 /// registry index, which is CRuby's too.
 fn encoding_tiebreak(x: &StrBuf, y: &StrBuf) -> i64 {
     let (ex, ey) = (x.encoding(), y.encoding());
-    if ex == ey || x.ascii_only() || y.ascii_only() {
+    if ex == ey || x.hash_key_tag() == y.hash_key_tag() {
         return 0;
     }
     (ex.0 as i64 - ey.0 as i64).signum()
@@ -247,9 +157,8 @@ use crate::encoding::StrBuf;
 /// Control bytes become named `\t`/`\n`/... escapes or `\xNN`; a UTF-8
 /// string's non-ASCII characters become `\uXXXX`/`\u{...}`. `#` is escaped
 /// only before an interpolation sigil (`{`, `$`, `@`). The result keeps the
-/// receiver's (ASCII-compatible) encoding so it re-`undump`s exactly; all
-/// zeo encodings are ASCII-compatible, so the `.force_encoding(...)`
-/// suffix CRuby appends for other encodings never applies here.
+/// receiver's encoding so it re-`undump`s exactly, or names it in a suffix
+/// where the text of the literal cannot be written in it.
 pub(super) fn dump_str(buf: &StrBuf) -> crate::collections::RStr {
     let bytes = buf.bytes();
     let u8enc = buf.encoding() == crate::encoding::UTF_8;
@@ -325,7 +234,12 @@ pub(super) fn dump_str(buf: &StrBuf) -> crate::collections::RStr {
         }
     }
     out.push('"');
-    crate::string_from_bytes(out.into_bytes(), buf.encoding())
+    let mut enc = buf.encoding();
+    if !enc.ascii_compatible() {
+        out.push_str(&format!(".dup.force_encoding(\"{}\")", enc.name()));
+        enc = crate::encoding::ASCII_8BIT;
+    }
+    crate::string_from_bytes(out.into_bytes(), enc)
 }
 
 /// Decodes one UTF-8 character at the front of `b`, returning `(codepoint,
@@ -573,54 +487,6 @@ pub(super) fn undump_backslash(
     Ok(())
 }
 
-/// Normalizes an optional byte-offset argument (`byteindex`/`byterindex`'s
-/// second parameter): negative counts from the end, and an out-of-range
-/// offset answers `None` (the caller returns nil).
-pub(super) fn byte_offset_arg(
-    arg: Option<&RubyValue>,
-    len: usize,
-) -> Result<Option<usize>, Signal> {
-    match arg {
-        None => Ok(Some(0)),
-        Some(v) => {
-            let p = convert::to_index(v)?;
-            let p = if p < 0 { p + len as i64 } else { p };
-            Ok(if p < 0 || p > len as i64 {
-                None
-            } else {
-                Some(p as usize)
-            })
-        }
-    }
-}
-
-/// First byte offset `>= start` where `needle` occurs in `hay` (an empty
-/// needle matches at `start`).
-pub(super) fn byte_find(hay: &[u8], needle: &[u8], start: usize) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(start.min(hay.len()));
-    }
-    if start > hay.len() {
-        return None;
-    }
-    hay[start..]
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .map(|i| i + start)
-}
-
-/// Last byte offset `<= before` where `needle` starts in `hay` (an empty
-/// needle matches at `before`).
-pub(super) fn byte_rfind(hay: &[u8], needle: &[u8], before: usize) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(before.min(hay.len()));
-    }
-    let last_start = before.min(hay.len().saturating_sub(needle.len()));
-    (0..=last_start)
-        .rev()
-        .find(|&i| hay[i..].starts_with(needle))
-}
-
 /// `String#encode`/`encode!`: transcode to a target encoding (default
 /// `Encoding.default_internal`, else self's own), reading the CRuby option
 /// matrix from a trailing options Hash. `:fallback` may be a Hash, Method, or
@@ -798,15 +664,6 @@ fn converter_not_found(
         "Encoding::ConverterNotFoundError",
         format!("code converter not found ({from} to {to})"),
     )
-}
-
-/// The byte offset of the `char_idx`-th character (the string's byte length
-/// when past the end) -- bridges this runtime's char-indexed string API to
-/// Rust's byte-indexed slicing.
-pub(super) fn byte_at_char(text: &str, char_idx: usize) -> usize {
-    text.char_indices()
-        .nth(char_idx)
-        .map_or(text.len(), |(b, _)| b)
 }
 
 /// The `encoding:` keyword shared by `String.new` -- reads it from the

@@ -28,7 +28,7 @@ pub(crate) mod value_ivars;
 use crate::builtins::{arg_error, type_error};
 use crate::collections::{RArray, RHash, RStr};
 use crate::dispatch::{
-    ARRAY_CLASS, CLASS_CLASS, ClassId, FALSE_CLASS, FIBER_CLASS, FLOAT_CLASS, HASH_CLASS,
+    ARRAY_CLASS, CLASS_CLASS, ClassId, FALSE_CLASS, FLOAT_CLASS, HASH_CLASS,
     INTEGER_CLASS, MATCH_DATA_CLASS, MODULE_CLASS, MUTEX_CLASS, NIL_CLASS, QUEUE_CLASS,
     RACTOR_CLASS, RANGE_CLASS, REGEXP_CLASS, SIZED_QUEUE_CLASS, STRING_CLASS, SYMBOL_CLASS,
     TRUE_CLASS,
@@ -515,7 +515,7 @@ impl RubyValue {
                     Ok(match k {
                         RubyValue::Symbol(s) => format!(
                             "{}: {}",
-                            crate::builtins::symbol::hash_key(&s.name()),
+                            crate::builtins::symbol::inspect_key(*s),
                             v.inspect_with(seen)?
                         ),
                         _ => format!("{} => {}", k.inspect_with(seen)?, v.inspect_with(seen)?),
@@ -598,14 +598,20 @@ impl RubyValue {
                     None => match o.builtin_payload() {
                         Some(p) => p.display_with(seen)?,
                         // No Kernel#to_s on a BasicObject descendant: send
-                        // the name, as `rb_obj_as_string` does.
-                        None if basic_object_only(o.class_id()) => crate::dispatch::send_value(
-                            &RubyValue::Object(o.clone()),
-                            crate::symbol::wk::to_s(),
-                            &[],
-                            None,
-                        )?
-                        .display_with(seen)?,
+                        // the name, as `rb_obj_as_string` does. An exception
+                        // has a native row of its own, which a class minted at
+                        // run time inherits with no user method to find above.
+                        None if basic_object_only(o.class_id())
+                            || crate::builtins::exception::is_exception(o) =>
+                        {
+                            crate::dispatch::send_value(
+                                &RubyValue::Object(o.clone()),
+                                crate::symbol::wk::to_s(),
+                                &[],
+                                None,
+                            )?
+                            .display_with(seen)?
+                        }
                         None => default_object_repr(o, false, seen)?,
                     },
                 }
@@ -742,7 +748,7 @@ impl RubyValue {
                 format!("({})", crate::builtins::rational::rat_to_s(r))
             }
             RubyValue::Complex(c) => crate::builtins::complex::cpx_format(c, true)?,
-            RubyValue::Symbol(s) => crate::builtins::symbol::inspect_name(&s.name()),
+            RubyValue::Symbol(s) => crate::builtins::symbol::inspect(*s),
             RubyValue::Str(s) => crate::encoding::inspect(&s.lock()),
             RubyValue::Array(a) => self.render_array_inspect(a, seen)?,
             RubyValue::Hash(h) => self.render_hash_inspect(h, seen)?,
@@ -790,14 +796,19 @@ impl RubyValue {
                         }
                         // A BasicObject descendant has no Kernel#inspect, so
                         // ruby's `rb_inspect` sends the name: its
-                        // `method_missing` answers, or NoMethodError.
-                        None if basic_object_only(o.class_id()) => crate::dispatch::send_value(
-                            &RubyValue::Object(o.clone()),
-                            crate::symbol::wk::inspect(),
-                            &[],
-                            None,
-                        )?
-                        .display_with(seen)?,
+                        // `method_missing` answers, or NoMethodError. An
+                        // exception's own row is reached the same way.
+                        None if basic_object_only(o.class_id())
+                            || crate::builtins::exception::is_exception(o) =>
+                        {
+                            crate::dispatch::send_value(
+                                &RubyValue::Object(o.clone()),
+                                crate::symbol::wk::inspect(),
+                                &[],
+                                None,
+                            )?
+                            .display_with(seen)?
+                        }
                         None => default_object_repr(o, true, seen)?,
                     },
                 }
@@ -840,7 +851,7 @@ impl RubyValue {
             RubyValue::Proc(p) => p.class_id(),
             RubyValue::Regexp(_) => REGEXP_CLASS,
             RubyValue::MatchData(_) => MATCH_DATA_CLASS,
-            RubyValue::Fiber(_) => FIBER_CLASS,
+            RubyValue::Fiber(f) => f.class_id(),
             RubyValue::Enumerator(e) => crate::builtins::enumerator::enumerator_class_id(e),
             RubyValue::Yielder(_) => crate::dispatch::YIELDER_CLASS,
             RubyValue::Thread(t) => crate::thread::thread_class_id(t),

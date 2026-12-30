@@ -70,6 +70,11 @@ pub struct ClassInfo {
     /// carries no such history, so the reopen that declares its superclass
     /// establishes it.
     pub bare_definition: bool,
+    /// Minted for a NAME some file reads before the walk reaches the file
+    /// that defines it (`analyze::classes::resolve_or_create_container`), and
+    /// not yet claimed by that definition. The definition decides which unit
+    /// the class waits for, not the file that happened to name it first.
+    pub forward_shell: bool,
     /// Every compile-time mixin this class's body ran, in DOCUMENT order,
     /// each tagged `true` for a `prepend`.
     ///
@@ -538,6 +543,7 @@ impl Compiler {
             is_builtin: false,
             builtin_overlay: None,
             feature_gate: None,
+            forward_shell: false,
             runtime_conditional: false,
             // The real index lands when the unit SURVIVES (`analyze_impl`'s
             // unit loop); the sentinel only marks it as not-main until then,
@@ -547,6 +553,21 @@ impl Compiler {
             imported_pkg: None,
         });
         ClassId((self.classes.len() - 1) as u32)
+    }
+
+    /// The first real definition of a class only a forward reference had named.
+    /// Its constant exists when THIS definition runs: from the start for the
+    /// main program's, and when the unit loads for a unit's. Kept as minted, a
+    /// class the main program names and a required file defines looked like
+    /// one that had always been there.
+    pub(crate) fn claim_forward_shell(&mut self, cid: ClassId) {
+        if !std::mem::take(&mut self.classes[cid.0 as usize].forward_shell) {
+            return;
+        }
+        self.classes[cid.0 as usize].unit = self.unit_walk.then_some(Self::UNIT_UNRESOLVED);
+        if self.unit_walk {
+            self.claimed_shells.push(cid);
+        }
     }
 
     pub fn class(&self, id: ClassId) -> &ClassInfo {
@@ -607,8 +628,8 @@ impl Compiler {
             && !self.is_date_subclass(cid)
             // A Proc subclass's instances are still `RubyValue::Proc`.
             && !self.is_proc_subclass(cid)
-            // And a Thread subclass's `RubyValue::Thread`.
-            && !self.is_thread_subclass(cid)
+            // And a Thread or Fiber subclass's, the thread or fiber.
+            && !self.is_execution_subclass(cid)
     }
 
     /// Walks the recorded `parent` (superclass) links from `cid` toward the
@@ -707,17 +728,17 @@ impl Compiler {
         self.superclass_chain(cid).any(|a| a == PROC_CLASS)
     }
 
-    /// Whether `cid` is a user `class T < Thread`. Its class rides in the
-    /// `ThreadData`, for the same reason a Proc subclass's does: what
+    /// Whether `cid` is a user `class T < Thread` or `class F < Fiber`. The
+    /// class rides in the thread or the fiber, for the same reason a Proc subclass's does: what
     /// `Thread.current` answers inside one has to BE the object `T.new`
     /// answered, and a wrapper around the thread would be another.
-    pub fn is_thread_subclass(&self, cid: ClassId) -> bool {
+    pub fn is_execution_subclass(&self, cid: ClassId) -> bool {
         let ci = self.class(cid);
         if ci.is_module || ci.is_builtin || ci.is_bootstrap {
             return false;
         }
         self.superclass_chain(cid)
-            .any(|a| a == zeo_abi::THREAD_CLASS)
+            .any(|a| matches!(a, zeo_abi::THREAD_CLASS | zeo_abi::FIBER_CLASS))
     }
 
     /// Whether the program defines ANY `class P < Proc`. A `RubyValue::Proc`
@@ -812,7 +833,7 @@ impl Compiler {
             || self.is_weakmap_subclass(cid)
             || self.is_date_subclass(cid)
             || self.is_proc_subclass(cid)
-            || self.is_thread_subclass(cid)
+            || self.is_execution_subclass(cid)
     }
 
     /// Whether `cid` is a user subclass of an INSTANCE-LESS builtin -- an

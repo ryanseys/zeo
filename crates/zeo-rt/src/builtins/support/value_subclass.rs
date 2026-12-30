@@ -372,6 +372,7 @@ pub fn recv_honouring_root(class_id: ClassId) -> Option<ClassId> {
         zeo_abi::DATE_CLASS,
         zeo_abi::PROC_CLASS,
         zeo_abi::THREAD_CLASS,
+        zeo_abi::FIBER_CLASS,
     ]
     .into_iter()
     .find(|&root| class_id != root && ancestors_of_value(class_id).contains(&root))
@@ -403,8 +404,8 @@ pub fn register_recv_honouring_subclass(
 /// No `initialize` runs afterwards, and that is CRuby's shape rather than an
 /// omission: `Date.new` IS `Date.civil`, a class-method constructor that
 /// allocates directly and never routes through `initialize`, so a subclass
-/// defining one does not get it called here either. `Thread.new` does run
-/// `initialize`, and its own row is what does it.
+/// defining one does not get it called here either. `Thread.new` and
+/// `Fiber.new` do run `initialize`, and their own rows are what does it.
 fn recv_honouring_construct(
     class_id: ClassId,
     args: &[RubyValue],
@@ -483,9 +484,7 @@ fn empty_payload(root: ClassId) -> RubyValue {
         | zeo_abi::UNIX_SOCKET_CLASS
         | zeo_abi::OPENSSL_SSL_SOCKET_CLASS
         | zeo_abi::OPENSSL_CIPHER_CLASS
-        | zeo_abi::OPENSSL_DIGEST_CLASS
-        // A blockless `Fiber` cannot be built either -- the block is the body.
-        | zeo_abi::FIBER_CLASS => RubyValue::Nil,
+        | zeo_abi::OPENSSL_DIGEST_CLASS => RubyValue::Nil,
         // `Range.new` demands both endpoints, so there is no empty form here
         // either -- the `File` shape again.
         zeo_abi::RANGE_CLASS => RubyValue::Nil,

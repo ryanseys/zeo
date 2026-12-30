@@ -159,8 +159,11 @@ pub(super) fn ends_partial(run: &[u8], enc: EncodingId) -> bool {
 }
 
 /// The code point of one whole character.
-pub(super) fn codepoint(bytes: Vec<u8>, enc: EncodingId) -> i64 {
-    let len = bytes.len();
-    let buf = crate::encoding::StrBuf::from_bytes(bytes, enc);
-    crate::builtins::string::char_codepoint(&buf, 0..len)
+pub(super) fn codepoint(bytes: &[u8], enc: EncodingId) -> i64 {
+    match enc.char_at(bytes).code {
+        Some(code) => i64::from(code),
+        None => bytes
+            .iter()
+            .fold(0, |code, byte| (code << 8) | i64::from(*byte)),
+    }
 }

@@ -8,9 +8,8 @@ crates/zeo-capi/src/forward.rs linguist-generated
 crates/zeo-capi/src/layout_facts.rs linguist-generated
 crates/zeo-rt/src/enc/registry.rs linguist-generated
 crates/zeo-rt/src/enc/single_byte.rs linguist-generated
-crates/zeo-rt/src/enc/casefold.rs linguist-generated
+crates/zeo-rt/src/enc/case_tables.rs linguist-generated
 crates/zeo-rt/src/enc/printable.rs linguist-generated
-crates/zeo-rt/src/enc/titlecase.rs linguist-generated
 crates/zeo-rt/src/enc/mb_encode_delta.rs linguist-generated
 
 # The corpus is thousands of small Ruby programs and the extensions carry

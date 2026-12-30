@@ -851,7 +851,7 @@ pub(super) fn get_codepoint(recv: &RubyValue) -> Result<Option<i64>, Signal> {
         return Ok(None);
     };
     match char_at(&ch, enc) {
-        CharAt::Found(_) => Ok(Some(codepoint(ch, enc))),
+        CharAt::Found(_) => Ok(Some(codepoint(&ch, enc))),
         _ => Err(arg_error!("invalid byte sequence in {}", enc.name())),
     }
 }

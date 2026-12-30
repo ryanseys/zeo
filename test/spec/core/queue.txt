@@ -1,0 +1,4 @@
+# The examples of ruby/spec's core/queue that zeo does not pass.
+# `cargo xtask spec --write core/queue` writes this file.
+pop_spec.rb
+  Queue#pop with Fiber scheduler blocks through the scheduler while the queue is empty

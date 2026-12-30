@@ -1,0 +1,183 @@
+# The examples of ruby/spec's core/module that zeo does not pass.
+# `cargo xtask spec --write core/module` writes this file.
+alias_method_spec.rb
+  Module#alias_method aliasing special methods keeps initialize private when aliasing
+  Module#alias_method aliasing special methods keeps initialize_clone private when aliasing
+  Module#alias_method aliasing special methods keeps initialize_copy private when aliasing
+  Module#alias_method aliasing special methods keeps initialize_dup private when aliasing
+  Module#alias_method aliasing special methods keeps respond_to_missing? private when aliasing
+  Module#alias_method preserves original super call after alias redefine
+  Module#alias_method warns when overwriting an unrelated existing method
+append_features_spec.rb
+  Module#append_features on Class is undefined
+  Module#append_features on Class raises a TypeError if calling after rebinded to Class
+  Module#append_features raises an ArgumentError on a cyclic include
+attr_accessor_spec.rb
+  Module#attr_accessor raises FrozenError if the receiver if frozen
+attr_spec.rb
+  Module#attr returns an array of defined method names as symbols
+  Module#attr with a boolean argument emits a warning when $VERBOSE is true
+attr_writer_spec.rb
+  Module#attr_writer raises FrozenError if the receiver if frozen
+autoload_spec.rb
+  ! does not finish
+const_added_spec.rb
+  Module#const_added for a class defined with the `class` keyword, const_added runs before inherited
+  Module#const_added is called when a new class is defined under a named module (assigned to a constant)
+  Module#const_added is called when a new class is defined under self
+  Module#const_added is called when a new module is defined under a named module (assigned to a constant)
+  Module#const_added is called when a new module is defined under self
+  Module#const_added is called with a precise caller location with the line of definition
+const_set_spec.rb
+  Module#const_set sets the name of a module scoped by an anonymous module
+  Module#const_set sets the name of contained modules when assigning a toplevel anonymous module
+const_source_location_spec.rb
+  Module#const_source_location autoload returns the autoload location while not resolved
+  Module#const_source_location autoload returns the real constant location as soon as it is defined
+constants_spec.rb
+  Module#constants returns all constants including inherited when passed some object
+  Module#constants returns all constants including inherited when passed true
+  Module#constants returns an array of Symbol names of all constants defined in the module and all included modules
+  Module.constants returns an array of the names of all toplevel constants
+define_method_spec.rb
+  Module#define_method calls #method_added after the method is added to the Module
+  Module#define_method defines a new method with public visibility when a Method passed and the class/module of the context isn't equal to the receiver of #define_method
+  Module#define_method raises a TypeError when a Method from a singleton class is defined on another class
+  Module#define_method raises a TypeError when an UnboundMethod from a singleton class is defined on another class
+  Module#define_method uses provided Method/Proc even if block is specified
+  Module#define_method when given an UnboundMethod defining a method on a singleton class doesn't raise TypeError when calling the method
+  Module#define_method when name is not a special private name given an UnboundMethod sets the method owner for a dynamically added method with a different original owner
+  Module#define_method when passed a Proc object and a method is defined inside defines the nested method in the default definee where the Proc was created
+deprecate_constant_spec.rb
+  Module#deprecate_constant accepts multiple symbols and strings as constant names
+  Module#deprecate_constant when accessing the deprecated module passes the accessing
+  Module#deprecate_constant when accessing the deprecated module warns with a message
+  Module#deprecate_constant when removing the deprecated module warns with a message
+extend_object_spec.rb
+  Module#extend_object on Class is undefined
+  Module#extend_object on Class raises a TypeError if calling after rebinded to Class
+include_spec.rb
+  Module#include clears any caches
+  Module#include detects cyclic includes
+  Module#include does not raise a TypeError when the argument is an instance of a subclass of Module
+  Module#include doesn't accept no-arguments
+  Module#include raises a TypeError when the argument is a refinement
+  Module#include updates the constant when a module included after a call is later updated
+  Module#include updates the constant when a module included in another module after a call is later updated
+  Module#include updates the constant when a nested included module is updated
+  Module#include updates the constant when a new module is included
+  Module#include updates the constant when a new module with nested module is included
+  Module#include updates the constant when an included module is updated
+initialize_copy_spec.rb
+  Module#initialize_copy should produce a duped module with inspectable class methods
+  Module#initialize_copy should retain singleton methods when duped
+module_eval_spec.rb
+  Module#module_eval activates refinements from the eval scope
+  Module#module_eval activates refinements from the eval scope with block
+  Module#module_eval converts a non-string filename to a string using to_str
+  Module#module_eval passes the module as the first argument of the block
+  Module#module_eval raises a TypeError when the given filename can't be converted to string using to_str
+  Module#module_eval raises an ArgumentError when a block and normal arguments are given
+  Module#module_eval raises an ArgumentError when more than 3 arguments are given
+  Module#module_eval resolves constants in the caller scope ignoring send
+  Module#module_eval uses the optional filename and lineno parameters for error messages
+module_function_spec.rb
+  Module#module_function as a toggle (no arguments) in a Module body doesn't affect definitions when inside an eval even if the definitions are outside of it
+  Module#module_function as a toggle (no arguments) in a Module body stops creating module functions if the body encounters another toggle like public/protected/private without arguments
+  Module#module_function on Class is undefined
+  Module#module_function on Class raises a TypeError if calling after rebinded to Class
+  Module#module_function with specific method names can make accessible private methods
+name_spec.rb
+  ! does not finish
+nesting_spec.rb
+  Module::Nesting returns the list of Modules nested at the point of call
+new_spec.rb
+  Module.new creates a new Module and passes it to the provided block
+prepend_features_spec.rb
+  Module#prepend_features on Class is undefined
+  Module#prepend_features on Class raises a TypeError if calling after rebinded to Class
+  Module#prepend_features raises an ArgumentError on a cyclic prepend
+prepend_spec.rb
+  Module#prepend detects cyclic prepends
+  Module#prepend does not raise a TypeError when the argument is an instance of a subclass of Module
+  Module#prepend doesn't accept no-arguments
+  Module#prepend raises a TypeError when the argument is a refinement
+  Module#prepend updates the constant when a module is included in a prepended module and the constant is defined later
+  Module#prepend updates the constant when a module is prepended
+  Module#prepend updates the constant when a module is prepended after another and the constant is defined later on that module
+  Module#prepend updates the constant when a module prepended after a constant is later updated
+  Module#prepend updates the constant when a new module with an included module is prepended
+  Module#prepend updates the constant when a prepended module is updated
+  Module#prepend updates the constant when there is a base included constant and the prepended module is later updated
+  Module#prepend updates the constant when there is a base included constant and the prepended module overrides it
+  Module#prepend updates the optimized method when a prepended module is updated
+  Module#prepend uses only new module when dupping the module
+private_class_method_spec.rb
+  ! does not finish
+private_constant_spec.rb
+  Module#private_constant can only be passed constant names defined in the target (self) module
+private_spec.rb
+  Module#private without arguments does not affect method definitions when itself is inside an eval and method definitions are outside
+protected_spec.rb
+  Module#protected makes an existing class method protected
+  Module#protected without arguments does not affect method definitions when itself is inside an eval and method definitions are outside
+public_class_method_spec.rb
+  ! does not finish
+public_constant_spec.rb
+  Module#public_constant can only be passed constant names defined in the target (self) module
+public_spec.rb
+  Module#public without arguments does not affect method definitions when itself is inside an eval and method definitions are outside
+refine_spec.rb
+  ! does not finish
+remove_class_variable_spec.rb
+  Module#remove_class_variable removes class variable
+  Module#remove_class_variable returns the value of removing class variable
+remove_const_spec.rb
+  Module#remove_const returns nil when removing autoloaded constant
+  Module#remove_const updates the constant value
+remove_method_spec.rb
+  Module#remove_method on frozen instance does not raise exceptions when no arguments given
+  Module#remove_method on frozen instance raises a TypeError when passed a not name
+ruby2_keywords_spec.rb
+  Module#ruby2_keywords accepts String as well
+  Module#ruby2_keywords applies to the underlying method and applies across aliasing
+  Module#ruby2_keywords does not copy or unmark the Hash when it is passed directly as a positional argument
+  Module#ruby2_keywords makes a copy and unmark the Hash when calling a method taking (**kw)
+  Module#ruby2_keywords makes a copy and unmark the Hash when calling a method taking (*args)
+  Module#ruby2_keywords makes a copy and unmark the Hash when calling a method taking (arg)
+  Module#ruby2_keywords makes a copy of the hash and only marks the copy as keyword hash
+  Module#ruby2_keywords marks the final hash argument as keyword hash
+  Module#ruby2_keywords prints warning when a method accepts keyword splat
+  Module#ruby2_keywords prints warning when a method accepts keywords
+  Module#ruby2_keywords prints warning when a method accepts post arguments
+  Module#ruby2_keywords prints warning when a method does not accept argument splat
+  Module#ruby2_keywords raises NameError when passed not existing method name
+  Module#ruby2_keywords raises TypeError when passed not Symbol or String
+set_temporary_name_spec.rb
+  Module#set_temporary_name also updates a name of a nested module
+  Module#set_temporary_name can assign a temporary name to a module nested deeper into an anonymous module
+  Module#set_temporary_name can assign a temporary name to a module nested into an anonymous module
+  Module#set_temporary_name can assign a temporary name which is not a valid constant path
+  Module#set_temporary_name can update the name when assigned to a constant
+  Module#set_temporary_name discards a temporary name of a module and names the modules nested into it when an outer anonymous module gets a permanent name
+  Module#set_temporary_name discards a temporary name when an outer anonymous module gets a permanent name
+  Module#set_temporary_name includes nested namespaces when assigning to a constant
+  Module#set_temporary_name keeps temporary name when assigned in an anonymous module and nested before
+  Module#set_temporary_name names a nested module from the temporary name alone when nested into an anonymous module
+  Module#set_temporary_name names a nested module when an outer module gets a permanent name after its temporary name is cleared
+  Module#set_temporary_name updates the name of a nested module each time it is reassigned
+  Module#set_temporary_name updates the names of nested modules that refer back to the module
+singleton_class_spec.rb
+  Module#singleton_class? returns true for singleton classes
+to_s_spec.rb
+  Module#to_s always show the refinement name, even if the module is named
+undef_method_spec.rb
+  Module#undef_method on frozen instance does not raise exceptions when no arguments given
+  Module#undef_method on frozen instance raises a TypeError when passed a not name
+  Module#undef_method raises a NameError when passed a missing name for a module
+used_refinements_spec.rb
+  Module.used_refinements ignores refinements imported in a module that is included into the current one
+  Module.used_refinements returns list of all refinements imported in the current scope
+  Module.used_refinements returns refinements even not defined directly in a module refinements are imported from
+using_spec.rb
+  ! does not finish

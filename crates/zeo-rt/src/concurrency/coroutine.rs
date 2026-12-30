@@ -18,7 +18,7 @@
 //!    completion/drop. This is structural in corosensei 0.3.x but not a
 //!    documented API guarantee, hence the `0.3`-pinned dependency.
 //! 2. **The TLS cell always points at the innermost RUNNING coroutine (or
-//!    is `None` at the root).** Set on entry ([`new_fiber`]'s wrapper),
+//!    is `None` at the root).** Set on entry ([`new_fiber_on`]'s wrapper),
 //!    re-established immediately after every wake ([`yield_current`], since
 //!    the resumer's restore ran while we were suspended), and
 //!    saved/restored around every switch ON THE RESUMER'S OWN STACK
@@ -45,6 +45,7 @@
 //! programs.
 
 use corosensei::Yielder;
+use corosensei::stack::DefaultStack;
 pub use corosensei::{Coroutine, CoroutineResult};
 use std::any::TypeId;
 use std::cell::Cell;
@@ -68,14 +69,14 @@ impl Drop for RestoreOnExit {
 /// A coroutine whose body can suspend via [`yield_current`] from any call
 /// depth -- `f` receives the first `resume`'s input; its return value
 /// becomes the final `CoroutineResult::Return`.
-pub fn new_fiber<I, Y, R, F>(f: F) -> Coroutine<I, Y, R>
+pub fn new_fiber_on<I, Y, R, F>(stack: DefaultStack, f: F) -> Coroutine<I, Y, R>
 where
     I: 'static,
     Y: 'static,
     R: 'static,
     F: FnOnce(I) -> R + 'static,
 {
-    Coroutine::new(move |yielder: &Yielder<I, Y>, input: I| {
+    Coroutine::with_stack(stack, move |yielder: &Yielder<I, Y>, input: I| {
         CURRENT.with(|c| {
             c.set(Some((
                 TypeId::of::<(I, Y)>(),
@@ -114,7 +115,7 @@ pub fn yield_current<I: 'static, Y: 'static>(value: Y) -> Option<I> {
         TypeId::of::<(I, Y)>(),
         "yield_current instantiated with a different (Input, Yield) than the running coroutine"
     );
-    // SAFETY: `ptr` was created in `new_fiber`'s entry wrapper from the
+    // SAFETY: `ptr` was created in `new_fiber_on`'s entry wrapper from the
     // `&Yielder` corosensei hands the entry closure -- a fixed slot on the
     // coroutine's own stack, valid until the coroutine completes or is
     // dropped (invariant 1). `CURRENT` names the innermost RUNNING
@@ -148,7 +149,7 @@ mod tests {
                 deep(n - 1)
             }
         }
-        let mut coro = new_fiber::<i64, i64, i64, _>(|start| deep(5) + start);
+        let mut coro = new_fiber_on::<i64, i64, i64, _>(DefaultStack::default(), |start| deep(5) + start);
         match resume(&mut coro, 1) {
             CoroutineResult::Yield(v) => assert_eq!(v, 99),
             CoroutineResult::Return(_) => panic!("expected a yield"),
@@ -166,8 +167,8 @@ mod tests {
     /// exactly this wrong).
     #[test]
     fn nested_fibers_yield_to_their_own_resumers() {
-        let mut outer = new_fiber::<i64, i64, i64, _>(|_| {
-            let mut inner = new_fiber::<i64, i64, i64, _>(|_| {
+        let mut outer = new_fiber_on::<i64, i64, i64, _>(DefaultStack::default(), |_| {
+            let mut inner = new_fiber_on::<i64, i64, i64, _>(DefaultStack::default(), |_| {
                 yield_current::<i64, i64>(1).unwrap();
                 2
             });
@@ -200,7 +201,7 @@ mod tests {
     /// pointing at the dead coroutine (the `RestoreOnExit` guard's job).
     #[test]
     fn panic_inside_a_fiber_restores_the_tls_cell() {
-        let mut coro = new_fiber::<i64, i64, i64, _>(|_| panic!("boom"));
+        let mut coro = new_fiber_on::<i64, i64, i64, _>(DefaultStack::default(), |_| panic!("boom"));
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resume(&mut coro, 0)));
         assert!(result.is_err());
