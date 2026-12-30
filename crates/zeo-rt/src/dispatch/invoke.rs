@@ -17,6 +17,11 @@ pub(crate) fn call_user_method(
     args: &[RubyValue],
 ) -> Option<Result<RubyValue, Signal>> {
     let id = recv.class_id();
+    // A method defined on this one object outranks its class's, inside a
+    // container just as in a direct call.
+    if let Some(m) = crate::runtime_meta::resolve_singleton(recv, id, name) {
+        return Some(m.call(recv, args, None));
+    }
     if let Some(f) = REGISTRY.get().and_then(|r| r.lookup_mro(id, name)) {
         return Some(f.call(recv, args, None));
     }

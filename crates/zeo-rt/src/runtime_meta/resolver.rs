@@ -20,6 +20,22 @@ fn overlay_row(e: &super::OverlayEntry, name: Symbol) -> Option<&MethodImpl> {
     e.prepended.get(&name).or_else(|| e.methods.get(&name))
 }
 
+/// The method `name` this ONE object carries in its own singleton class
+/// (`def obj.==`, `obj.extend(M)`), or `None`. Costs one gate load until some
+/// object in the program has a singleton, and one bit test until an object of
+/// THIS class does.
+#[inline]
+pub(crate) fn resolve_singleton(recv: &RObj, id: ClassId, name: Symbol) -> Option<MethodImpl> {
+    let gates = GATES.load(Ordering::Relaxed);
+    if gates & super::GATE_ANY_SINGLETONS == 0 || !class_maybe_patched_gated(gates, id) {
+        return None;
+    }
+    let s = maps().singletons.read().unwrap();
+    s.get(&obj_identity(recv))
+        .and_then(|t| t.get(&name))
+        .cloned()
+}
+
 /// Resolve an instance method for a `send_in` receiver through the overlay:
 /// a per-object singleton first, then (for a runtime class) an ancestor walk
 /// that consults both overlay entries and the frozen registry, else (for a
