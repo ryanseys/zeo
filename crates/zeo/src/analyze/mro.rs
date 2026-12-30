@@ -457,17 +457,28 @@ fn resolve_aliases(compiler: &mut Compiler, class_id: ClassId) -> Result<(), Ana
                         && *n == old_name
                         && compiler.scope_stream.get(sid).copied() == alias_stream
                 });
-                if anc_id == class_id && later_in_one_stream {
-                    return None;
-                }
-                let list = if is_class_method {
+                let own_is_later = anc_id == class_id && later_in_one_stream;
+                let list: &[ScopeId] = if own_is_later {
+                    &[]
+                } else if is_class_method {
                     &anc.own_class_methods
                 } else {
                     &anc.own_methods
                 };
-                list.iter()
-                    .find(|&&s| compiler.scope(s).name == old_name)
-                    .copied()
+                let named = |list: &[ScopeId]| {
+                    list.iter()
+                        .copied()
+                        .find(|&s| compiler.scope(s).name == old_name)
+                };
+                named(list).or_else(|| {
+                    // A class's own methods come before those of the modules
+                    // that extend it, the last of them first.
+                    let extended = is_class_method.then_some(anc.extends.iter().rev());
+                    extended
+                        .into_iter()
+                        .flatten()
+                        .find_map(|&m| named(&compiler.class(m).own_methods))
+                })
             })
         });
         let Some(sid) = source else {
@@ -533,12 +544,16 @@ fn resolve_aliases(compiler: &mut Compiler, class_id: ClassId) -> Result<(), Ana
             scope.body.clone(),
             scope.visibility,
         );
+        // The body keeps the class it was written in, which is where its
+        // `super` goes on from and its constants are read.
+        let written_in = scope.defining_class;
+        let birth_name = scope.alias_of.clone().unwrap_or(old_name);
         let new_sid = super::register_method(
-            compiler, class_id, class_id, new_name, def_node, params, body, visibility,
+            compiler, class_id, written_in, new_name, def_node, params, body, visibility,
         )?;
         // `def_node` is the SOURCE's, shared with the original method, so the
         // birth name can't be read off it -- record it on the new scope.
-        compiler.scopes[new_sid.0 as usize].alias_of = Some(old_name);
+        compiler.scopes[new_sid.0 as usize].alias_of = Some(birth_name);
         // At the ALIAS's seq, not a fresh one: a later alias naming this one
         // must see it as defined where the `alias` statement ran.
         super::add_own_method_at(compiler, class_id, new_sid, is_class_method, alias_seq);

@@ -616,9 +616,11 @@ pub fn value_super(
         .builtin_payload()
         .expect("value subclass carries a payload");
     let table = crate::builtins::class_table(root).expect("value payload root has a class_table");
-    let f = table(mname).ok_or_else(|| {
-        crate::builtins::no_method_error!("super: no superclass method '{mname}'")
-    })?;
+    let Some(f) = table(mname) else {
+        let name = crate::Symbol::intern(mname);
+        let reason = crate::dispatch::MissingReason::Super;
+        return crate::dispatch::missing_or_raise(recv, name, args, block, reason);
+    };
     let result = f(&payload, args, block)?;
     Ok(rewrap_self_return(result, &payload, &obj, mname))
 }

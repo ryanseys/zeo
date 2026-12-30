@@ -1474,8 +1474,10 @@ pub(crate) fn lower_super(
         });
     }
 
+    // An alias's `super` looks for the name the body was defined under.
+    let written_name = fx.method_origin.clone().or_else(|| fx.method_name.clone());
     let (Some(def_class), Some(mname), Some(owner)) =
-        (fx.defining_class, fx.method_name.clone(), fx.method_class)
+        (fx.defining_class, written_name, fx.method_class)
     else {
         return super_outside_a_method(fx);
     };

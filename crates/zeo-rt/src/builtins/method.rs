@@ -805,14 +805,18 @@ ruby_class! {
         // `alias_method :w, :x` in `B < A`, where `A` defines `x`, prints
         // `B(A)#w(x)` even though the alias itself is owned by `B`.
         let original = crate::method_meta::alias_origin(Some(&m.recv), m.home, m.kind, m.name);
-        let owner = match m.kind {
+        let source = original.and_then(|_| {
+            let definition = definition(m);
+            (definition.kind == m.kind).then_some(definition.owner)
+        });
+        let owner = source.or_else(|| match m.kind {
             MethodKind::Instance => {
                 crate::dispatch::method_owner(m.home, original.unwrap_or(m.name))
             }
             MethodKind::Singleton => {
                 crate::dispatch::class_method_owner(m.home, original.unwrap_or(m.name))
             }
-        };
+        });
         let per_object = !matches!(m.recv, RubyValue::Class(_))
             && crate::runtime_meta::object_has_singleton_method(&m.recv, m.name);
         let extended = m.kind == MethodKind::Singleton

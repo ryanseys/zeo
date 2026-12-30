@@ -333,6 +333,7 @@ pub(super) fn method_missing_or_raise(
         let mut full_args = Vec::with_capacity(args.len() + 1);
         full_args.push(RubyValue::Symbol(name));
         full_args.extend_from_slice(args);
+        note_missing(reason);
         return f.call(recv, &full_args, block);
     }
 

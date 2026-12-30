@@ -224,6 +224,7 @@ pub(crate) fn missing_or_raise(
                 let mut full = Vec::with_capacity(args.len() + 1);
                 full.push(RubyValue::Symbol(name));
                 full.extend_from_slice(args);
+                note_missing(reason);
                 return send_class_chain(*cid, mm, &full, block);
             }
             _ => {}
@@ -828,6 +829,7 @@ fn send_value_in_reason_inner(
             let mut full_args = Vec::with_capacity(args.len() + 1);
             full_args.push(RubyValue::Symbol(name));
             full_args.extend_from_slice(args);
+            note_missing(reason);
             return send_class_chain(*cid, mm, &full_args, block);
         }
     }

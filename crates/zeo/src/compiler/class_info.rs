@@ -1038,6 +1038,15 @@ impl Compiler {
     ) -> Option<crate::hir::NodeId> {
         self.class_opt(class)?;
         let entry = self.lookup_class_method(class, name)?;
+        // An alias in a singleton class is that class's own, wherever its body
+        // is from.
+        if self.scope(entry.def).class == Some(class)
+            && self.classes[class.0 as usize]
+                .own_class_methods
+                .contains(&entry.def)
+        {
+            return self.scope(entry.def).def_node;
+        }
         let owner = entry.defined_class(self);
         // The edge can sit on the class itself or on any ancestor, and the
         // module it names can be the owner or something that module includes.

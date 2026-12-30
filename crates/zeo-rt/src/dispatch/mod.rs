@@ -56,7 +56,8 @@ pub use define::{
     eval_define, eval_definee, validate_alias_source, value_class,
 };
 use define::{builtin_class_row, builtin_row, builtin_row_in_chain};
-pub(crate) use errors::{MethodNameError, method_name_error};
+use errors::note_missing;
+pub(crate) use errors::{MethodNameError, method_name_error, take_missing_reason};
 pub use errors::{
     MissingReason, arity_error, coerce_raise_arg, coerce_raise_arg_with_message,
     construct_exception_value, describe_receiver, make_name_error, raise_error,

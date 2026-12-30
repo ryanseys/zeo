@@ -298,6 +298,21 @@ fn address_form(recv: &RubyValue, class_name: &str) -> String {
     }
 }
 
+std::thread_local!(static MISSING: std::cell::Cell<MissingReason> =
+    const { std::cell::Cell::new(MissingReason::NoEntry) });
+
+/// Record why the `method_missing` about to be called was reached, for the
+/// default body its `super` may go on to (ruby's `method_missing_reason`).
+pub(super) fn note_missing(reason: MissingReason) {
+    MISSING.with(|m| m.set(reason));
+}
+
+/// The reason noted last, which is then spent: a `method_missing` a program
+/// calls by name was reached for no reason.
+pub(crate) fn take_missing_reason() -> MissingReason {
+    MISSING.with(|m| m.replace(MissingReason::NoEntry))
+}
+
 /// THE method-missing raise: CRuby's single `raise_method_missing`
 /// (`vm_eval.c:968`), reason-selected message and all.
 ///

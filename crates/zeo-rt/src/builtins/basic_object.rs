@@ -95,7 +95,7 @@ ruby_class! {
             recv,
             &n,
             rest,
-            crate::dispatch::MissingReason::NoEntry,
+            crate::dispatch::take_missing_reason(),
         ))
     }
     // ONLY `__send__` belongs here. CRuby puts `send` and `public_send` on
