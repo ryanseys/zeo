@@ -268,9 +268,7 @@ fn respell_line(line: &str) -> String {
         return line.to_string();
     };
     let feature = path.trim_start_matches("../");
-    match feature.len() < path.len()
-        && feature.starts_with("rubygems/")
-        && !feature.contains("#{")
+    match feature.len() < path.len() && feature.starts_with("rubygems/") && !feature.contains("#{")
     {
         true => format!("{before}require \"{feature}"),
         false => line.to_string(),
