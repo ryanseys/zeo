@@ -159,6 +159,16 @@ pub(super) struct Fallthrough {
     pub(super) hit: FlatHit,
     /// Any caller may write `klass.name`.
     pub(super) public: bool,
+    /// The row is `Module#===` itself, which is `is_a?` the other way round.
+    asks_is_a: bool,
+}
+
+/// Whether `class === x` is known to be [`crate::dispatch::is_a_value`]: the
+/// walk was made once, and nothing since can have changed what it found.
+#[inline(always)]
+pub(crate) fn case_eq_is_is_a(class: ClassId) -> bool {
+    class_fallthrough(crate::runtime_meta::gates(), 0, class, crate::symbol::wk::case_eq())
+        .is_some_and(|row| row.asks_is_a)
 }
 
 static CLASS_FALLTHROUGH: Table<Fallthrough, 1024> = Table::new();
@@ -211,6 +221,17 @@ pub(super) fn record_class_fallthrough(recv: &RubyValue, name: Symbol, hit: &Fla
     if CLASS_FALLTHROUGH.has_room(class.0, name) && !concealed::names_pending(name) && !may_grow() {
         let public = !class_method_is_private(class, name)
             && matches!(method_vet(recv.class_id(), name), Vet::Public);
-        CLASS_FALLTHROUGH.insert(class.0, name, Fallthrough { hit: *hit, public });
+        let asks_is_a = hit.builtin
+            && hit.owner == zeo_abi::MODULE_CLASS
+            && name == crate::symbol::wk::case_eq();
+        CLASS_FALLTHROUGH.insert(
+            class.0,
+            name,
+            Fallthrough {
+                hit: *hit,
+                public,
+                asks_is_a,
+            },
+        );
     }
 }

@@ -2101,6 +2101,9 @@ pub fn range_endpoint_error(first: bool) -> crate::Signal {
 
 pub fn case_eq(pattern: &RubyValue, subject: &RubyValue) -> Result<bool, crate::Signal> {
     match pattern {
+        RubyValue::Class(c) if crate::dispatch::case_eq_is_is_a(*c) => {
+            Ok(crate::dispatch::is_a_value(subject, *c))
+        }
         RubyValue::Object(_) | RubyValue::Class(_) => {
             let matched = crate::dispatch::send_value(
                 pattern,
