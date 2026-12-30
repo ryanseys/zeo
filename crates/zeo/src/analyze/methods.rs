@@ -288,8 +288,8 @@ pub(super) fn resolve_module_target(
     cref: &[ClassId],
     box_id: u32,
 ) -> MixinTarget {
-    let resolved = compiler
-        .resolve_class(name, cref, box_id)
+    let resolved = resolve_nearer_autoload(compiler, name, cref, box_id, None)
+        .or_else(|| compiler.resolve_class(name, cref, box_id))
         // A mixin names a MODULE. A CLASS of that name in an outer scope is
         // not what the statement means, so the search continues -- the dual
         // of the superclass rule above. rexml is the case: `include Encoding`
@@ -504,7 +504,9 @@ pub(super) fn resolve_superclass(
     };
     let mut scopes = cref;
     loop {
-        let registered = compiler.resolve_class(superclass, scopes, box_id);
+        let registered =
+            resolve_nearer_autoload(compiler, superclass, scopes, box_id, Some(&defining))
+                .or_else(|| compiler.resolve_class(superclass, scopes, box_id));
         let found = registered
             // A superclass clause names a CLASS. A MODULE of that name in an
             // OUTER scope is not what the clause means, so the search

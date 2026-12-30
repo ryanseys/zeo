@@ -1065,6 +1065,14 @@ fn lower_stmt_inner(fx: &mut Fx, stmt: NodeId) -> CResult<()> {
                     mixin_verb(&fx.an.compiler.hir[stmt]),
                 );
             }
+            // `include M` READS `M` before it mixes anything in, and a read is
+            // what runs an `autoload` target. The ancestry edit already
+            // happened at compile time, so nothing else would ever ask: the
+            // module's own body stayed unrun, and its `included` hook fired
+            // on a module that had not defined it yet.
+            if let Some(mid) = super::boxes::resolve_class_here(fx, &module) {
+                super::consts::autoload_touch(fx, mid);
+            }
             // The PRIMITIVE first when the module overrides it -- it is what
             // performs the mixin, and analyze suppressed the static edit on
             // the strength of it. The notification follows either way,

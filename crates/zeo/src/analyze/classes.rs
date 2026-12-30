@@ -126,6 +126,44 @@ pub(super) fn resolve_or_create_lexical(
     None
 }
 
+/// The class or module a NEARER scope's `autoload` binds `name` to, when the
+/// file that defines it has not been walked yet.
+///
+/// An `autoload` occupies its constant from the moment it is declared, so
+/// ruby's lexical search stops there and loads the file. A class of the same
+/// name in an outer scope is never reached. The class table alone answers the
+/// outer one: i18n writes `include Base` in `I18n::Backend::Simple`, whose
+/// `Base` is `I18n::Backend`'s autoload, and got the `I18n::Base` two scopes
+/// out because `simple.rb` is walked before `backend/base.rb`.
+///
+/// Only an autoloaded name. A nearer definition nothing autoloads may not have
+/// run when this line does, and then the outer class IS ruby's answer.
+pub(super) fn resolve_nearer_autoload(
+    compiler: &mut Compiler,
+    name: &str,
+    cref: &[ClassId],
+    box_id: u32,
+    off_limits: Option<&str>,
+) -> Option<ClassId> {
+    let path = crate::constpath::ConstPath::parse(name);
+    let head = path.segments().next()?;
+    if path.is_top_anchored() || !compiler.hir.loader.autoload_consts.contains(head) {
+        return None;
+    }
+    for &scope in cref.iter().rev() {
+        let prefix = compiler.fq_name(scope);
+        let bound = format!("{prefix}::{head}");
+        if compiler.resolve_class(&bound, &[], box_id).is_some() {
+            return None;
+        }
+        let target = format!("{prefix}::{name}");
+        if compiler.shell_kinds.contains_key(&(box_id, bound)) && off_limits != Some(&target) {
+            return resolve_or_create_container(compiler, &target, box_id);
+        }
+    }
+    None
+}
+
 /// One `class`/`module` definition site, threaded whole through the
 /// registration pipeline (target resolution, reopen checking, creation,
 /// body walk). Each field is a distinct piece of the site (same posture
