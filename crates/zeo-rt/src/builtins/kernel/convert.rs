@@ -209,18 +209,11 @@ pub(crate) fn float_impl(args: &[RubyValue]) -> Result<RubyValue, Signal> {
         // lets `Float(obj)` and every `Numeric` default built on it answer for a
         // user `class Temp < Numeric` that defines only `to_f`. `nil` has no
         // `to_f` for this purpose -- CRuby rejects it before asking.
-        other => {
-            let float = match other {
-                RubyValue::Nil => None,
-                _ => crate::builtins::convert::check_convert(other, "Float", "to_f")?,
-            };
-            float.ok_or_else(|| {
-                type_error!(
-                    "can't convert {} into Float",
-                    crate::builtins::convert_name_of(other)
-                )
-            })
-        }
+        nil @ RubyValue::Nil => Err(type_error!(
+            "can't convert {} into Float",
+            crate::builtins::convert_name_of(nil)
+        )),
+        other => crate::builtins::convert::convert(other, "Float", "to_f"),
     }
 }
 

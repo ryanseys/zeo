@@ -21,7 +21,7 @@
 //! live there.
 
 use crate::builtins::{convert_name_of, type_error};
-use crate::dispatch::check_send;
+use crate::dispatch::{check_send, responds_to_value, send_value};
 use crate::{ClassId, RubyValue, Signal, Symbol};
 
 /// The class behind a conversion target name -- the types this protocol
@@ -65,7 +65,42 @@ pub fn convert(v: &RubyValue, target: &str, meth: &str) -> Result<RubyValue, Sig
     }
     match try_convert(v, target, meth)? {
         Some(converted) => Ok(converted),
-        None => Err(crate::builtins::no_implicit(v, target)),
+        // `convert_type` words the refusal by the method: only the implicit
+        // conversions are missed as such.
+        None if matches!(
+            meth,
+            "to_int" | "to_ary" | "to_str" | "to_sym" | "to_hash" | "to_proc" | "to_io"
+        ) =>
+        {
+            Err(crate::builtins::no_implicit(v, target))
+        }
+        None => Err(type_error!(
+            "can't convert {} into {target}",
+            crate::builtins::convert_name_of(v)
+        )),
+    }
+}
+
+/// `NUM2DBL`: any real number as a double. A user `Numeric` answers through
+/// its own `to_f`; nothing outside `Numeric` is taken for one, however it
+/// answers `to_f`.
+pub fn to_float(v: &RubyValue) -> Result<f64, Signal> {
+    match v {
+        RubyValue::Int(_) | RubyValue::BigInt(_) | RubyValue::Float(_) | RubyValue::Rational(_) => {
+            Ok(crate::builtins::numeric::num_to_f64_unchecked(v))
+        }
+        RubyValue::Object(_) | RubyValue::Complex(_)
+            if crate::dispatch::is_a_value(v, zeo_abi::NUMERIC_CLASS) =>
+        {
+            match convert(v, "Float", "to_f")? {
+                RubyValue::Float(f) => Ok(f),
+                other => to_float(&other),
+            }
+        }
+        other => Err(type_error!(
+            "can't convert {} into Float",
+            crate::builtins::convert_name_of(other)
+        )),
     }
 }
 
@@ -115,6 +150,16 @@ fn payload_of(v: RubyValue) -> RubyValue {
 /// nil answer.
 fn try_convert(v: &RubyValue, target: &str, meth: &str) -> Result<Option<RubyValue>, Signal> {
     Ok(try_convert_raw(v, target, meth)?.map(payload_of))
+}
+
+/// CRuby's `rb_respond_to`, which asks a `respond_to?` the object defines for
+/// itself before it looks at any method table.
+pub(crate) fn respond_to(recv: &RubyValue, name: Symbol) -> Result<bool, Signal> {
+    let asks = crate::symbol::wk::respond_to();
+    if matches!(recv, RubyValue::Object(_)) && responds_to_value(recv, asks, false) {
+        return Ok(send_value(recv, asks, &[RubyValue::Symbol(name)], None)?.truthy());
+    }
+    Ok(responds_to_value(recv, name, false))
 }
 
 /// Call `meth` if the receiver's class answers it, type-checking a non-nil
@@ -227,6 +272,19 @@ pub fn check_to_hash(v: &RubyValue) -> Result<Option<RubyValue>, Signal> {
 /// `rb_check_to_array`, the splat's own protocol: `to_a` rather than `to_ary`.
 pub fn check_to_a(v: &RubyValue) -> Result<Option<RubyValue>, Signal> {
     check_convert(v, "Array", "to_a")
+}
+
+/// `NUM2INT`: [`to_index`], then the 32-bit range a C `int` parameter (a digit
+/// count, a radix) has.
+pub fn to_int32(v: &RubyValue) -> Result<i64, Signal> {
+    let n = to_index(v)?;
+    if i32::try_from(n).is_err() {
+        let side = if n > 0 { "big" } else { "small" };
+        return Err(crate::builtins::range_error!(
+            "integer {n} too {side} to convert to 'int'"
+        ));
+    }
+    Ok(n)
 }
 
 /// `rb_num2long` over the protocol: an integer-argument site's value as

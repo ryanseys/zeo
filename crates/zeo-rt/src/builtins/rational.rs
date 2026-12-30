@@ -184,35 +184,50 @@ pub(crate) fn rat_div(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal>
     rational_new(an * bd, ad * bn)
 }
 
-/// `rational ** integer` stays exact (a negative exponent inverts);
-/// any other exponent shape computes in Float (real Ruby: `Rational(4,1)
-/// ** 0.5` is `2.0`).
+/// CRuby's `rb_rational_pow`. A whole exponent stays exact, even one written
+/// as `Rational(2, 1)`; any other computes in Float, where a negative base
+/// leaves the reals (`Rational(-1, 8) ** Rational(1, 3)` is a Complex).
+/// `Integer ** Rational` coerces its way here too.
 pub(crate) fn rat_pow(a: &RubyValue, b: &RubyValue) -> Result<RubyValue, Signal> {
-    match b {
-        RubyValue::Int(_) | RubyValue::BigInt(_) => {
-            let (an, ad) = as_ratio(a);
-            let e = crate::builtins::integer::to_bigint(b);
-            let (base_n, base_d, e) = if e.is_negative() {
-                (ad, an, -e)
-            } else {
-                (an, ad, e)
-            };
-            let Some(e) = e.to_u32() else {
-                return Ok(RubyValue::Float(
-                    crate::builtins::numeric::num_to_f64_unchecked(a)
-                        .powf(crate::builtins::numeric::num_to_f64_unchecked(b)),
-                ));
-            };
-            rational_new(
-                num_traits::pow::Pow::pow(base_n, e),
-                num_traits::pow::Pow::pow(base_d, e),
-            )
-        }
-        _ => Ok(RubyValue::Float(
-            crate::builtins::numeric::num_to_f64_unchecked(a)
-                .powf(crate::builtins::numeric::num_to_f64_unchecked(b)),
-        )),
+    use crate::builtins::integer::{int_pow, int_value, to_bigint};
+    use num_traits::One as _;
+    let whole = |n: i64| rational_new(BigInt::from(n), BigInt::from(1));
+    let (en, ed) = as_ratio(b);
+    let (an, ad) = as_ratio(a);
+    if en.is_zero() {
+        return whole(1);
     }
+    let integral = ed.is_one();
+    if ad.is_one() {
+        if an.is_one() {
+            return whole(1);
+        }
+        if an == BigInt::from(-1) && integral {
+            return whole(if num_integer::Integer::is_odd(&en) { -1 } else { 1 });
+        }
+        if an.is_zero() {
+            return if en.is_negative() {
+                Err(crate::builtins::zero_division_error!("divided by 0"))
+            } else {
+                whole(0)
+            };
+        }
+    }
+    if !integral {
+        return crate::arith::float_pow_checked(
+            crate::builtins::numeric::num_to_f64_unchecked(a),
+            crate::builtins::numeric::num_to_f64_unchecked(b),
+        );
+    }
+    if en.to_i64().is_none() {
+        return Err(arg_error!("exponent is too large"));
+    }
+    let (base_n, base_d) = if en.is_negative() { (ad, an) } else { (an, ad) };
+    let e = int_value(en.abs());
+    rational_new(
+        to_bigint(&int_pow(&int_value(base_n), &e)?),
+        to_bigint(&int_pow(&int_value(base_d), &e)?),
+    )
 }
 
 /// Exact ordering between two exact values: `a/b <=> c/d` is
@@ -339,7 +354,7 @@ mod tests {
             parts(&rat_pow(&rat(3, 4), &RubyValue::Int(-1)).unwrap()),
             (4, 3)
         );
-        let r = rat_pow(&rat(4, 1), &RubyValue::Float(0.5)).unwrap();
+        let r = rat_pow(&rat(4, 1), &rat(1, 2)).unwrap();
         assert!(matches!(r, RubyValue::Float(f) if f == 2.0));
     }
 
@@ -559,7 +574,8 @@ ruby_class! {
     def "<=>" (recv, other) {
         Ok(match crate::builtins::numeric::num_cmp(recv, other) {
             Some(Some(c)) => RubyValue::Int(c),
-            _ => RubyValue::Nil,
+            Some(None) => RubyValue::Nil,
+            None => crate::builtins::numeric::coerce_cmp(recv, other)?,
         })
     }
     def "==" (recv, other) {

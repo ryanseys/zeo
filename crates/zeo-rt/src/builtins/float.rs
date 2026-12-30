@@ -11,6 +11,19 @@ use zeo_macros::ruby_class;
 
 use crate::builtins::numeric::num_op_row;
 
+/// An infinity against an operand outside the tower: one that answers
+/// `infinite?` is placed by it, CRuby's `flo_cmp` -- level with an infinity of
+/// the same sign, and past everything else.
+fn infinite_cmp(recv: &RubyValue, other: &RubyValue) -> Result<RubyValue, Signal> {
+    let side = if recv_f64(recv) > 0.0 { 1 } else { -1 };
+    let asked = crate::Symbol::intern("infinite?");
+    let Some(answer) = crate::dispatch::check_send(other, asked, &[])? else {
+        return crate::builtins::numeric::coerce_cmp(recv, other);
+    };
+    let level = answer.truthy() && crate::value::cmp_int(&answer)? == Some(side);
+    Ok(RubyValue::Int(if level { 0 } else { side }))
+}
+
 ruby_class! {
     Float = zeo_abi::FLOAT_CLASS < zeo_abi::NUMERIC_CLASS;
 
@@ -45,18 +58,20 @@ ruby_class! {
         Ok(match crate::builtins::numeric::num_cmp(recv, other) {
             Some(Some(c)) => RubyValue::Int(c),
             Some(None) => RubyValue::Nil,
+            None if recv_f64(recv).is_nan() => RubyValue::Nil,
+            None if recv_f64(recv).is_infinite() => infinite_cmp(recv, other)?,
             // Outside the native tower: the coerce protocol decides
             // (`1.5 <=> BigDecimal("2")`), CRuby's rb_num_coerce_cmp.
             None => crate::builtins::numeric::coerce_cmp(recv, other)?,
         })
     }
     def "==" (recv, other) {
-        if recv.rb_eq(other) {
-            return Ok(RubyValue::Bool(true));
+        // An operand outside the tower answers for itself (`y == x`), once --
+        // CRuby's num_equal, and how `1.5 == BigDecimal("1.5")` holds.
+        match crate::builtins::numeric::num_eq(recv, other) {
+            Some(equal) => Ok(RubyValue::Bool(equal)),
+            None => crate::builtins::numeric::reverse_eq(recv, other),
         }
-        // A non-tower operand answers for itself (`y == x`), CRuby's
-        // num_equal -- how `1.5 == BigDecimal("1.5")` holds.
-        crate::builtins::numeric::reverse_eq(recv, other)
     }
     def "abs" | "magnitude" (recv) {
         Ok(RubyValue::Float(recv_f64(recv).abs()))
@@ -175,25 +190,25 @@ ruby_class! {
     def "<"(recv, other) {
         match crate::builtins::numeric::int_float_relop(recv, other, |o| o < 0) {
             Some(b) => Ok(RubyValue::Bool(b)),
-            None => inherited_row!(comparable, "<", recv, __args, None),
+            None => crate::builtins::numeric::coerce_relop(recv, other, "<"),
         }
     }
     def "<="(recv, other) {
         match crate::builtins::numeric::int_float_relop(recv, other, |o| o <= 0) {
             Some(b) => Ok(RubyValue::Bool(b)),
-            None => inherited_row!(comparable, "<=", recv, __args, None),
+            None => crate::builtins::numeric::coerce_relop(recv, other, "<="),
         }
     }
     def ">"(recv, other) {
         match crate::builtins::numeric::int_float_relop(recv, other, |o| o > 0) {
             Some(b) => Ok(RubyValue::Bool(b)),
-            None => inherited_row!(comparable, ">", recv, __args, None),
+            None => crate::builtins::numeric::coerce_relop(recv, other, ">"),
         }
     }
     def ">="(recv, other) {
         match crate::builtins::numeric::int_float_relop(recv, other, |o| o >= 0) {
             Some(b) => Ok(RubyValue::Bool(b)),
-            None => inherited_row!(comparable, ">=", recv, __args, None),
+            None => crate::builtins::numeric::coerce_relop(recv, other, ">="),
         }
     }
     def "==="(recv, _other) { inherited_row!(kernel, "===", recv, __args, None) }

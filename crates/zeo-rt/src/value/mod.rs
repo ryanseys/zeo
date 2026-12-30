@@ -1820,7 +1820,20 @@ pub(crate) fn cmp_int(result: &RubyValue) -> Result<Option<i64>, crate::Signal> 
     }
     match cmp_sign(result) {
         Some(sign) => Ok(Some(sign)),
-        None => Err(cmp_error(result, &RubyValue::Int(0))),
+        // `rb_cmpint` asks anything else: `result > 0`, then `result < 0`.
+        None => {
+            let ask = |op| {
+                let zero = [RubyValue::Int(0)];
+                crate::dispatch::send_value(result, crate::Symbol::intern(op), &zero, None)
+            };
+            Ok(Some(if ask(">")?.truthy() {
+                1
+            } else if ask("<")?.truthy() {
+                -1
+            } else {
+                0
+            }))
+        }
     }
 }
 
@@ -1865,6 +1878,15 @@ pub(crate) fn cmp_or_raise(a: &RubyValue, b: &RubyValue) -> Result<i64, crate::S
         ) {
             Some(Ok(v)) => cmp_int(&v)?.ok_or_else(|| cmp_error(a, b)),
             Some(Err(sig)) => Err(sig),
+            // `<=>` is Object's: a BasicObject has none to answer nil with.
+            None if !crate::dispatch::is_a_value(a, zeo_abi::OBJECT_CLASS) => {
+                Err(crate::dispatch::raise_method_missing(
+                    a,
+                    "<=>",
+                    std::slice::from_ref(b),
+                    crate::dispatch::MissingReason::NoEntry,
+                ))
+            }
             None => match b {
                 RubyValue::Object(bb) if std::sync::Arc::ptr_eq(o, bb) => Ok(0),
                 _ => Err(cmp_error(a, b)),

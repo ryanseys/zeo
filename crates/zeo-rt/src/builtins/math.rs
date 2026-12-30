@@ -4,8 +4,6 @@
 //! TypeError), and domain violations raise real `Math::DomainError` with
 //! CRuby's exact message shape.
 
-use crate::builtins::numeric::num_to_f64_unchecked;
-use crate::builtins::type_error;
 use crate::collections::array_new;
 use crate::{RubyValue, Signal};
 use zeo_macros::ruby_module;
@@ -14,27 +12,21 @@ use zeo_macros::ruby_module;
 // `gamma`/`lgamma`/`erf`/`erfc`/`frexp`/`ldexp` match the oracle bit-for-bit.
 // No new crate dependency: these come with the always-linked math library, the
 // same way the `libc` crate's time/process calls are used elsewhere in the
-// runtime. (`sinh`/`cosh`/`tanh`/`asinh`/`acosh`/`atanh` use Rust's own `f64`.)
+// runtime. The ones over plain numbers are `safe`: any bits are an argument
+// they answer for. (`sinh`/`cosh`/`tanh`/`asinh`/`acosh`/`atanh` use Rust's own `f64`.)
 unsafe extern "C" {
-    fn tgamma(x: f64) -> f64;
+    safe fn tgamma(x: f64) -> f64;
     fn lgamma_r(x: f64, sign: *mut i32) -> f64;
-    fn erf(x: f64) -> f64;
-    fn erfc(x: f64) -> f64;
+    safe fn asinh(x: f64) -> f64;
+    safe fn acosh(x: f64) -> f64;
+    safe fn atanh(x: f64) -> f64;
+    safe fn erf(x: f64) -> f64;
+    safe fn erfc(x: f64) -> f64;
     fn frexp(x: f64, exp: *mut i32) -> f64;
-    fn ldexp(x: f64, exp: i32) -> f64;
+    safe fn ldexp(x: f64, exp: i32) -> f64;
 }
 
-fn arg_f64(v: &RubyValue) -> Result<f64, Signal> {
-    match v {
-        RubyValue::Int(_) | RubyValue::BigInt(_) | RubyValue::Float(_) | RubyValue::Rational(_) => {
-            Ok(num_to_f64_unchecked(v))
-        }
-        other => Err(type_error!(
-            "can't convert {} into Float",
-            crate::builtins::convert_name_of(other)
-        )),
-    }
-}
+use crate::builtins::convert::to_float as arg_f64;
 
 fn domain_error(fn_name: &str) -> Signal {
     crate::dispatch::raise_error(
@@ -48,15 +40,79 @@ fn plain(x: &RubyValue, f: impl Fn(f64) -> f64) -> Result<RubyValue, Signal> {
     Ok(RubyValue::Float(f(arg_f64(x)?)))
 }
 
-/// [`plain`] with a NaN-result domain check: `sqrt`/`asin`/`log2`/... of an
-/// out-of-domain argument is a `Math::DomainError` rather than a NaN Float.
-fn checked(x: &RubyValue, f: impl Fn(f64) -> f64, name: &str) -> Result<RubyValue, Signal> {
-    let r = f(arg_f64(x)?);
-    if r.is_nan() {
-        Err(domain_error(name))
-    } else {
-        Ok(RubyValue::Float(r))
+/// [`plain`] over a bounded domain: an argument outside `domain` is a
+/// `Math::DomainError`. NaN is outside nothing -- it answers NaN.
+fn within(
+    x: &RubyValue,
+    domain: std::ops::RangeInclusive<f64>,
+    f: impl Fn(f64) -> f64,
+    name: &str,
+) -> Result<RubyValue, Signal> {
+    let x = arg_f64(x)?;
+    check_domain(x, &domain, name)?;
+    Ok(RubyValue::Float(f(x)))
+}
+
+fn check_domain(
+    x: f64,
+    domain: &std::ops::RangeInclusive<f64>,
+    name: &str,
+) -> Result<(), Signal> {
+    if x.is_nan() || domain.contains(&x) {
+        return Ok(());
     }
+    Err(domain_error(name))
+}
+
+const NON_NEGATIVE: std::ops::RangeInclusive<f64> = 0.0..=f64::INFINITY;
+
+/// A logarithm's argument as `m * 2**shift`, which is what lets `Math.log2` and
+/// its siblings take an Integer too big for a double (`get_double_rshift`).
+fn log_parts(x: &RubyValue, name: &str) -> Result<(f64, f64), Signal> {
+    if let RubyValue::BigInt(b) = x
+        && b.sign() == num_bigint::Sign::Plus
+        && b.bits() >= f64::MAX_EXP as u64
+    {
+        let shift = b.bits() - u64::from(f64::MANTISSA_DIGITS);
+        let top = crate::builtins::integer::int_value(&**b >> shift);
+        return Ok((arg_f64(&top)?, shift as f64));
+    }
+    let d = arg_f64(x)?;
+    check_domain(d, &NON_NEGATIVE, name)?;
+    Ok((d, 0.0))
+}
+
+fn math_log(x: &RubyValue, base: Option<&RubyValue>) -> Result<f64, Signal> {
+    let (d, shift) = log_parts(x, "log")?;
+    let Some(base) = base else {
+        return Ok(d.ln() + shift * std::f64::consts::LN_2);
+    };
+    let (b, base_shift) = log_parts(base, "log")?;
+    Ok(if d == 0.0 {
+        if b == 0.0 { f64::NAN } else { f64::NEG_INFINITY }
+    } else if b == 0.0 {
+        -0.0
+    } else {
+        (d.log2() + shift) / (b.log2() + base_shift)
+    })
+}
+
+fn math_log1p(x: &RubyValue) -> Result<RubyValue, Signal> {
+    if log_parts(x, "log1p").is_ok_and(|(_, shift)| shift != 0.0) {
+        let next = crate::builtins::integer::int_add(x, &RubyValue::Int(1));
+        return math_log(&next, None).map(RubyValue::Float);
+    }
+    within(x, -1.0..=f64::INFINITY, f64::ln_1p, "log1p")
+}
+
+/// glibc's `cbrt` is an ulp off often enough that ruby follows it with one
+/// Newton step; it does so only where it is built against glibc.
+fn math_cbrt(x: f64) -> f64 {
+    let r = x.cbrt();
+    if cfg!(target_env = "gnu") && r.is_finite() && !(x == 0.0 && r == 0.0) {
+        return (2.0 * r + (x / r / r)) / 3.0;
+    }
+    r
 }
 
 ruby_module! {
@@ -69,32 +125,30 @@ ruby_module! {
     // after `include Math`, as a private `sqrt(x)`. Every argument coerces
     // through the numeric tower's `f64` view; domain violations raise
     // `Math::DomainError` with CRuby's exact message.
-    module_function def "sqrt"(_recv, x) { checked(x, f64::sqrt, "sqrt") }
-    module_function def "cbrt"(_recv, x) { plain(x, f64::cbrt) }
+    module_function def "sqrt"(_recv, x) { within(x, NON_NEGATIVE, |x| if x == 0.0 { 0.0 } else { x.sqrt() }, "sqrt") }
+    module_function def "cbrt"(_recv, x) { plain(x, math_cbrt) }
     module_function def "sin"(_recv, x) { plain(x, f64::sin) }
     module_function def "cos"(_recv, x) { plain(x, f64::cos) }
     module_function def "tan"(_recv, x) { plain(x, f64::tan) }
-    module_function def "asin"(_recv, x) { checked(x, f64::asin, "asin") }
-    module_function def "acos"(_recv, x) { checked(x, f64::acos, "acos") }
+    module_function def "asin"(_recv, x) { within(x, -1.0..=1.0, f64::asin, "asin") }
+    module_function def "acos"(_recv, x) { within(x, -1.0..=1.0, f64::acos, "acos") }
     module_function def "atan"(_recv, x) { plain(x, f64::atan) }
     module_function def "exp"(_recv, x) { plain(x, f64::exp) }
     // `expm1`/`log1p` keep precision near zero, where `exp(x) - 1` and
     // `log(1 + x)` lose it to cancellation.
     module_function def "expm1"(_recv, x) { plain(x, f64::exp_m1) }
-    module_function def "log1p"(_recv, x) { checked(x, f64::ln_1p, "log1p") }
-    module_function def "log2"(_recv, x) { checked(x, f64::log2, "log2") }
-    module_function def "log10"(_recv, x) { checked(x, f64::log10, "log10") }
+    module_function def "log1p"(_recv, x) { math_log1p(x) }
+    module_function def "log2"(_recv, x) {
+        let (d, shift) = log_parts(x, "log2")?;
+        Ok(RubyValue::Float(d.log2() + shift))
+    }
+    module_function def "log10"(_recv, x) {
+        let (d, shift) = log_parts(x, "log10")?;
+        Ok(RubyValue::Float(d.log10() + shift * 2f64.log10()))
+    }
     // `log(x)` natural; `log(x, base)` arbitrary-base.
     module_function def "log" cfunc (_recv, x, base?) {
-        let x = arg_f64(x)?;
-        let r = match base {
-            Some(base) => x.log(arg_f64(base)?),
-            None => x.ln(),
-        };
-        if r.is_nan() {
-            return Err(domain_error("log"));
-        }
-        Ok(RubyValue::Float(r))
+        math_log(x, base).map(RubyValue::Float)
     }
     module_function def "atan2"(_recv, y, x) {
         Ok(RubyValue::Float(arg_f64(y)?.atan2(arg_f64(x)?)))
@@ -105,18 +159,18 @@ ruby_module! {
     module_function def "sinh"(_recv, x) { plain(x, f64::sinh) }
     module_function def "cosh"(_recv, x) { plain(x, f64::cosh) }
     module_function def "tanh"(_recv, x) { plain(x, f64::tanh) }
-    module_function def "asinh"(_recv, x) { plain(x, f64::asinh) }
+    module_function def "asinh"(_recv, x) { plain(x, |x| asinh(x)) }
     // `acosh(x<1)` and `atanh(|x|>1)` are NaN -> DomainError; `atanh(±1)` is
     // ±Infinity, which passes through (oracle-verified).
-    module_function def "acosh"(_recv, x) { checked(x, f64::acosh, "acosh") }
-    module_function def "atanh"(_recv, x) { checked(x, f64::atanh, "atanh") }
-    module_function def "erf"(_recv, x) { plain(x, |x| unsafe { erf(x) }) }
-    module_function def "erfc"(_recv, x) { plain(x, |x| unsafe { erfc(x) }) }
+    module_function def "acosh"(_recv, x) { within(x, 1.0..=f64::INFINITY, |x| acosh(x), "acosh") }
+    module_function def "atanh"(_recv, x) { within(x, -1.0..=1.0, |x| atanh(x), "atanh") }
+    module_function def "erf"(_recv, x) { plain(x, |x| erf(x)) }
+    module_function def "erfc"(_recv, x) { plain(x, |x| erfc(x)) }
     module_function def "gamma"(_recv, x) { math_gamma(x).map(RubyValue::Float) }
     module_function def "ldexp"(_recv, fraction, exponent) {
         let fraction = arg_f64(fraction)?;
-        let exponent = arg_f64(exponent)? as i32;
-        Ok(RubyValue::Float(unsafe { ldexp(fraction, exponent) }))
+        let exponent = crate::builtins::convert::to_int32(exponent)? as i32;
+        Ok(RubyValue::Float(ldexp(fraction, exponent)))
     }
     // `frexp`/`lgamma` answer a two-element Array, not a Float.
     module_function def "frexp"(_recv, x) { math_frexp(x) }
@@ -128,6 +182,7 @@ ruby_module! {
 fn math_frexp(x: &RubyValue) -> Result<RubyValue, Signal> {
     let x = arg_f64(x)?;
     let mut exponent: i32 = 0;
+    // SAFETY: `exponent` outlives the call, which only writes one i32 through it.
     let fraction = unsafe { frexp(x, &mut exponent) };
     Ok(pair(fraction, i64::from(exponent)))
 }
@@ -157,6 +212,7 @@ fn math_lgamma(x: &RubyValue) -> Result<RubyValue, Signal> {
         return Ok(pair(f64::INFINITY, sign));
     }
     let mut sign: i32 = 1;
+    // SAFETY: `sign` outlives the call, which only writes one i32 through it.
     let value = unsafe { lgamma_r(d, &mut sign) };
     Ok(pair(value, i64::from(sign)))
 }
@@ -190,7 +246,7 @@ fn math_gamma(x: &RubyValue) -> Result<f64, Signal> {
             return Ok(FACT_TABLE[d as usize - 1]);
         }
     }
-    Ok(unsafe { tgamma(d) })
+    Ok(tgamma(d))
 }
 
 /// `(n-1)!` for `gamma(n)`, `n` in `1..=23` -- CRuby's `math.c` `fact_table`
