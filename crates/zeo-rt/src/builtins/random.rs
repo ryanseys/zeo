@@ -134,9 +134,7 @@ fn rand_with(state: &Mutex<crate::mt::Mt>, bound: Option<&RubyValue>) -> Result<
         }
         Some(RubyValue::BigInt(b)) => {
             // A bignum bound (`rand(2**70)`) draws enough random words to cover
-            // its magnitude, then reduces mod n. Only positivity is checked;
-            // the modulo bias is immaterial here (CRuby's exact stream isn't
-            // reproduced for bignum bounds anyway).
+            // its magnitude. Only positivity is checked.
             if b.sign() != num_bigint::Sign::Plus {
                 return Err(invalid(bound.unwrap()));
             }
@@ -157,11 +155,32 @@ fn rand_with(state: &Mutex<crate::mt::Mt>, bound: Option<&RubyValue>) -> Result<
     }
 }
 
-/// A uniform-ish random `BigInt` in `[0, n)` for a positive `n`: draw enough
-/// 64-bit words to cover `n`'s bit length, assemble a non-negative BigInt, and
-/// reduce mod `n`.
+/// A uniform random `BigInt` in `[0, n)` for a positive `n`.
 fn random_bigint_below(state: &Mutex<crate::mt::Mt>, n: &BigInt) -> BigInt {
     state.lock().bigint_below(n)
+}
+
+/// `Random::Formatter#random_number` on a real generator, which draws from its
+/// own stream rather than through `bytes` (`try_get_rnd`). `None` for any other
+/// host, a subclass's own class object included. A bound with nothing below it
+/// reads as no bound.
+pub(crate) fn generator_number(
+    recv: &RubyValue,
+    bound: Option<&RubyValue>,
+) -> Option<Result<RubyValue, Signal>> {
+    let generator = match recv {
+        RubyValue::Class(zeo_abi::RANDOM_CLASS) => default_state(),
+        RubyValue::Object(o) => downcast_robj::<RandomObj>(o)?,
+        _ => return None,
+    };
+    let bound = bound.filter(|b| match b {
+        RubyValue::Nil => false,
+        RubyValue::Int(n) => *n > 0,
+        RubyValue::BigInt(n) => n.sign() == num_bigint::Sign::Plus,
+        RubyValue::Float(x) => x.is_nan() || *x >= 0.0,
+        _ => true,
+    });
+    Some(rand_with(&generator.state, bound))
 }
 
 /// `rand(a..b)` / `rand(a...b)` -- an Integer range yields an Integer, a range

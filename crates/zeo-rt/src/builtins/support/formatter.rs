@@ -165,22 +165,49 @@ fn rand_float_unit(recv: &RubyValue) -> Result<f64, Signal> {
     Ok((v >> 11) as f64 / (1u64 << 53) as f64)
 }
 
-/// Draw from a `source` array of 1-character strings, `n` characters long
-/// (`Random::Formatter#choose`, the engine behind `alphanumeric`).
+/// Draw `n` entries of `source`, joined (`Random::Formatter#choose`, the
+/// engine behind `alphanumeric`). Ruby draws one number for as many entries as
+/// fit in 32 bits and reads them off as digits, so a seeded generator answers
+/// the same string here.
 fn choose(recv: &RubyValue, source: &[RubyValue], n: i64) -> Result<RubyValue, Signal> {
     if source.is_empty() {
         return Err(arg_error!("source array must not be empty"));
     }
+    let size = source.len() as u64;
     let mut out = String::new();
-    for _ in 0..n.max(0) {
-        let idx = rand_int_below(recv, source.len() as u64)? as usize;
-        out.push_str(
-            &crate::builtins::convert::to_rstr(&source[idx])?
-                .lock()
-                .to_utf8_lossy(),
-        );
+    let mut left = n.max(0) as u64;
+    if size == 1 {
+        // One digit has no information in it; ruby loops forever here.
+        for _ in 0..left {
+            push_entry(&mut out, &source[0])?;
+        }
+        return Ok(RubyValue::Str(string_new(out)));
+    }
+    let (mut each, mut limit) = (1, size);
+    while limit * size <= 1 << 32 {
+        limit *= size;
+        each += 1;
+    }
+    let number = Symbol::intern("random_number");
+    while left > 0 {
+        let drawn = send_value(recv, number, &[RubyValue::Int(limit as i64)], None)?;
+        let mut digits = crate::builtins::convert::to_index(&drawn)? as u64;
+        for _ in 0..each.min(left) {
+            push_entry(&mut out, &source[(digits % size) as usize])?;
+            digits /= size;
+        }
+        left -= each.min(left);
     }
     Ok(RubyValue::Str(string_new(out)))
+}
+
+fn push_entry(out: &mut String, entry: &RubyValue) -> Result<(), Signal> {
+    out.push_str(
+        &crate::builtins::convert::to_rstr(entry)?
+            .lock()
+            .to_utf8_lossy(),
+    );
+    Ok(())
 }
 
 /// The default `alphanumeric` alphabet: `[*'A'..'Z', *'a'..'z', *'0'..'9']`.
@@ -247,6 +274,9 @@ ruby_module! {
     // `SecureRandom.rand` works. `Random::Base` defines its own `rand` below
     // this module in the MRO, so a real generator's `rand` is unaffected.
     def "random_number" | "rand"(recv, n?) {
+        if let Some(drawn) = crate::builtins::random::generator_number(recv, n) {
+            return drawn;
+        }
         match n {
             None | Some(RubyValue::Nil) => Ok(RubyValue::Float(rand_float_unit(recv)?)),
             Some(RubyValue::Int(n)) if *n > 0 => {

@@ -27,6 +27,8 @@ pub const BUILTIN_EXTENDS: &[(ClassId, &[ClassId])] = &[
     // why `Warning.warn` is the module's own instance method and
     // `Warning.singleton_methods(false)` does not list it.
     (WARNING_MODULE, &[WARNING_MODULE]),
+    // `Random.random_number`, and `Random.uuid` from `random/formatter` on.
+    (RANDOM_BASE_CLASS, &[RANDOM_FORMATTER_MODULE]),
 ];
 
 /// Builtins that PREPEND a module -- ahead of their own methods, so the module
