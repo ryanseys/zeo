@@ -31,6 +31,7 @@ fn target_class(target: &str) -> Option<ClassId> {
     Some(match target {
         "Integer" => zeo_abi::INTEGER_CLASS,
         "String" => zeo_abi::STRING_CLASS,
+        "Symbol" => zeo_abi::SYMBOL_CLASS,
         "Array" => zeo_abi::ARRAY_CLASS,
         "Hash" => zeo_abi::HASH_CLASS,
         "Float" => zeo_abi::FLOAT_CLASS,

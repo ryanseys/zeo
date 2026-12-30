@@ -174,7 +174,7 @@ pub(crate) fn warn_through_hook(
 pub(crate) fn enabled_category(category: &RubyValue) -> Result<Option<RubyValue>, Signal> {
     let category = match category {
         RubyValue::Str(_) => RubyValue::Symbol(crate::builtins::convert::to_id(category)?),
-        other => other.clone(),
+        other => crate::builtins::convert::convert(other, "Symbol", "to_sym")?,
     };
     let on = category_flag(&category)?.load(Ordering::Relaxed);
     Ok(on.then_some(category))
